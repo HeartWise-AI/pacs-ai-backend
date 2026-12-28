@@ -1,6 +1,7 @@
-"""DeepCoro_CLIP generic 1.2.2 and 1.2.3 (words only, final reading rules fr8, those of DeepCORO-JEPA 2.2.12): the word follows the shown %,
-and a segment the model flags but shows below 70% or without a % reads "flagged by the model, to verify", never "possible
-significant lesion" (owner's rule, 2026-12-24). Results stored by 1.2.1 or earlier are drawn as they were. Invented values."""
+"""DeepCoro_CLIP generic 1.2.4 (words only, final reading rules fr9, those of DeepCORO-JEPA 2.2.14): the word follows the shown %, a
+segment the model flags but shows below 70% reads like any other (owner's decision, 2026-12-28), and never "possible significant
+lesion" (2026-12-24). A flagged segment without a % has no word of its own and still reads "flagged by the model, to verify". Results stored
+by 1.2.1 or earlier are drawn as they were. See also test_no_flag_words.py. Invented values."""
 from __future__ import annotations
 
 import copy
@@ -18,7 +19,6 @@ from report_input import NO_VIDEO_RESULT, UNREAD_RESULT
 from test_render_report import CLASS_MAPPING, DISEASED, client, html_of, post, raw_outputs, reading, stored, table_row  # noqa: F401
 
 FIXTURES = Path(__file__).parent / "fixtures"
-FLAG, FLAG_FR = "(flagged by the model, to verify)", "(signalée par le modèle, à vérifier)"
 OLD = re.compile(r"possible significant|significative possible|possible lesion|lésion possible|moderate to severe|modérée à sévère|"
                  r"\bintermediate\b|intermédiaire", re.I)
 
@@ -30,20 +30,20 @@ def page(result: dict, lang: str | None) -> str:
 
 # estimate, probability as a multiple of the threshold, words in English and in French
 SCALE = [
-    (5.0, 2.0, f"mild ~10% {FLAG}", f"légère ~10 % {FLAG_FR}"),
-    (29.9, 2.0, f"mild ~25% {FLAG}", f"légère ~25 % {FLAG_FR}"),
-    (30.0, 2.0, f"mild to moderate ~30% {FLAG}", f"légère à modérée ~30 % {FLAG_FR}"),
-    (49.9, 2.0, f"mild to moderate ~45% {FLAG}", f"légère à modérée ~45 % {FLAG_FR}"),
-    (50.0, 2.0, f"moderate ~50% {FLAG}", f"modérée ~50 % {FLAG_FR}"),
-    (69.9, 2.0, f"moderate ~65% {FLAG}", f"modérée ~65 % {FLAG_FR}"),
+    (5.0, 2.0, "mild ~10%", "légère ~10 %"),
+    (29.9, 2.0, "mild ~25%", "légère ~25 %"),
+    (30.0, 2.0, "mild to moderate ~30%", "légère à modérée ~30 %"),
+    (49.9, 2.0, "mild to moderate ~45%", "légère à modérée ~45 %"),
+    (50.0, 2.0, "moderate ~50%", "modérée ~50 %"),
+    (69.9, 2.0, "moderate ~65%", "modérée ~65 %"),
     (70.0, 2.0, "severe ~70%", "sévère ~70 %"), (89.9, 2.0, "severe ~85%", "sévère ~85 %"),
     (90.0, 2.0, "critical ~90%", "critique ~90 %"), (99.9, 2.0, "critical ~95%", "critique ~95 %"),
     (100.0, 2.0, "occluded", "occluse"),
     # the word follows the estimate as the page prints it, with one decimal: 69.96 is printed 70.0% (1.2.3)
-    (4.95, 2.0, f"mild ~10% {FLAG}", f"légère ~10 % {FLAG_FR}"), (4.9999, 2.0, f"mild ~10% {FLAG}", f"légère ~10 % {FLAG_FR}"),
-    (29.96, 2.0, f"mild to moderate ~30% {FLAG}", f"légère à modérée ~30 % {FLAG_FR}"),
-    (49.96, 2.0, f"moderate ~50% {FLAG}", f"modérée ~50 % {FLAG_FR}"),
-    (69.94, 2.0, f"moderate ~65% {FLAG}", f"modérée ~65 % {FLAG_FR}"), (69.96, 2.0, "severe ~70%", "sévère ~70 %"),
+    (4.95, 2.0, "mild ~10%", "légère ~10 %"), (4.9999, 2.0, "mild ~10%", "légère ~10 %"),
+    (29.96, 2.0, "mild to moderate ~30%", "légère à modérée ~30 %"),
+    (49.96, 2.0, "moderate ~50%", "modérée ~50 %"),
+    (69.94, 2.0, "moderate ~65%", "modérée ~65 %"), (69.96, 2.0, "severe ~70%", "sévère ~70 %"),
     (69.9999, 2.0, "severe ~70%", "sévère ~70 %"), (89.96, 2.0, "critical ~90%", "critique ~90 %"),
     (99.94, 2.0, "critical ~95%", "critique ~95 %"), (99.96, 2.0, "occluded", "occluse"), (99.9999, 2.0, "occluded", "occluse"),
     (49.96, 0.4, "moderate ~50%", "modérée ~50 %"), (69.96, 0.4, "moderate ~65%", "modérée ~65 %"),
@@ -148,9 +148,9 @@ def test_the_old_words_are_nowhere(outputs, lang):
 
 
 @pytest.mark.parametrize("lang, legend", [
-    ("en", "Flagged by the model, to verify: shown below 70% or without a %"),
-    ("fr", "Signalée par le modèle, à vérifier : affichée sous 70 % ou sans %"),
-    (None, "Flagged by the model, to verify: shown below 70% or without a % · Signalée par le modèle, à vérifier")])
+    ("en", "Dashed outline: P(significant) above its threshold, shown below 70% or without a %"),
+    ("fr", "Contour en tirets : P(significative) au-dessus de son seuil, affichée sous 70 % ou sans %"),
+    (None, "Dashed outline: P(significant) above its threshold, shown below 70% or without a % · Contour en tirets")])
 def test_the_legend(lang, legend):
     assert f'<i class="sw band-possible"></i>{legend}</span>' in page(stored(), lang)
 
@@ -159,21 +159,21 @@ def test_the_legend(lang, legend):
 def test_the_hover_texts_and_the_detail_row(lang):
     html = page(stored(mid_lad_stenosis=48.3, mid_lad_stenosis_binary=2.0), lang)
     if lang == "fr":
-        words, name, value = f"légère à modérée {FLAG_FR}", "IVA moyenne", f"sténose affichée 48 %, légère à modérée {FLAG_FR}"
-        below, tag = "(signalée, affichée sous 70 %)", "Signalée"
+        words, name, value = "légère à modérée", "IVA moyenne", "sténose affichée 48 % (Légère à modérée)"
+        below = "(affichée sous 70 %)"
     else:
-        words, name, value = f"mild to moderate {FLAG}", "Mid LAD", f"shown 48%, mild to moderate {FLAG}"
-        below, tag = "(flagged, shown below 70%)", "Flagged"
+        words, name, value = "mild to moderate", "Mid LAD", "shown 48% (Mild to moderate)"
+        below = "(shown below 70%)"
     upper = words[0].upper() + words[1:]
     label = next(t for t in re.findall(r"<title>(.*?)</title>", html) if t.startswith(name) and "%" in t)
     assert value in label and below in label
     row = re.search(rf'<tr title="([^"]*)"><td>{name}(.*?)</tr>', html)
-    assert row.group(1).startswith(upper) and f'<span class="chip warn">{tag}</span>' in row.group(2)
+    assert row.group(1).startswith(("Model estimate", "Estimation du modèle")) and "chip warn" not in row.group(2)
     assert 'cat-chip yellow possible"' in row.group(2)
     note = re.search(r'<span class="possible-note">(.*?)</span>', html).group(1)
     cell = re.search(rf'<span class="sname">{name}.*?</span><span class="pct [^"]*" title="([^"]*)"', html).group(1)
     assert cell.startswith(upper)
-    assert note == (f"Mild to moderate {FLAG} · Légère à modérée {FLAG_FR}" if lang is None else upper)
+    assert note == ("Mild to moderate · Légère à modérée" if lang is None else upper)
 
 
 @pytest.mark.parametrize("segment, name, en, french", [
@@ -203,7 +203,7 @@ def test_a_flagged_segment_without_a_percentage_reads_the_flag_alone(segment, na
 def test_french_agrees_with_the_segment_in_the_reading_and_with_the_stenosis_elsewhere():
     html = page(stored(**DISEASED), "fr")
     rest = html.split('id="final-reading"')[1].split("</section>", 1)[1]
-    assert "tronc commun signalé par le modèle" in html and "signalé par le modèle" not in rest
+    assert "tronc commun signalé par le modèle" in html and "IVA moyenne légère à modérée ~45 % ;" in html and "signalé par le modèle" not in rest
     assert "Sévère : signalée et affichée ≥70 % ; critique ≥90 %" in rest
     rest = " ".join(re.sub(r"<[^>]*>", " ", page(stored(**DISEASED, mid_rca_stenosis=100.0, mid_rca_stenosis_binary=2.0), "fr")
                            .split('id="final-reading"')[1].split("</section>", 1)[1].replace('title="', ">").replace('"', "<")).split())
@@ -217,13 +217,13 @@ def test_the_method_gives_the_rules_and_the_scale():
     html = page(stored(), "en")
     assert "Severe (red): flagged and shown at 70% or more." in html and "estimated at 70%" not in html
     assert "flagged and shown below 70%, or flagged without a shown %, whatever the estimate." in html
-    assert "Final reading (fr8)" in html and "30–49% mild to moderate" in html and "90–99% critical" in html
+    assert "Final reading (fr9)" in html and "30–49% mild to moderate" in html and "90–99% critical" in html
     assert "not flagged is never shown above 69%" in html and "100% occluded" in html
     assert "P(significant), the probability of a reported stenosis of 70% or more (left main 50%)," in html
     french = page(stored(), "fr")
     assert "Sévère (rouge) : sténose signalée et affichée à 70 % ou plus." in french and "estimée à 70 %" not in french
     assert "sténose signalée et affichée sous 70 %, ou signalée sans % affiché, quelle que soit l'estimation." in french
-    assert "Lecture finale (fr8)" in french and "30–49 % légère à modérée" in french and "100 % occluse" in french
+    assert "Lecture finale (fr9)" in french and "30–49 % légère à modérée" in french and "100 % occluse" in french
     assert "non signalée n'est jamais affichée au-dessus de 69 %" in french
     assert "P(significative), la probabilité d'une sténose rapportée de 70 % ou plus (tronc commun 50 %)," in french
 
@@ -313,9 +313,10 @@ def test_a_result_stored_by_an_earlier_version_is_drawn_byte_for_byte(client, la
     assert html_of(post(client, old_result, f"?language={lang}" if lang else "")) + "\n" == expected
 
 
-def test_the_same_numbers_from_this_version_have_the_new_words():
-    html = page({**OLD_RESULT, "final_reading": {"rules": "fr8"}}, "en")
-    assert OLD.findall(html) == [] and f"mid LAD mild to moderate ~45% {FLAG}; D1 flagged by the model, to verify" in html
+@pytest.mark.parametrize("rules", ["fr8", "fr9"])
+def test_the_same_numbers_from_this_version_have_the_new_words(rules):
+    html = page({**OLD_RESULT, "final_reading": {"rules": rules}}, "en")
+    assert OLD.findall(html) == [] and "mid LAD mild to moderate ~45%; D1 flagged by the model, to verify" in html
 
 
 def test_predict_names_the_rules_and_changes_nothing_else(client, monkeypatch):  # noqa: F811
@@ -325,13 +326,13 @@ def test_predict_names_the_rules_and_changes_nothing_else(client, monkeypatch): 
     monkeypatch.setattr(CustomPredictionService, "_run_inference", lambda self, dicoms: raw_outputs(**DISEASED))
     body = {"seriesInstanceImages": {}, "seriesInstanceMetadata": {}, "outputMode": "JSON"}
     answer = client.post("/inference/predict", json=body).json()["data"]
-    assert answer == stored(**DISEASED) and answer["final_reading"] == {"rules": "fr8"}
+    assert answer == stored(**DISEASED) and answer["final_reading"] == {"rules": "fr9"}
     assert set(answer) == {"diagnosis", "predictions", "modelRecommendations", "final_reading"}
     monkeypatch.setattr(CustomPredictionService, "_run_inference", lambda self, dicoms: {})
     assert client.post("/inference/predict", json=body).json()["data"] == NO_VIDEO_RESULT  # no reading, no rules
 
 
-@pytest.mark.parametrize("value", [None, {}, "fr8", {"rules": "fr3"}, {"rules": "fr9"}, {"rules": "fr8", "en": "<script>"}])
+@pytest.mark.parametrize("value", [None, {}, "fr8", {"rules": "fr3"}, {"rules": "fr7"}, {"rules": "fr10"}, {"rules": "fr9", "en": "<script>"}])
 def test_rules_this_model_did_not_write_are_refused(client, value):  # noqa: F811
     response = post(client, {**copy.deepcopy(OLD_RESULT), "final_reading": value})
     assert response.status_code == 422 and "final_reading: " in response.json()["message"]

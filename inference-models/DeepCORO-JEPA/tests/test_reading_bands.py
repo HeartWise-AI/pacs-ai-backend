@@ -1,10 +1,10 @@
 """DeepCORO-JEPA 2.2.11 (display only): the stenosis scale of final reading rules fr7 (owner decisions, 2026-12-24), kept by
-fr8 (2.2.12), whose words for a flagged lesion are in test_flagged_wording.py.
+fr8 (2.2.12) and fr9 (2.2.14), whose words for a flagged lesion are in test_flagged_wording.py.
 
 Below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical, occluded as before. The left main is
 severe from 45%, critical from 90%. The word follows the exact `display_pct`, and the number printed next to it
-never crosses a limit of its band. A lesion the model flags but shows below 70% (left main 45%) reads like any other, with
-a flag. The FFR/iFR line is in test_physiology_line.py. Stored results of 2.2.8 and earlier keep their text.
+never crosses a limit of its band. A lesion the model flags but shows below 70% (left main 45%) reads like any other, without
+flag words from fr9. The FFR/iFR line is in test_physiology_line.py. Stored results of 2.2.8 and earlier keep their text.
 """
 from __future__ import annotations
 
@@ -23,11 +23,10 @@ from test_final_reading import DOM, SERVICE, _result, seg
 from test_possible_state import _preds
 
 FIXTURES = Path(__file__).parent / "fixtures"
-FLAG_EN, FLAG_FR = "flagged by the model, to verify", "à vérifier"
 SEVERITIES = {"normal", "mild", "mild_to_moderate", "moderate", "severe", "critical", "occluded"}
 
 
-def line(g, v, vessel, rules="fr8"):
+def line(g, v, vessel, rules="fr9"):
     reading = fr.final_reading({"segments": {g: v}}, rules=rules)
     return next(x for x in reading["lines"] if x["vessel"] == vessel)
 
@@ -144,7 +143,7 @@ def test_the_number_never_crosses_a_limit_of_its_band():
 
 
 def test_mild_disease_is_still_summed_up_and_named_from_30():
-    got = fr.final_reading({"segments": {"prox_rca": seg(29), "mid_rca": seg(42), "dist_rca": seg(0)}}, rules="fr8")["lines"][3]
+    got = fr.final_reading({"segments": {"prox_rca": seg(29), "mid_rca": seg(42), "dist_rca": seg(0)}}, rules="fr9")["lines"][3]
     assert got["en"] == "mid RCA mild to moderate ~40%; mild disease elsewhere"
     assert got["fr"] == "CD moyenne légère à modérée ~40 % ; atteinte légère ailleurs"
 
@@ -152,31 +151,31 @@ def test_mild_disease_is_still_summed_up_and_named_from_30():
 # -- a lesion the model flags but shows below 70% (left main 45%) ----------------
 
 @pytest.mark.parametrize("g, pct, en, fr_text, severity", [
-    ("mid_lcx", 42, f"mid LCx mild to moderate ~40% ({FLAG_EN})", f"Cx moyenne légère à modérée ~40 % (signalée par le modèle, {FLAG_FR})", "mild_to_moderate"),
-    ("mid_lcx", 23, f"mid LCx mild ~20% ({FLAG_EN})", f"Cx moyenne légère ~20 % (signalée par le modèle, {FLAG_FR})", "mild"),
-    ("mid_lcx", 67, f"mid LCx moderate ~65% ({FLAG_EN})", f"Cx moyenne modérée ~65 % (signalée par le modèle, {FLAG_FR})", "moderate"),
-    ("left_main", 44, f"left main mild to moderate ~40% ({FLAG_EN})", f"tronc commun léger à modéré ~40 % (signalé par le modèle, {FLAG_FR})", "mild_to_moderate"),
-    ("D1", 0, f"D1 mild ~10% ({FLAG_EN})", f"D1 légère ~10 % (signalée par le modèle, {FLAG_FR})", "mild"),
+    ("mid_lcx", 42, "mid LCx mild to moderate ~40%", "Cx moyenne légère à modérée ~40 %", "mild_to_moderate"),
+    ("mid_lcx", 23, "mid LCx mild ~20%", "Cx moyenne légère ~20 %", "mild"),
+    ("mid_lcx", 67, "mid LCx moderate ~65%", "Cx moyenne modérée ~65 %", "moderate"),
+    ("left_main", 44, "left main mild to moderate ~40%", "tronc commun léger à modéré ~40 %", "mild_to_moderate"),
+    ("D1", 0, "D1 mild ~10%", "D1 légère ~10 %", "mild"),
 ])
-def test_a_flagged_lesion_follows_its_percentage_and_keeps_a_flag(g, pct, en, fr_text, severity):
+def test_a_flagged_lesion_follows_its_percentage_and_its_stored_state(g, pct, en, fr_text, severity):
     preds = study({g: (pct, "possible")})
     v, reading = preds["segments"][g], preds["final_reading"]
     assert (v["display_severity"], v["display_state"], v["display_pct"]) == (severity, "possible", pct)
     assert en in reading["en"] and fr_text in reading["fr"] and "to severe" not in reading["en"]
     assert next(x for x in reading["lines"] if en in x["en"])["band"] == "yellow"
     diagnosis = SERVICE.diagnosis_text(preds)
-    assert f" No severe segment. Flagged by the model, to verify (shown below 70%, left main 45%): {SEGMENT_NAMES[g]} ({en.split(' ~')[0].removeprefix(fr.NAME_EN[g] + ' ')}, {pct}%" in diagnosis
+    assert f" No severe segment. Shown below 70% (left main 45%): {SEGMENT_NAMES[g]} ({en.split(' ~')[0].removeprefix(fr.NAME_EN[g] + ' ')}, {pct}%" in diagnosis
 
 
-def test_the_flag_goes_after_the_lesion_tags_and_keeps_branches_apart():
+def test_a_flagged_lesion_keeps_its_finding_tags_and_shares_the_phrase_of_an_equal_branch():
     v = seg(42, "possible", calcif=True)
-    assert line("mid_lcx", v, "lcx")["en"] == f"mid LCx mild to moderate ~40% (calcified; {FLAG_EN})"
-    assert line("mid_lcx", v, "lcx")["fr"] == f"Cx moyenne légère à modérée ~40 % (calcifiée ; signalée par le modèle, {FLAG_FR})"
-    both = fr.final_reading({"segments": {"D1": seg(41, "possible"), "D2": seg(42, "possible")}}, rules="fr8")["lines"][1]
-    assert both["en"] == f"D1, D2 mild to moderate ~40% ({FLAG_EN})"
-    assert both["fr"] == f"D1, D2 légères à modérées ~40 % (signalées par le modèle, {FLAG_FR})"
-    one = fr.final_reading({"segments": {"D1": seg(41, "possible"), "D2": seg(42)}}, rules="fr8")["lines"][1]
-    assert one["en"] == f"D1 mild to moderate ~40% ({FLAG_EN}), D2 mild to moderate ~40%"
+    assert line("mid_lcx", v, "lcx")["en"] == "mid LCx mild to moderate ~40% (calcified)"
+    assert line("mid_lcx", v, "lcx")["fr"] == "Cx moyenne légère à modérée ~40 % (calcifiée)"
+    both = fr.final_reading({"segments": {"D1": seg(41, "possible"), "D2": seg(42, "possible")}}, rules="fr9")["lines"][1]
+    assert both["en"] == "D1, D2 mild to moderate ~40%"
+    assert both["fr"] == "D1, D2 légères à modérées ~40 %"
+    one = fr.final_reading({"segments": {"D1": seg(41, "possible"), "D2": seg(42)}}, rules="fr9")["lines"][1]
+    assert one["en"] == "D1, D2 mild to moderate ~40%"  # one flagged, one not
 
 
 # -- the diagnosis --------------------------------------------------------------
@@ -201,9 +200,9 @@ def surfaces(html: str, g: str, lang: str) -> dict:
                     r'<td class="cat"><span class="cat-chip ([^"]*)">([^<]*)<', html)
     detail = re.search(rf'<span class="sname">{re.escape(name)}(?:<span.*?)?</span><span class="pct ([^"]*)" title="([^";]*?) ?;', html)
     text = clean(label.group(2)).replace("aucune sténose affichée", "sténose affichée normal")
-    tip = re.search(r"(?:shown|sténose affichée) (.*?)(?: \(([^)]*)\)|, ([^(;]*) \((?:flagged by the model, to verify|signalée par le modèle, à vérifier)\)) ?;", text)
+    tip = re.search(r"(?:shown|sténose affichée) (.*?) \(([^)]*)\) ?;", text)
     return {"label_colour": label.group(1), "label": clean(label.group(3)), "tip": clean(label.group(2)), "tip_pct": tip.group(1),
-            "tip_word": tip.group(2) or tip.group(3), "chips": row.group(1), "number": clean(row.group(2)), "colour": row.group(3), "word": row.group(4),
+            "tip_word": tip.group(2), "chips": row.group(1), "number": clean(row.group(2)), "colour": row.group(3), "word": row.group(4),
             "detail_colour": detail.group(1), "detail_word": detail.group(2)}
 
 
@@ -233,17 +232,16 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
                 "moderate": ("Moderate", "Modérée"), "critical": ("Critical", "Critique"), "occluded": ("Occluded", "Occluse"),
                 "severe": ("Severe", "Sévère")}[severity][code]
         assert got["word"] == word, (where, got)
-        flag_text = " (signalée par le modèle, à vérifier)" if code else f" ({FLAG_EN})"
-        assert got["tip_word"] == (word.lower() if flagged else word), (where, got)
-        assert got["detail_word"] == (word + flag_text if flagged else word), (where, got)
+        assert got["tip_word"] == word, (where, got)
+        assert got["detail_word"] == word, (where, got)
         assert got["tip_pct"] == ("normal" if severity == "normal" else f"{pct}{sp}%"), (where, got)  # the exact %
         number = "0" if severity == "normal" else "100" if pct == 100 else f"~{fr.rounded_pct(v, g)}"
         assert got["number"] == f"{number}{sp}%", (where, got)
         band = "green" if severity == "normal" else "red" if severity in ("severe", "critical", "occluded") else "yellow"
         assert got["colour"].split()[0] == band and f"band-{band}" in got["label_colour"] and vessel["band"] == band, (where, got)
         assert ("possible" in got["colour"]) == ("possible" in got["label_colour"]) == flagged, (where, got)
-        assert ((">Signalée<" if code else ">Flagged<") in got["chips"]) == flagged, (where, got)
-        assert ((f" (signalée, affichée sous {start} %" if code else f" (flagged, shown below {start}%") in got["tip"]) == flagged, (where, got)
+        assert ">Signalée<" not in got["chips"] and ">Flagged<" not in got["chips"], (where, got)
+        assert ((f" (affichée sous {start} %" if code else f" (shown below {start}%") in got["tip"]) == flagged, (where, got)
         assert ("; severe)" in got["tip"] or " ; sévère)" in got["tip"]) == (band == "red"), (where, got)
         if g == "left_main":  # the calibrated probability is that of a stenosis of 50% or more: its label does not follow the new limit
             assert ("probabilité ≥50 % :" if code else "chance ≥50%:") in html and "≥45 % :" not in html and "chance ≥45%" not in html, where
@@ -257,23 +255,22 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
             assert got["label"].endswith(f"~{fr.rounded_pct(v, g)}{sp}%"), (where, got)
             if pct >= 30 or flagged:  # named on the line with the same word and number
                 said = word.lower().replace("légère à modérée", "léger à modéré").replace("légère", "léger").replace("modérée", "modéré") if code and g == "left_main" else word.lower()
-                flag = "" if not flagged else f" (signalé{'' if g == 'left_main' else 'e'} par le modèle, à vérifier)" if code else f" ({FLAG_EN})"
-                assert vessel[lang].endswith(f"{said} {got['number']}{flag}"), (where, vessel[lang])
+                assert vessel[lang].endswith(f"{said} {got['number']}"), (where, vessel[lang])
             else:
                 assert vessel[lang] == ("atteinte légère, sans sténose significative" if code else "mild disease, no significant stenosis"), where
         headline = SERVICE.diagnosis_text(preds)
         assert ("No severe segment" not in headline) == (band == "red"), where
-        assert ("Flagged by the model, to verify" in headline) == flagged and "Possible significant" not in headline, where
+        assert ("Shown below 70% (left main 45%)" in headline) == flagged and "to verify" not in headline and "Possible significant" not in headline, where
 
 
 def test_the_words_of_the_rules_before_are_gone_from_the_report():
     preds = study({"left_main": (44, "not_flagged"), "prox_rca": (42, "possible"), "mid_rca": (68, "not_flagged"), "mid_lad": (92, "severe")})
-    assert preds["final_reading"]["rules"] == "fr8"
+    assert preds["final_reading"]["rules"] == "fr9"
     for lang in (None, "en", "fr"):
         body = " ".join(SERVICE.report_html(preds, lang).split("</style>")[1].split())
         for old in ("oderate to severe", "odérée à sévère", "ntermediate", "ntermédiaire", "30-49", "50-69", "fr5", "fr6", "ignificant ~", "ignificatif ~"):
             assert old not in body, (lang, old)
-        assert "fr8" in body
+        assert "fr9" in body
         legend = body.split('<div class="legend">')[1].split("</div>")[0]
         assert ("critique" if lang == "fr" else "critical") in legend
         rules = "90–99 % critique" if lang == "fr" else "90–99% critical"
@@ -321,7 +318,7 @@ def test_a_left_main_at_45_to_49_is_severe_everywhere_from_the_score():
 def test_a_flagged_left_main_is_possible_only_below_45():
     at_44, at_45 = study({"left_main": (44, "possible")}), study({"left_main": (45, "possible")})
     assert at_44["segments"]["left_main"]["display_state"] == "possible"
-    assert f"left main mild to moderate ~40% ({FLAG_EN})" in at_44["final_reading"]["en"]
+    assert "left main mild to moderate ~40%" in at_44["final_reading"]["en"]
     v = at_45["segments"]["left_main"]
     assert (v["significant"], v["display_pct"], v["display_state"], v["display_severity"]) == (True, 45, "severe", "severe")
     assert at_45["final_reading"]["lines"][0]["en"] == "left main severe ~50%"
@@ -367,9 +364,9 @@ def test_the_left_main_of_an_earlier_result_keeps_its_words(rules):
 
 
 @pytest.mark.parametrize("lang, texts", [
-    ("en", ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "to verify: shown below 70% (left main 45%)",
+    ("en", ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "above its threshold, shown below 70% (left main 45%)",
             "the left main reads severe at 45–89%", "reported stenosis ≥70% (left main ≥50%)")),
-    ("fr", ("Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occluse", "à vérifier : affichée sous 70 % (tronc commun 45 %)",
+    ("fr", ("Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occluse", "au-dessus de son seuil, affichée sous 70 % (tronc commun 45 %)",
             "le tronc commun se lit sévère à 45–89 %", "sténose rapportée ≥70 % (tronc commun ≥50 %)"))])
 def test_the_legend_and_the_method_give_the_limit_of_the_left_main(lang, texts):
     body = " ".join(unescape(SERVICE.report_html(study({"left_main": (44, "possible")}), lang)).replace("\u00a0", " ").split())

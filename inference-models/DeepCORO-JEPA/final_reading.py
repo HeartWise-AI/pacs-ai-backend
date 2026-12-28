@@ -55,11 +55,17 @@ not one of the `lines`, so it does not count as a vessel or in the worst colour.
 
 Rules fr8 (2.2.12) write the same reading as fr7. They change the words around it: a flagged lesion below the limit is named in
 the legend, the hover texts, the segment detail, the method and the diagnosis by the word of its % and "flagged by the model, to
-verify" (`flagged_words`), where fr7 still said "possible significant lesion". French gender: in the reading the words agree with
+verify", where fr7 still said "possible significant lesion". French gender: in the reading the words agree with
 the segment, the subject of the sentence ("tronc commun léger ~25 % (signalé …)"); everywhere else they qualify the stenosis and
 are feminine for every segment ("Légère (signalée …)", "Occluse", "sténose affichée 47 %"); only the label "Normal" and the
 finding tags ("Calcifié") do not change. A flagged lesion without a % reads "flagged by the model, to verify". Up to 2.2.12 the
 page of an fr8 result still had "Occlus" and "affiché": the page changed in 2.2.13, not the stored text.
+
+Rules fr9 (2.2.14, owner decision 2026-12-28) drop the words "flagged by the model, to verify": a flagged lesion with a % reads
+like any other lesion, "mid LCx mild to moderate ~40%", in the reading and around it. It is still named below 30%, and its mark is still
+`display_state` possible. D1 and D2 with the same word, % and findings share a phrase, flagged or not. A flagged lesion without a %
+(DeepCoro_CLIP generic only) has no word of its own and keeps the flag. A stored fr7 or fr8 result is checked against its own
+rules and drawn with fr9 (`drawn_rules`).
 
 Rules fr4 (never released), fr5 (2.2.9) and fr6 (2.2.10: left main significant at 50-69%, severe from 70%), both merged but
 never deployed, are not accepted: no stored result has them.
@@ -79,11 +85,12 @@ import math
 
 RULES = "fr3"  # version of these rules when a result does not name one (DeepCORO-CLIP generic 1.2.1 or earlier); stored with the text
 # fr1: 2.2.4, no FFR/iFR on the LAD line; fr2: 2.2.5, no values; fr3: 2.2.6; fr7: 2.2.11, stenosis scale, left main severe from 45%,
-# FFR/iFR on its own line; fr8: 2.2.12, same reading, no "possible significant lesion" around it
-KNOWN_RULES = ("fr1", "fr2", "fr3", "fr7", "fr8")
-PHYSIOLOGY_RULES = ("fr7", "fr8")  # rules under which the predicted FFR/iFR is a statement of its own
-SEVERITY_RULES = ("fr7", "fr8")  # rules under which each displayed segment has a `display_severity`
-FLAG_WORDS_RULES = ("fr8",)  # rules under which every text names a possible lesion by `flagged_words`
+# FFR/iFR on its own line; fr8: 2.2.12, same reading, no "possible significant lesion" around it; fr9: 2.2.14, no flag words after a %
+KNOWN_RULES = ("fr1", "fr2", "fr3", "fr7", "fr8", "fr9")
+PHYSIOLOGY_RULES = ("fr7", "fr8", "fr9")  # rules under which the predicted FFR/iFR is a statement of its own
+SEVERITY_RULES = ("fr7", "fr8", "fr9")  # rules under which each displayed segment has a `display_severity`
+FLAG_WORDS_RULES = ("fr8", "fr9")  # rules under which every text names a possible lesion by the word of its %
+FLAG_TAG_RULES = ("fr7", "fr8")  # rules whose reading adds FLAGGED after the % of a possible lesion
 LEFT_MAIN_SEVERE_FROM = 45  # %, under SEVERITY_RULES; 50 before
 BANDS = ("green", "grey", "yellow", "red")
 
@@ -133,6 +140,11 @@ CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critiq
 # a lesion call named in the vessel line (`calls`)
 CALLS = {"thrombus": ("thrombus flag", "thrombus signalé"), "cto": ("CTO flag", "CTO signalée"),
          "calcif": ("calcification flag", "calcification signalée")}
+
+
+def drawn_rules(rules: str) -> str:
+    """The rules a page is drawn with: fr9 for a result stored with fr7 or fr8, whose reading has the flag words."""
+    return "fr9" if rules in FLAG_TAG_RULES else rules
 
 
 def rounded(pct: float) -> int:
@@ -254,8 +266,9 @@ def _value(v: dict, key: str, segment: str) -> tuple[str, str]:
     return f" ~{n}%", f" ~{n} %"
 
 
-def _tags(v: dict, key: str, fr_form: int) -> tuple[str, str]:
-    """(EN, FR) in brackets after the phrase: " (calcified; flagged by the model, to verify)"."""
+def _tags(v: dict, key: str, fr_form: int, flag_tag: bool = False) -> tuple[str, str]:
+    """(EN, FR) in brackets after the phrase: " (calcified)"; `flag_tag` (FLAG_TAG_RULES): " (calcified; flagged by the model, to
+    verify)"."""
     en, fr = [], []
     if key == "occluded" and v.get("occlusion_tag") == "CTO":
         en.append("CTO"), fr.append("CTO")
@@ -263,32 +276,32 @@ def _tags(v: dict, key: str, fr_form: int) -> tuple[str, str]:
         if v.get(k):
             en.append(t_en), fr.append(t_fr[fr_form])
     en, fr = [", ".join(en)] if en else [], [", ".join(fr)] if fr else []
-    if "display_severity" in v and v.get("display_state") == "possible":  # fr7
+    if flag_tag and "display_severity" in v and v.get("display_state") == "possible":
         en.append(FLAGGED[0]), fr.append(FLAGGED[1][fr_form])
     return f" ({'; '.join(en)})" if en else "", f" ({' ; '.join(fr)})" if fr else ""
 
 
-def flagged_words(v: dict, segment: str) -> tuple[str, str]:
-    """fr8, a possible lesion outside the reading: ("mild to moderate (flagged by the model, to verify)", "légère à modérée
-    (signalée par le modèle, à vérifier)"), feminine for every segment; the flag alone without a usable %."""
+def possible_words(v: dict, segment: str) -> tuple[str, str]:
+    """A possible lesion outside the reading: ("mild to moderate", "légère à modérée"), feminine for every segment; the flag
+    alone without a usable %."""
     if v["display_pct"] is None:
         return FLAGGED[0], FLAGGED[1][0]
     en, french = WORDS[phrase_key(v, segment)]
-    return f"{en} ({FLAGGED[0]})", f"{french[0]} ({FLAGGED[1][0]})"
+    return en, french[0]
 
 
-def _item(names: list, v: dict, key: str) -> tuple[str, str]:
+def _item(names: list, v: dict, key: str, flag_tag: bool = False) -> tuple[str, str]:
     """One listed item: "D1, D2 mild to moderate ~20%" / "D1, D2 légères à modérées ~20 %"."""
     fr_form = 1 if len(names) > 1 else 2 if names[0] in MASCULINE else 0
     w_en, w_fr = WORDS[key][0], WORDS[key][1][fr_form]
     n_en, n_fr = _value(v, key, names[0])
-    t_en, t_fr = _tags(v, key, fr_form)
+    t_en, t_fr = _tags(v, key, fr_form, flag_tag)
     return (f"{', '.join(NAME_EN[g] for g in names)} {w_en}{n_en}{t_en}",
             f"{', '.join(NAME_FR[g] for g in names)} {w_fr}{n_fr}{t_fr}")
 
 
-def _signature(v: dict, key: str, segment: str) -> tuple:
-    return key, _value(v, key, segment), _tags(v, key, 1)
+def _signature(v: dict, key: str, segment: str, flag_tag: bool = False) -> tuple:
+    return key, _value(v, key, segment), _tags(v, key, 1, flag_tag)
 
 
 def calls_text(segs: dict, names: list) -> tuple[str, str]:
@@ -299,9 +312,9 @@ def calls_text(segs: dict, names: list) -> tuple[str, str]:
 
 
 def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, masculine: bool = False,
-                flag_words: bool = False) -> tuple[str, str, str]:
+                flag_words: bool = False, flag_tag: bool = False) -> tuple[str, str, str]:
     """(EN, FR, band) of one vessel. `segs`: displayed segments; `not_imaged`: segments of a side with no run read;
-    `flag_words`: see `flag_key`."""
+    `flag_words`: see `flag_key`; `flag_tag`: see `_tags`."""
     present = [g for g in (*main, *branches) if g in segs]
     if not present:
         if any(g in not_imaged for g in (*main, *branches)):
@@ -309,12 +322,13 @@ def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, mascu
         return "not shown", "non affiché" if masculine else "non affichée", "grey"
     keys = {g: flag_key(phrase_key(segs[g], g), flag_words) for g in present}
     listed = lambda gs: [g for g in gs if g in segs and keys[g] not in ("mild", "normal", "not_flagged")]
-    mains = [_item([g], segs[g], keys[g]) for g in listed(main)]
+    mains = [_item([g], segs[g], keys[g], flag_tag) for g in listed(main)]
     groups: list[list] = []  # branches with the same phrase, value and tags, in anatomical order
     for g in listed(branches):
-        same = next((grp for grp in groups if _signature(segs[grp[0]], keys[grp[0]], grp[0]) == _signature(segs[g], keys[g], g)), None)
+        same = next((grp for grp in groups if _signature(segs[grp[0]], keys[grp[0]], grp[0], flag_tag)
+                     == _signature(segs[g], keys[g], g, flag_tag)), None)
         same.append(g) if same else groups.append([g])
-    side = [_item(grp, segs[grp[0]], keys[grp[0]]) for grp in groups]
+    side = [_item(grp, segs[grp[0]], keys[grp[0]], flag_tag) for grp in groups]
     mild = any(keys[g] == "mild" for g in present)
     worst = max((BANDS.index(band(segs[g], g)) for g in present), default=0)
     calls_en, calls_fr = calls_text(segs, present)
@@ -456,7 +470,7 @@ def final_reading(preds: dict, rules: str = RULES) -> dict:
         elif left and key == "rca":
             branches = tuple(g for g in branches if g not in DOMINANT_BRANCHES)
         en, fr, colour = vessel_line(segs, main, branches, not_imaged, masculine=key == "left_main",
-                                     flag_words=rules in FLAG_WORDS_RULES)
+                                     flag_words=rules in FLAG_WORDS_RULES, flag_tag=rules in FLAG_TAG_RULES)
         if key == "lad" and rules not in ("fr1", *PHYSIOLOGY_RULES) and (phys := physiology_phrase(preds.get("lad_physiology"), rules)):
             en, fr, colour = f"{phys[0]}; {en}", f"{phys[1]} ; {fr}", "red"
         lines.append({"vessel": key, "label_en": label_en, "label_fr": label_fr, "en": en, "fr": fr, "band": colour})

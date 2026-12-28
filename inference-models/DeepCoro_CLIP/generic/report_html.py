@@ -6,8 +6,9 @@ What is shown, from numbers the model returns (none is recomputed and none is ch
 
 - the stenosis call: P(significant) above the segment's threshold in class_mapping.json. Flagged and shown at or above 70%
   is severe (so only a segment of PERCENT_SEGMENTS can be), and occluded at 100%; every other flagged segment has the
-  state "possible" and reads "flagged by the model, to verify", after the word of its % when it has one (final reading
-  rules fr8, those of DeepCORO-JEPA 2.2.12). A result stored by 1.2.1 or earlier names no rules and is drawn as before, with fr3 ("possible significant lesion");
+  state "possible" and reads the word of its %, without flag words (final reading rules fr9, those of DeepCORO-JEPA 2.2.14), or
+  "flagged by the model, to verify" when it has no %, since it has no other word. A result stored by 1.2.2 or 1.2.3 (fr8) is
+  drawn with fr9. A result stored by 1.2.1 or earlier names no rules and is drawn as before, with fr3 ("possible significant lesion");
 - the %: only for the segments of PERCENT_SEGMENTS, from 5% up. It is the whole number of the estimate as the page and the
   stored diagnosis print it, with one decimal: 69.96 is printed 70.0% and is shown 70%, severe (1.2.2 showed 69%). The
   estimate of the others usually stays near 0% even when the segment is flagged, so a % there would read as "no stenosis". The estimate that is not shown is in the hover text and
@@ -107,7 +108,7 @@ def unread_page(lang: str | None = None, old: bool = False) -> str:
 def rules_text(lang: str | None, rules: str) -> str:
     """How the % and the colours are set, in the words of `rules` (fr3: results stored by 1.2.1 or earlier)."""
     if rules in fr.FLAG_WORDS_RULES:
-        return rules_text_fr8(lang, rules)
+        return rules_text_fr9(lang, rules)
     if lang == "fr":
         return f"""<div><h3>Comment le % affiché et les couleurs sont établis</h3><ul class="small">
 <li>Signalement significatif : P(significative) au-dessus du seuil du segment (class_mapping.json).</li>
@@ -138,11 +139,11 @@ nearest 10; a segment that is not severe never shows more than ~65%.</li>
 </ul></div>"""
 
 
-def rules_text_fr8(lang: str | None, rules: str) -> str:
+def rules_text_fr9(lang: str | None, rules: str) -> str:
     if lang == "fr":
         return f"""<div><h3>Comment le % affiché et les couleurs sont établis</h3><ul class="small">
 <li>Signalement du modèle : P(significative), la probabilité d'une sténose rapportée de 70 % ou plus (tronc commun 50 %), au-dessus du seuil du segment (class_mapping.json).</li>
-<li>Sévère (rouge) : sténose signalée et affichée à 70 % ou plus. Signalée par le modèle, à vérifier (jaune, contour en tirets) :
+<li>Sévère (rouge) : sténose signalée et affichée à 70 % ou plus. Jaune, contour en tirets :
 sténose signalée et affichée sous 70 %, ou signalée sans % affiché, quelle que soit l'estimation.</li>
 <li>Le % est l'estimation du modèle, affichée seulement pour la CD proximale et moyenne, l'IVA proximale et moyenne et la Cx
 proximale. Pour les autres segments, tronc commun compris, l'estimation reste le plus souvent près de 0 % même quand le
@@ -158,7 +159,7 @@ sténose non signalée n'est jamais affichée au-dessus de 69 %.</li>
 </ul></div>"""
     return f"""<div><h3>How the shown % and the colours are set</h3><ul class="small">
 <li>Model flag: P(significant), the probability of a reported stenosis of 70% or more (left main 50%), above the segment's threshold (class_mapping.json).</li>
-<li>Severe (red): flagged and shown at 70% or more. Flagged by the model, to verify (yellow, dashed outline): flagged and shown
+<li>Severe (red): flagged and shown at 70% or more. Yellow, dashed outline: flagged and shown
 below 70%, or flagged without a shown %, whatever the estimate.</li>
 <li>The % is the model estimate, shown only for the proximal and mid RCA, proximal and mid LAD and proximal LCx. For the
 other segments, left main included, the estimate usually stays near 0% even when the segment is flagged (381 MHI results),
@@ -178,8 +179,8 @@ def legend(lang: str | None, rules: str) -> str:
     if rules not in fr.FLAG_WORDS_RULES:
         return band_legend(lang, grey=grey, red=("Severe: flagged and ≥70%", "Sévère" if lang is None else "Sévère : signalé et ≥70 %"))
     return band_legend(lang, grey=grey, yellow=("Not severe: 1–69%", "Non sévère : 1–69 %"),
-                       possible=("Flagged by the model, to verify: shown below 70% or without a %", "Signalée par le modèle, à vérifier"
-                                 + (" : affichée sous 70 % ou sans %" if lang else "")),
+                       possible=("Dashed outline: P(significant) above its threshold, shown below 70% or without a %", "Contour en tirets"
+                                 + (" : P(significative) au-dessus de son seuil, affichée sous 70 % ou sans %" if lang else "")),
                        red=("Severe: flagged and shown ≥70%; critical ≥90%; occluded 100%", "Sévère, critique ou occluse"
                             if lang is None else "Sévère : signalée et affichée ≥70 % ; critique ≥90 % ; occluse 100 %"))
 
@@ -271,6 +272,7 @@ def reading_notes(segs: dict) -> dict:
 def render_report(predictions: dict, class_mapping: dict, lang: str | None = None, rules: str = FINAL_READING_RULES) -> str:
     """The report of checked predictions (report_input.checked_predictions). `lang`: "en", "fr", or None for headings and
     final reading in English and French, the rest in English. `rules`: those of the result (report_input.reading_rules)."""
+    rules = fr.drawn_rules(rules)
     flag_words = rules in fr.FLAG_WORDS_RULES
     segs = segments_of(predictions, class_mapping, rules)
     notes = reading_notes(segs)

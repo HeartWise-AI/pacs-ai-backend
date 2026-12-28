@@ -273,9 +273,9 @@ def category_label(v: dict, g: str, lang: str | None = None, flag_words: bool = 
     return (CATEGORY_LABELS_FR if lang == "fr" else CATEGORY_LABELS)[display_category(v)]
 
 
-def flagged_label(v: dict, g: str, lang: str | None = None) -> str:
-    """The words of a possible lesion as a label: "Mild to moderate (flagged by the model, to verify)"."""
-    text = fr.flagged_words(v, g)[lang == "fr"]
+def possible_label(v: dict, g: str, lang: str | None = None) -> str:
+    """The words of a possible lesion as a label: "Mild to moderate"; the flag when it has no %."""
+    text = fr.possible_words(v, g)[lang == "fr"]
     return text[0].upper() + text[1:]
 
 
@@ -402,11 +402,11 @@ def distal_to(segs: dict, up: str, lang: str | None = None) -> str:
 def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str | None, lang: str | None = None,
                 flag_words: bool = False) -> str:
     """Hover text of a segment label: what is shown, the model estimate and the probabilities with their thresholds.
-    `flag_words`: a possible lesion is named by `fr.flagged_words`, and the French words of what is shown agree with the
+    `flag_words`: a possible lesion is named by `fr.possible_words`, and the French words of what is shown agree with the
     stenosis (final reading rules fr8)."""
     state, chance = (states or {}).get(g), chance_text(v, severe_from(g))
     named = flag_words and state == "possible"
-    word = f", {fr.flagged_words(v, g)[lang == 'fr']}" if named else f" ({category_label(v, g, lang, flag_words)})"
+    word = "" if v.get("display_pct", 0) is None else f" ({category_label(v, g, lang, flag_words)})"
     p = shown(v["prob_significant"], v["prob_threshold"], 3)
     lesions = [(k, shown(v[k + "_prob"], lesion_cut(v, cuts, k), 2)) for k in LESION_NAMES
                if k + "_prob" in v and lesion_cut(v, cuts, k) is not None]
@@ -415,7 +415,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
         flagged = flag if v["significant"] else f"non {flag}"
         call = (f" ({'signalé' if is_flagged(v) else 'non signalé'})" if states is None else
                 (f" ({fr.FLAGGED[1][0]}" if named and v["display_pct"] is None else
-                 f" (signalée, affichée sous {state_from(v, g)} %" if named else
+                 f" (affichée sous {state_from(v, g)} %" if named else
                  f" (signalé, affiché sous {state_from(v, g)} % : lésion significative possible")
                 + (f" ; {chance[1]}" if chance[1] else "") + ")" if state == "possible" else
                 f" ({flagged} ; {'sévère' if state == 'severe' else 'non sévère'})")
@@ -434,7 +434,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                 + (f" ; sans flux antérograde sur le schéma ({no_flow})" if no_flow else ""))
     call = (f" ({'flagged' if is_flagged(v) else 'not flagged'})" if states is None else
             (f" ({fr.FLAGGED[0]}" if named and v["display_pct"] is None else
-             f" (flagged, shown below {state_from(v, g)}%" if named else
+             f" (shown below {state_from(v, g)}%" if named else
              f" (flagged but shown below {state_from(v, g)}%: possible significant lesion") + (f"; {chance[0]}" if chance[0] else "") + ")"
             if state == "possible" else
             f" ({'flagged' if v['significant'] else 'not flagged'}; {'severe' if state == 'severe' else 'not severe'})")
@@ -661,8 +661,8 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
                          f'<span class="normal">{percent(lang, "0")}</span>')
             state = (states or {}).get(g)
             named = flag_words and state == "possible"
-            title = escape((f"{flagged_label(v, g, lang)}{say(lang, '; ', ' ; ')}" if named else "") + pct_text(v, lang) if pct is None else
-                           f"{flagged_label(v, g, lang) if named else category_label(v, g, lang, flag_words)}{say(lang, '; model estimate', ' ; estimation du modèle')} "
+            title = escape((f"{possible_label(v, g, lang)}{say(lang, '; ', ' ; ')}" if named else "") + pct_text(v, lang) if pct is None else
+                           f"{category_label(v, g, lang, flag_words)}{say(lang, '; model estimate', ' ; estimation du modèle')} "
                            f"{estimate_text(v, lang)}"
                            + (say(lang, "; P(occluded) ", " ; P(occlusion) ") + dec(lang, f"{v['occluded_prob']:.2f}") if "occluded_prob" in v else "")
                            + (say(lang, "; P(stent) ", " ; P(stent) ") + dec(lang, f"{v['stent_prob']:.2f}") if "stent_prob" in v else ""))
@@ -685,7 +685,7 @@ def detail_rows(segs: dict, cuts: dict, region: tuple = (), not_assessed: dict |
                 mark = " is-flag" if state == "severe" else " is-possible" if state == "possible" else ""
             if state == "possible":
                 chance = [escape(x) for x, code in zip(chance_text(v, severe_from(g)), LANGUAGES) if x and lang in (None, code)]
-                note = both(lang, *((flagged_label(v, g, x) for x in LANGUAGES) if named else (POSSIBLE_EN, POSSIBLE_FR)))
+                note = both(lang, *((possible_label(v, g, x) for x in LANGUAGES) if named else (POSSIBLE_EN, POSSIBLE_FR)))
                 sub = (f'<span class="possible-note">{" · ".join([escape(note), *chance])}</span>'
                        + (" · " + sub if sub else ""))
             p, cut = shown(v["prob_significant"], v["prob_threshold"], 3), f"{v['prob_threshold']:.4f}"
@@ -719,8 +719,8 @@ def row_tip(v: dict, g: str, cuts: dict, lang: str | None = None, flag_words: bo
     chance = chance_text(v, severe_from(g))[1 if lang == "fr" else 0] if v.get("p_severe_calibrated") is not None else ""
     parts = ([pct_text(v, lang)] if v.get("display_pct") is None else
              [f"{say(lang, 'Model estimate', 'Estimation du modèle')} {estimate_text(v, lang)}"])
-    if flag_words and v.get("display_state") == "possible":
-        parts = [flagged_label(v, g, lang), *(x[0].lower() + x[1:] for x in parts)]
+    if flag_words and v.get("display_state") == "possible" and v.get("display_pct") is None:
+        parts = [possible_label(v, g, lang), *(x[0].lower() + x[1:] for x in parts)]
     parts.append(f"{say(lang, 'P(significant)', 'P(significative)')} "
                  f"{dec(lang, shown(v['prob_significant'], v['prob_threshold'], 3))}, {say(lang, 'threshold', 'seuil')} "
                  f"{dec(lang, format(v['prob_threshold'], '.4f'))}")
@@ -748,8 +748,7 @@ def compact_table(preds: dict, segs: dict, off: dict, region: tuple, round_pct: 
                 continue
             possible = v.get("display_state") == "possible"
             pct = displayed_pct(v)
-            tags = [say(lang, "Flagged", "Signalée") if possible and "display_severity" in v else None,
-                    ("CTO" if v.get("occlusion_tag") == "CTO" else say(lang, "Acute/other", "Aiguë/autre")) if v.get("occluded") else None,
+            tags = [("CTO" if v.get("occlusion_tag") == "CTO" else say(lang, "Acute/other", "Aiguë/autre")) if v.get("occluded") else None,
                     *(TABLE_TAG_FR[k] if lang == "fr" else TABLE_TAG[k] for k in LESION_NAMES
                       if v.get(k) and not (k == "cto" and is_occluded(v) and not v.get("occluded_by_estimate"))),
                     say(lang, "Possible stent", "Stent possible") if v.get("possible_stent") else None,

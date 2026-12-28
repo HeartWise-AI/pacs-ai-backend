@@ -92,10 +92,10 @@ def test_quiet_and_not_imaged_vessels():
 def test_the_final_reading_has_no_probability_and_quotes_the_dominance():
     preds = _result(prob={"mid_lad": 0.9, "D2": 0.161133}, severity={"mid_lad": 40.0, "D2": 15.1})
     reading = preds["final_reading"]
-    assert reading["rules"] == "fr8" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
+    assert reading["rules"] == "fr9" and [x["vessel"] for x in reading["lines"]] == ["left_main", "lad", "lcx", "rca", "dominance"]
     assert "Dominance: right (angiogram classifier, 4 of 5 runs)." in reading["en"]
     assert "Dominance : droite (classificateur d'angiographie, 4 injections sur 5)." in reading["fr"]
-    assert "LAD: mid LAD " in reading["en"] and "D2 mild ~20% (flagged by the model, to verify)" in reading["en"]
+    assert "LAD: mid LAD " in reading["en"] and "D2 mild ~20%." in reading["en"] and "to verify" not in reading["en"]
     for text in (x[lang] for x in reading["lines"] for lang in ("en", "fr")):  # the physiology statement gives one
         assert "P " not in text and "P(" not in text and "chance" not in text and "probabilit" not in text and "≥" not in text
     # the chat keys are unchanged
@@ -176,7 +176,7 @@ def test_a_stored_fr1_reading_still_validates():
         v.pop("display_severity", None)  # 2.2.10
     stored["final_reading"] = fr.final_reading(stored, rules="fr1")
     assert predictions_of({"predictions": stored})["final_reading"]["rules"] == "fr1"
-    stored["final_reading"]["rules"] = "fr9"
+    stored["final_reading"]["rules"] = "fr10"
     with pytest.raises(ResultError, match="final_reading.rules"):
         predictions_of({"predictions": stored})
 
@@ -205,8 +205,8 @@ def test_the_compact_report():
     assert labels and not any("chance" in x.split("</title>")[1] or ">P " in x for x in labels)
     assert "chance ≥70%" in html  # still in the hover text and the collapsed section
     head = html.split("<details")[0]
-    assert "P(significant)" not in head.split("<svg")[0] and "Flagged by the model, to verify" in head and "Possible significant lesion" not in head
-    assert "Mid RCA" in head and "Severe · Sévère" in head and "Mild · Légère" in head and ">Flagged</span>" in head
+    assert "P(significant)" not in head.split("<svg")[0] and "Dashed outline: P(significant) above its threshold" in head and "Possible significant lesion" not in head
+    assert "Mid RCA" in head and "Severe · Sévère" in head and "Mild · Légère" in head and ">Flagged</span>" not in head
     assert SERVICE.diagnosis_text(preds).startswith("Final reading: Left main: no significant disease.")
     assert SERVICE.recommendations(preds)["en"].startswith("Research model, not for clinical decisions.")
 
@@ -218,7 +218,7 @@ def test_a_stored_final_reading_is_checked():
     with pytest.raises(ResultError, match="predictions.final_reading"):
         predictions_of({"predictions": bad})
     bad = json.loads(json.dumps(preds))
-    bad["final_reading"]["rules"] = "fr9"
+    bad["final_reading"]["rules"] = "fr10"
     with pytest.raises(ResultError, match="final_reading.rules"):
         predictions_of({"predictions": bad})
     bad = json.loads(json.dumps(preds))

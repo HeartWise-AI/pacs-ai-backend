@@ -26,7 +26,7 @@ From container 2.2.3 (models/config.json `Display.possible_state`, with cal2): e
 that, "Possible significant lesion"; "not_flagged") and `p_severe_calibrated` (calibrated chance that the report
 stenosis is >= 70%, left main >= 50%); the diagnosis and the report split "Severe" from "Possible significant lesion".
 From container 2.2.11 the state of the left main is severe from 45%; `p_severe_calibrated` still refers to 50%.
-From container 2.2.12 a "possible" segment is called "flagged by the model, to verify", with the word of its %.
+From container 2.2.12 a "possible" segment is called by the word of its %, without flag words from 2.2.14 on (owner decision, 2026-12-28).
 Display only. Research use only.
 """
 import base64
@@ -46,7 +46,7 @@ from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
 import torch
 import display_calibration
-from final_reading import FLAG_WORDS_RULES, PHYSIOLOGY_RULES, WORDS, final_reading, left_main_severe_from, phrase_key, printed_lines, with_severity
+from final_reading import FLAG_TAG_RULES, FLAG_WORDS_RULES, PHYSIOLOGY_RULES, WORDS, final_reading, left_main_severe_from, phrase_key, printed_lines, with_severity
 from explain import capture_pooling, explain_segments, side_attention
 from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
 from report_html import render_report
@@ -80,9 +80,10 @@ SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
 SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
-# 2.2.11: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical (left main severe from 45); a flag on
-# possible lesions; predicted FFR/iFR on its own line. 2.2.12: the same reading, and the flag has the same words everywhere
-FINAL_READING_RULES = "fr8"
+# 2.2.11: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical (left main severe from 45), a flag on
+# possible lesions; predicted FFR/iFR on its own line. 2.2.12: the same reading, and the flag has the same words everywhere.
+# 2.2.14: a flagged lesion reads like any other, without flag words
+FINAL_READING_RULES = "fr9"
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
 NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
@@ -763,7 +764,8 @@ class CustomPredictionService(BasePredictionService):
             if reading["rules"] in FLAG_WORDS_RULES:
                 shown_pct = lambda g: ("no % shown" if segs[g]["display_pct"] is None else
                                        f"{WORDS[phrase_key(segs[g], g)][0]}, {pct(g)}")
-                text += f" Flagged by the model, to verify (shown below 70%, left main {left_main}%): "
+                text += (f" Flagged by the model, to verify (shown below 70%, left main {left_main}%): "
+                         if reading["rules"] in FLAG_TAG_RULES else f" Shown below 70% (left main {left_main}%): ")
             else:
                 shown_pct = pct
                 text += f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "
