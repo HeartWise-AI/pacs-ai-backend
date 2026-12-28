@@ -20,7 +20,7 @@ from test_possible_state import _preds
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
 STORED_2_2_13 = FIXTURES / "stored_v19_2.2.13_responses.json"
-FLAG_WORDS = re.compile(r"flagged\W+(?:by\s+the\s+model|by\s+AI)?\W*(?:is\s+|are\s+)?to\s+(?:be\s+)?verif|"
+FLAG_WORDS = re.compile(r"flagged\W+by\s+the\s+model|signalé(?:e|s|es)?\W+par\s+le\s+modèle|flagged\W+(?:by\s+the\s+model|by\s+AI)?\W*(?:is\s+|are\s+)?to\s+(?:be\s+)?verif|"
                         r"signalé(?:e|s|es)?\W+(?:par\s+le\s+modèle)?\W*à\s+vérifier", re.I)
 LANGUAGES = (None, "en", "fr")
 

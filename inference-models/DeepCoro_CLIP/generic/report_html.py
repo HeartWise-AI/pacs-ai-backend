@@ -7,7 +7,7 @@ What is shown, from numbers the model returns (none is recomputed and none is ch
 - the stenosis call: P(significant) above the segment's threshold in class_mapping.json. Flagged and shown at or above 70%
   is severe (so only a segment of PERCENT_SEGMENTS can be), and occluded at 100%; every other flagged segment has the
   state "possible" and reads the word of its %, without flag words (final reading rules fr9, those of DeepCORO-JEPA 2.2.14), or
-  "flagged by the model, to verify" when it has no %, since it has no other word. A result stored by 1.2.2 or 1.2.3 (fr8) is
+  "ramus: stenosis flagged" when it has no %. A result stored by 1.2.2 or 1.2.3 (fr8) is
   drawn with fr9. A result stored by 1.2.1 or earlier names no rules and is drawn as before, with fr3 ("possible significant lesion");
 - the %: only for the segments of PERCENT_SEGMENTS, from 5% up. It is the whole number of the estimate as the page and the
   stored diagnosis print it, with one decimal: 69.96 is printed 70.0% and is shown 70%, severe (1.2.2 showed 69%). The
@@ -50,9 +50,9 @@ NOTES_FR = (f"« – » : aucun % n'est affiché, car le modèle ne donne pas de
             "Non fourni par ce modèle : dominance coronaire, occlusion (100 %), FFR/iFR de l'IVA, stent et images où le "
             "modèle a regardé.")
 # From fr8: the % is the raw regression output (DeepCORO_CLIP docs/output_labels_and_thresholds.md: "compressed toward low values")
-RAW_PCT = ("The % of this model is its raw output: it is not calibrated and tends to be too low, so a lesion flagged by the model can be "
+RAW_PCT = ("The % of this model is its raw output: it is not calibrated and tends to be too low, so a flagged lesion can be "
            "more severe than the word of its % says.",
-           "Le % de ce modèle est sa sortie brute : il n'est pas calibré et tend à être trop bas ; une lésion signalée par le modèle "
+           "Le % de ce modèle est sa sortie brute : il n'est pas calibré et tend à être trop bas ; une lésion signalée "
            "peut donc être plus sévère que ne le dit le mot de son %.")
 NOT_PROVIDED = (("coronary dominance, occlusion (100%), LAD", "coronary dominance, a separate occlusion output (a flagged stenosis "
                  "shown at 100% reads occluded), LAD"),
@@ -147,7 +147,7 @@ def rules_text_fr9(lang: str | None, rules_en: str, rules_fr: str) -> str:
 sténose signalée et affichée sous 70 %, ou signalée sans % affiché, quelle que soit l'estimation.</li>
 <li>Le % est l'estimation du modèle, affichée seulement pour la CD proximale et moyenne, l'IVA proximale et moyenne et la Cx
 proximale. Pour les autres segments, tronc commun compris, l'estimation reste le plus souvent près de 0 % même quand le
-segment est signalé (381 résultats de l'ICM) ; aucun % n'est donc affiché et la lecture ne donne que le signalement. Une
+segment est signalé (381 résultats de l'ICM) ; aucun % n'est donc affiché et la lecture dit « sténose signalée ». Une
 estimation sous {MIN_SHOWN_PCT} % n'est pas affichée non plus. L'estimation non affichée est donnée ci-dessous (« est. »).</li>
 <li>Gris : sténose non signalée et aucun % affiché. Ce n'est pas un résultat normal : le segment peut ne pas avoir été
 filmé.</li>
@@ -163,7 +163,7 @@ sténose non signalée n'est jamais affichée au-dessus de 69 %.</li>
 below 70%, or flagged without a shown %, whatever the estimate.</li>
 <li>The % is the model estimate, shown only for the proximal and mid RCA, proximal and mid LAD and proximal LCx. For the
 other segments, left main included, the estimate usually stays near 0% even when the segment is flagged (381 MHI results),
-so no % is shown and the reading gives the flag alone. An estimate below {MIN_SHOWN_PCT}% is not shown either. An estimate that is
+so no % is shown and the reading says “stenosis flagged”. An estimate below {MIN_SHOWN_PCT}% is not shown either. An estimate that is
 not shown is given below ("est.").</li>
 <li>Grey: stenosis not flagged and no % shown. This is not a normal finding: the segment may not have been imaged.</li>
 <li>Final reading ({rules_en}): fixed rules on the shown % and the flag, no language model. The word follows the exact shown %:

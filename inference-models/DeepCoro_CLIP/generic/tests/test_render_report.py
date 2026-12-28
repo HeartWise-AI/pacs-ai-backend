@@ -94,13 +94,13 @@ def table_row(html: str, name: str) -> str:
 def test_final_reading_in_both_languages():
     result = stored(**DISEASED)
     assert reading(CustomPredictionService.report_html(result, "en")) == [
-        "left main flagged by the model, to verify.",
+        "left main: stenosis flagged.",
         "prox LAD severe ~85%, then mid LAD mild to moderate ~45%; calcification flag: prox LAD.",
-        "prox LCx flagged by the model, to verify; thrombus flag: prox LCx.",
+        "prox LCx: stenosis flagged; thrombus flag: prox LCx.",
         "no stenosis flagged, mild disease by the estimated %; CTO flag: mid RCA.",
         "not provided (schema drawn right dominant)."]
     french = reading(CustomPredictionService.report_html(result, "fr"))
-    assert french[0] == "tronc commun signalé par le modèle, à vérifier."
+    assert french[0] == "tronc commun : sténose signalée."
     assert french[1] == ("IVA proximale sévère ~85 %, puis IVA moyenne légère à modérée ~45 % ; "
                          "calcification signalée : IVA proximale.")
 
@@ -117,7 +117,7 @@ def test_each_language_is_complete_and_nothing_is_an_escaped_tag():
 def test_without_a_language_headings_and_reading_are_in_both():
     html = CustomPredictionService.report_html(stored(**DISEASED))
     assert "Final reading · Lecture finale" in html and len(reading(html)) == 10
-    assert "Severe · Sévère" in html and "Flagged · Signalée" in html
+    assert "Severe · Sévère" in html and "Stenosis flagged · Sténose signalée" in html
 
 
 def test_a_percentage_is_shown_only_where_the_estimate_is_usable():
@@ -126,7 +126,7 @@ def test_a_percentage_is_shown_only_where_the_estimate_is_usable():
     assert "~20%" in table_row(html, "Proximal RCA") and "Mild" in table_row(html, "Proximal RCA")
     for name in ("Left main", "First obtuse marginal", "Proximal LCx"):  # flagged with an estimate near 0%
         row = table_row(html, name)
-        assert '<td class="num">–</td>' in row and '<span class="cat-chip yellow possible">Flagged</span>' in row
+        assert '<td class="num">–</td>' in row and '<span class="cat-chip yellow possible">Stenosis flagged</span>' in row
     for name in ("Mid RCA", "Distal RCA"):
         row = table_row(html, name)
         assert '<td class="num">–</td>' in row and "Stenosis not flagged" in row
@@ -209,7 +209,7 @@ def test_an_estimate_that_is_not_shown_is_in_the_hover_text_and_the_method(facto
     html = CustomPredictionService.report_html(stored(D1_stenosis=85.0, D1_stenosis_binary=factor), "en")
     assert '<td class="num">–</td>' in table_row(html, "First diagonal")
     assert "no % shown (model estimate 85.0%)" in table_row(html, "First diagonal")
-    assert re.search(r"First diagonal: no % shown \(model estimate 85\.0%\)", html[:html.index("</svg>")])
+    assert re.search(rf"First diagonal: {"stenosis flagged; " if factor > 1 else ""}no % shown \(model estimate 85\.0%\)", html[:html.index("</svg>")])
     assert "est. 85.0%" in html[html.index('id="method"'):]
     assert "usually stays near 0%" in re.sub(r"\s+", " ", html)
 

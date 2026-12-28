@@ -65,7 +65,7 @@ Rules fr9 (2.2.14, owner decision 2026-12-28) drop the words "flagged by the mod
 like any other lesion, "mid LCx mild to moderate ~40%", in the reading and around it. It is still named below 30%, and its mark is still
 `display_state` possible. D1 and D2 with the same word, % and findings share a phrase, flagged or not; with the ramus it is
 masculine in French ("OM1, ramus légers à modérés ~40 %"). A flagged lesion without a %
-(DeepCoro_CLIP generic only) has no word of its own and keeps the flag. A stored fr7 or fr8 result is checked against its own
+(DeepCoro_CLIP generic only) has no word for its size and reads "ramus: stenosis flagged". A stored fr7 or fr8 result is checked against its own
 rules and drawn with fr9 (`drawn_rules`).
 
 Rules fr4 (never released), fr5 (2.2.9) and fr6 (2.2.10: left main significant at 50-69%, severe from 70%), both merged but
@@ -131,13 +131,17 @@ TAGS = {"calcif": ("calcified", ("calcifiée", "calcifiées", "calcifié", "calc
 FLAGGED = ("flagged by the model, to verify", ("signalée par le modèle, à vérifier", "signalées par le modèle, à vérifier",
                                                "signalé par le modèle, à vérifier", "signalés par le modèle, à vérifier"))  # fr7, a possible lesion
 WORDS["flagged"] = FLAGGED  # fr8, a possible lesion without a usable %
+# fr9, the same after the name and a colon: "ramus: stenosis flagged" (2026-12-28); in both languages the words agree with
+# the stenosis, not with the segment
+WORDS["stenosis_flagged"] = ("stenosis flagged", ("sténose signalée", "sténoses signalées", "sténose signalée", "sténoses signalées"))
+STENOSES_FLAGGED = "stenoses flagged"  # several branches
 # table category of each phrase key (EN · FR), also for the mild and normal segments the final reading leaves out
 CATEGORY = {"occluded": ("Occluded", "Occlus"), "critical": ("Critical", "Critique"),
             "significant": ("Significant", "Significatif"), "severe": ("Severe", "Sévère"),
             "moderate_severe": ("Moderate to severe", "Modérée à sévère"),
             "mild_moderate": ("Mild to moderate", "Légère à modérée"), "moderate": ("Moderate", "Modérée"),
             "intermediate": ("Intermediate", "Intermédiaire"), "mild": ("Mild", "Légère"), "mild_named": ("Mild", "Légère"), "normal": ("Normal", "Normal"),
-            "possible": ("Possible lesion", "Lésion possible"), "flagged": ("Flagged", "Signalée"),
+            "possible": ("Possible lesion", "Lésion possible"), "stenosis_flagged": ("Stenosis flagged", "Sténose signalée"),
             "not_flagged": ("Stenosis not flagged", "Sténose non signalée")}
 # a lesion call named in the vessel line (`calls`)
 CALLS = {"thrombus": ("thrombus flag", "thrombus signalé"), "cto": ("CTO flag", "CTO signalée"),
@@ -254,9 +258,9 @@ def band(v: dict, segment: str) -> str:
     return "green" if not v["display_pct"] and v.get("display_state") != "possible" else "yellow"
 
 
-def flag_key(key: str, flag_words: bool) -> str:
-    """fr8 (`flag_words`): the phrase of a possible lesion without a usable % is "flagged"."""
-    return "flagged" if flag_words and key == "possible" else key
+def flag_key(key: str, flag_words: bool, flag_tag: bool = False) -> str:
+    """The phrase of a possible lesion without a usable %: "stenosis_flagged" (fr9), "flagged" (fr8: `flag_words` and `flag_tag`)."""
+    return key if not flag_words or key != "possible" else "flagged" if flag_tag else "stenosis_flagged"
 
 
 def category(v: dict, segment: str, flag_words: bool = False) -> tuple[str, str]:
@@ -267,7 +271,7 @@ def category(v: dict, segment: str, flag_words: bool = False) -> tuple[str, str]
 
 def _value(v: dict, key: str, segment: str) -> tuple[str, str]:
     """(" ~40%", " ~40 %") for a graded phrase; the occluded phrase carries its tag instead."""
-    if key in ("occluded", "possible", "flagged"):
+    if key in ("occluded", "possible", "flagged", "stenosis_flagged"):
         return "", ""
     n = rounded_pct(v, segment)
     return f" ~{n}%", f" ~{n} %"
@@ -289,11 +293,9 @@ def _tags(v: dict, key: str, fr_form: int, flag_tag: bool = False) -> tuple[str,
 
 
 def possible_words(v: dict, segment: str) -> tuple[str, str]:
-    """A possible lesion outside the reading: ("mild to moderate", "légère à modérée"), feminine for every segment; the flag
-    alone without a usable %."""
-    if v["display_pct"] is None:
-        return FLAGGED[0], FLAGGED[1][0]
-    en, french = WORDS[phrase_key(v, segment)]
+    """A possible lesion outside the reading: ("mild to moderate", "légère à modérée"), feminine for every segment;
+    ("stenosis flagged", "sténose signalée") without a usable %."""
+    en, french = WORDS[flag_key(phrase_key(v, segment), flag_words=True)]
     return en, french[0]
 
 
@@ -305,8 +307,11 @@ def _item(names: list, v: dict, key: str, flag_tag: bool = False, mixed_gender: 
     w_en, w_fr = WORDS[key][0], WORDS[key][1][fr_form]
     n_en, n_fr = _value(v, key, names[0])
     t_en, t_fr = _tags(v, key, fr_form, flag_tag)
-    return (f"{', '.join(NAME_EN[g] for g in names)} {w_en}{n_en}{t_en}",
-            f"{', '.join(NAME_FR[g] for g in names)} {w_fr}{n_fr}{t_fr}")
+    colon_en, colon_fr = (":", " :") if key == "stenosis_flagged" else ("", "")
+    if key == "stenosis_flagged" and len(names) > 1:
+        w_en = STENOSES_FLAGGED
+    return (f"{', '.join(NAME_EN[g] for g in names)}{colon_en} {w_en}{n_en}{t_en}",
+            f"{', '.join(NAME_FR[g] for g in names)}{colon_fr} {w_fr}{n_fr}{t_fr}")
 
 
 def _signature(v: dict, key: str, segment: str, flag_tag: bool = False) -> tuple:
@@ -329,7 +334,7 @@ def vessel_line(segs: dict, main: tuple, branches: tuple, not_imaged: set, mascu
         if any(g in not_imaged for g in (*main, *branches)):
             return "not imaged", "non imagé" if masculine else "non imagée", "grey"
         return "not shown", "non affiché" if masculine else "non affichée", "grey"
-    keys = {g: flag_key(phrase_key(segs[g], g), flag_words) for g in present}
+    keys = {g: flag_key(phrase_key(segs[g], g), flag_words, flag_tag) for g in present}
     listed = lambda gs: [g for g in gs if g in segs and keys[g] not in ("mild", "normal", "not_flagged")]
     mains = [_item([g], segs[g], keys[g], flag_tag) for g in listed(main)]
     groups: list[list] = []  # branches with the same phrase, value and tags, in anatomical order

@@ -1,6 +1,6 @@
 """DeepCoro_CLIP generic 1.2.4 (words only, final reading rules fr9, those of DeepCORO-JEPA 2.2.14): the word follows the shown %, a
 segment the model flags but shows below 70% reads like any other (owner's decision, 2026-12-28), and never "possible significant
-lesion" (2026-12-24). A flagged segment without a % has no word of its own and still reads "flagged by the model, to verify". Results stored
+lesion" (2026-12-24). A flagged segment without a % has no word for its size and reads "ramus: stenosis flagged". Results stored
 by 1.2.1 or earlier are drawn as they were. See also test_no_flag_words.py. Invented values."""
 from __future__ import annotations
 
@@ -178,9 +178,9 @@ def test_the_hover_texts_and_the_detail_row(lang):
 
 
 @pytest.mark.parametrize("segment, name, en, french", [
-    ("left_main", "Left main", "left main flagged by the model, to verify.", "tronc commun signalé par le modèle, à vérifier."),
-    ("bx", "Ramus (bisector)", "ramus flagged by the model, to verify.", "ramus signalé par le modèle, à vérifier."),
-    ("om1", "First obtuse marginal", "OM1 flagged by the model, to verify.", "OM1 signalée par le modèle, à vérifier.")])
+    ("left_main", "Left main", "left main: stenosis flagged.", "tronc commun : sténose signalée."),
+    ("bx", "Ramus (bisector)", "ramus: stenosis flagged.", "ramus : sténose signalée."),
+    ("om1", "First obtuse marginal", "OM1: stenosis flagged.", "OM1 : sténose signalée.")])
 @pytest.mark.parametrize("estimate", [0.4, 47.0, 85.0, 100.0])
 def test_a_flagged_segment_without_a_percentage_reads_the_flag_alone(segment, name, en, french, estimate):
     """The model gives no usable % there, so there is no word for the stenosis, whatever the estimate."""
@@ -188,14 +188,14 @@ def test_a_flagged_segment_without_a_percentage_reads_the_flag_alone(segment, na
     html, page_fr = (CustomPredictionService.report_html(result, lang) for lang in ("en", "fr"))
     assert en in reading(html) and french in reading(page_fr)
     row = table_row(html, name)
-    assert '<td class="num">–</td>' in row and '<span class="cat-chip yellow possible">Flagged</span>' in row
-    assert 'title="Flagged by the model, to verify; no % shown' in row
-    assert '<span class="possible-note">Flagged by the model, to verify</span>' in html
-    assert '<span class="possible-note">Signalée par le modèle, à vérifier</span>' in page_fr
+    assert '<td class="num">–</td>' in row and '<span class="cat-chip yellow possible">Stenosis flagged</span>' in row
+    assert 'title="Stenosis flagged; no % shown' in row
+    assert '<span class="possible-note">Stenosis flagged</span>' in html
+    assert '<span class="possible-note">Sténose signalée</span>' in page_fr
     assert "None" not in page(result, None)
     printed = f"{estimate:.1f}"
-    for text, cell in ((html, f'title="Flagged by the model, to verify; no % shown (model estimate {printed}%)">–'),
-                       (page_fr, f'title="Signalée par le modèle, à vérifier ; aucun % affiché (estimation du modèle {printed.replace(".", ",")} %)">–')):
+    for text, cell in ((html, f'title="Stenosis flagged; no % shown (model estimate {printed}%)">–'),
+                       (page_fr, f'title="Sténose signalée ; aucun % affiché (estimation du modèle {printed.replace(".", ",")} %)">–')):
         assert cell in unescape(text).replace("\u00a0", " ")
     # never red, severe or occluded, whatever the estimate, and the page does not say otherwise
     assert "band-red\"><title>" not in html and 'cat-chip red' not in html and 'chip occ' not in html
@@ -204,7 +204,7 @@ def test_a_flagged_segment_without_a_percentage_reads_the_flag_alone(segment, na
 def test_french_agrees_with_the_segment_in_the_reading_and_with_the_stenosis_elsewhere():
     html = page(stored(**DISEASED), "fr")
     rest = html.split('id="final-reading"')[1].split("</section>", 1)[1]
-    assert "tronc commun signalé par le modèle" in html and "IVA moyenne légère à modérée ~45 % ;" in html and "signalé par le modèle" not in rest
+    assert "tronc commun : sténose signalée" in html and "IVA moyenne légère à modérée ~45 % ;" in html and "par le modèle" not in rest
     assert "Sévère : signalée et affichée ≥70 % ; critique ≥90 %" in rest
     rest = " ".join(re.sub(r"<[^>]*>", " ", page(stored(**DISEASED, mid_rca_stenosis=100.0, mid_rca_stenosis_binary=2.0), "fr")
                            .split('id="final-reading"')[1].split("</section>", 1)[1].replace('title="', ">").replace('"', "<")).split())
@@ -237,9 +237,9 @@ def test_the_legend_of_red(lang, severe):
     assert f'<i class="sw band-red"></i>{severe}</span>' in page(stored(), lang)
 
 
-NOTE = {"en": "The % of this model is its raw output: it is not calibrated and tends to be too low, so a lesion flagged by the model can be "
+NOTE = {"en": "The % of this model is its raw output: it is not calibrated and tends to be too low, so a flagged lesion can be "
               "more severe than the word of its % says.",
-        "fr": "Le % de ce modèle est sa sortie brute : il n'est pas calibré et tend à être trop bas ; une lésion signalée par le modèle "
+        "fr": "Le % de ce modèle est sa sortie brute : il n'est pas calibré et tend à être trop bas ; une lésion signalée "
               "peut donc être plus sévère que ne le dit le mot de son %."}
 
 
@@ -317,7 +317,7 @@ def test_a_result_stored_by_an_earlier_version_is_drawn_byte_for_byte(client, la
 @pytest.mark.parametrize("rules", ["fr8", "fr9"])
 def test_the_same_numbers_from_this_version_have_the_new_words(rules):
     html = page({**OLD_RESULT, "final_reading": {"rules": rules}}, "en")
-    assert OLD.findall(html) == [] and "mid LAD mild to moderate ~45%; D1 flagged by the model, to verify" in html
+    assert OLD.findall(html) == [] and "mid LAD mild to moderate ~45%; D1: stenosis flagged" in html
 
 
 def test_predict_names_the_rules_and_changes_nothing_else(client, monkeypatch):  # noqa: F811

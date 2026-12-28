@@ -144,9 +144,9 @@ def test_the_findings_of_branches_with_the_ramus_agree_too():
 
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
 @pytest.mark.parametrize("g, en, french", [
-    ("left_main", "Left main: left main flagged by the model, to verify.", "Tronc commun : tronc commun signalé par le modèle, à vérifier."),
-    ("bx", "LCx: ramus flagged by the model, to verify.", "Cx : ramus signalé par le modèle, à vérifier."),
-    ("mid_lcx", "LCx: mid LCx flagged by the model, to verify.", "Cx : Cx moyenne signalée par le modèle, à vérifier.")])
+    ("left_main", "Left main: left main: stenosis flagged.", "Tronc commun : tronc commun : sténose signalée."),
+    ("bx", "LCx: ramus: stenosis flagged.", "Cx : ramus : sténose signalée."),
+    ("mid_lcx", "LCx: mid LCx: stenosis flagged.", "Cx : Cx moyenne : sténose signalée.")])
 def test_a_flagged_lesion_without_a_percentage_never_reads_the_old_phrase(g, en, french, lang):
     """Not stored by this model (the check refuses it); a model of the shared drawing can have one."""
     preds = study({g: (25, "possible")})
@@ -159,15 +159,17 @@ def test_a_flagged_lesion_without_a_percentage_never_reads_the_old_phrase(g, en,
     assert len(label_boxes(raw)) == 17 and overlapping(label_boxes(raw)) == []
     html, name = clean(raw), (SEGMENT_NAMES_FR if lang == "fr" else SEGMENT_NAMES)[g]
     cell = re.search(rf'<span class="sname">{re.escape(name)}</span><span class="pct [^"]*" title="([^"]*)"', html).group(1)
-    assert cell.startswith("Signalée par le modèle, à vérifier ; aucun % affiché (estimation du modèle " if lang == "fr" else
-                           "Flagged by the model, to verify; no % shown (model estimate ")
+    assert cell.startswith("Sténose signalée ; aucun % affiché (estimation du modèle " if lang == "fr" else
+                           "Stenosis flagged; no % shown (model estimate ")
     for old in ("ossible significant", "significative possible", "ossible lesion", "ésion possible", "· possible"):
         assert old not in html, old
     assert "None" not in html
     if lang != "en":
-        assert "ignalée par le modèle, à vérifier" in html
+        assert "ténose signalée" in html
     diagnosis = SERVICE.diagnosis_text(preds)
     assert f"{SEGMENT_NAMES[g]} (no % shown, chance" in diagnosis and "ossible significant" not in diagnosis
+    stored = fr.final_reading(preds, rules="fr8")  # the text a stored result is checked against
+    assert f"{fr.NAME_EN[g]} flagged by the model, to verify" in stored["en"]
     old = fr.final_reading(preds, rules="fr3")
     assert f"{fr.NAME_EN[g]} possible significant lesion" in old["en"] and "lésion significative possible" in old["fr"]
 

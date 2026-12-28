@@ -75,8 +75,8 @@ directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copi
 - the shown %, the word, the colour and the state come from the estimate as it is printed, with one decimal: 69.96 is printed 70.0% and
   reads severe. 1.2.2 took the whole part of the unrounded number, so that it read moderate next to "70.0%";
 - flagged and **shown** at 70% or more is severe, in red; every other flagged segment reads the word of its %, like any other
-  ("mild to moderate ~45%"), with a dashed outline. One without a %, as the left main always is, has no such word and reads "flagged by the
-  model, to verify", whatever its estimate. The words are those of DeepCORO-JEPA 2.2.14 (final reading rules fr9);
+  ("mild to moderate ~45%"), with a dashed outline. One without a %, as the left main always is, has no such word and reads "left main:
+  stenosis flagged", whatever its estimate. The words are those of DeepCORO-JEPA 2.2.14 (final reading rules fr9);
 - a flagged stenosis **shown** at 100%, so on these five segments only, reads occluded and is drawn so (the output is clamped to
   0-100). On the others an estimate of 100% is in the hover text only. DeepCORO-JEPA decides an occlusion by
   its occlusion output; this model has none, so the estimate decides, by the owner's scale and as cardio-agent words the same
@@ -113,7 +113,9 @@ request of another shape is answered 422 `INVALID_REQUEST`, an exception anywher
     model, to verify)" · "(signalée par le modèle, à vérifier)", in the reading, the hover texts, the table (no "Flagged" chip) and the segment detail.
   - Legend: "Dashed outline: stenosis shown below 70%, or without a %, with P(significant) above its threshold"
     · "Contour en tirets : sténose affichée sous 70 %, ou sans %, avec P(significative) au-dessus de son seuil". Method details: "Yellow, dashed outline: …".
-  - Unchanged: a flagged segment without a % still reads the flag, since nothing else can be said of it.
+  - A flagged segment without a % reads "ramus: stenosis flagged" · "ramus : sténose signalée", for several branches "D1, D2: stenoses flagged" ·
+    "D1, D2 : sténoses signalées", in place of "ramus flagged by the model, to verify" · "ramus signalé par le modèle, à vérifier". Hover texts, the
+    segment table and detail say "Stenosis flagged" · "Sténose signalée"; the short label of the schema stays "Ramus · flagged" · "Ramus · signalée".
   - A result stored by 1.2.2 or 1.2.3 is redrawn with these words (method details: "fr9; stored as fr8"); earlier ones render as before.
   - Several branches with the ramus are masculine plural in French.
   - Deploy order: first the viewer, study-service and the chat that read the rules fr9, then this container. A 1.2.3 container answers 422
