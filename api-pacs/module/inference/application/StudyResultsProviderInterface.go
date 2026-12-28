@@ -12,5 +12,7 @@ type StudyResultsProviderInterface interface {
 	// GetLatestStudyResults returns found=false when study-service does not
 	// expose the endpoint (HTTP 404) so mixed-version deployments degrade.
 	// A non-empty label keeps only runs carrying it (case-insensitive).
-	GetLatestStudyResults(ctx context.Context, tenantID, studyInstanceUID, modality, label string) (serviceTypes.StudyServiceLatestResults, bool, error)
+	// phase is sent as study-service's ?phase= ("all": one result per model
+	// and phase); empty sends none, which is the diagnostic phase.
+	GetLatestStudyResults(ctx context.Context, tenantID, studyInstanceUID, modality, label, phase string) (serviceTypes.StudyServiceLatestResults, bool, error)
 }

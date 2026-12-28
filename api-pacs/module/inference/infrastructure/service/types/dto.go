@@ -192,7 +192,8 @@ type StudyServiceJobResult struct {
 }
 
 // StudyServiceLatestResult is one latest completed study-service job per
-// (model, modality) from GET /jobs/by-study/{uid}/latest-results. Modality uses
+// (model, modality), and per phase when every phase is asked for, from
+// GET /jobs/by-study/{uid}/latest-results. Modality uses
 // study-service values (for example "angiogram"), as dispatch does.
 type StudyServiceLatestResult struct {
 	JobID                 string          `json:"jobId"`
@@ -223,6 +224,10 @@ type StudyServiceLatestResult struct {
 	Best bool `json:"best,omitempty"`
 	// Labels of the run (PACS-447); absent from an older study-service.
 	Labels []string `json:"labels,omitempty"`
+	// RunPhase is the run's procedure phase and PhasePlan the plan it ran
+	// with; both absent from a study-service that predates procedure phases.
+	RunPhase  string          `json:"runPhase,omitempty"`
+	PhasePlan json.RawMessage `json:"phasePlan,omitempty"`
 
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback.
 	RetryOfJobID *string `json:"retryOfJobId"`

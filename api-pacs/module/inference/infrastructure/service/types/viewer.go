@@ -17,7 +17,18 @@ type GetStudyLatestModelResults struct {
 	// Label optionally keeps only runs carrying it (case-insensitive): per
 	// model, the best labelled run and the labelled runs.
 	Label string
+	// Phases is the viewer's ?phases=: only "all" (AllRunPhases) asks for the
+	// result of every procedure phase; anything else is the diagnostic phase,
+	// with the request and the response of before procedure phases.
+	Phases string
 }
+
+const (
+	// AllRunPhases asks latest results for every procedure phase.
+	AllRunPhases = "all"
+	// DefaultRunPhase is the phase of a run that names none.
+	DefaultRunPhase = "diagnostic"
+)
 
 // StudyLatestModelResult joins one study-service latest result with the
 // tenant's model registrations and processing runs.
@@ -57,6 +68,13 @@ type StudyLatestModelResult struct {
 	BestRun *bool `json:"bestRun,omitempty"`
 	// Labels are the run's labels as typed, oldest first (PACS-447).
 	Labels []string `json:"labels"`
+	// RunPhase and PhasePlan are sent only to a request with ?phases=all.
+	// RunPhase is the run's procedure phase ("diagnostic" when study-service
+	// names none); PhasePlan is study-service's phase plan object, unchanged,
+	// omitted when it sent none. With every phase a model has one result per
+	// phase: a result is identified by its studyServiceJobId, not its model.
+	RunPhase  string          `json:"runPhase,omitempty"`
+	PhasePlan json.RawMessage `json:"phasePlan,omitempty"`
 }
 
 // StudyLatestModelResults is the viewer latest-results response.
