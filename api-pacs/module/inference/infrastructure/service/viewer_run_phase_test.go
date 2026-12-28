@@ -106,25 +106,27 @@ func TestSuggestRunPhaseAsksStudyServiceWithTheTenantAndTheOperatorToken(t *test
 		path, tenant, authorization = r.Method+" "+r.URL.Path, r.Header.Get("X-Tenant-ID"), r.Header.Get("Authorization")
 		raw, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(raw, &body)
-		_, _ = w.Write([]byte(`{"phases":[{"phase":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"}},{"phase":"post_pci","label":{"fr":"Post-ICP","en":"Post-PCI"}}],"suggested_phase":"post_pci"}`))
+		_, _ = w.Write([]byte(`{"phases":[{"id":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"},"warning":null},{"id":"post_pci","label":{"fr":"Post-ICP","en":"Post-PCI"},"warning":"model_not_validated_after_stenting"}],"suggested_phase":"post_pci","reason":"before_and_after_pci"}`))
 	}))
 	defer server.Close()
 	dispatcher := &StudyServiceDispatcher{StudyServiceBaseURL: server.URL, StudyServiceOperatorToken: "operator", StudyServiceClient: server.Client()}
 
 	answer, found, err := dispatcher.SuggestRunPhase(context.Background(), "tenant-a", "1.2.3", serviceTypes.StudyServicePhaseSuggestionRequest{
-		ModelName: "DeepCORO-JEPA", Modality: "XA", SeriesInstanceUIDs: []string{"1.2.3.10"},
+		ModelName: "DeepCORO-JEPA", Modality: "angiogram", SeriesInstanceUIDs: []string{"1.2.3.10"},
 	})
 
 	require.NoError(t, err)
 	require.True(t, found)
-	require.Equal(t, "POST /jobs/by-study/1.2.3/phase-suggestion", path)
+	require.Equal(t, "POST /jobs/by-study/1.2.3/phase-advice", path)
 	require.Equal(t, "tenant-a", tenant)
 	require.Equal(t, "Bearer operator", authorization)
 	require.Equal(t, map[string]interface{}{
-		"model_name": "DeepCORO-JEPA", "modality": "XA", "series_instance_uids": []interface{}{"1.2.3.10"},
+		"model_name": "DeepCORO-JEPA", "modality": "angiogram", "series_instance_uids": []interface{}{"1.2.3.10"},
 	}, body)
 	require.Len(t, answer.Phases, 2)
+	require.Equal(t, "post_pci", answer.Phases[1].Phase)
 	require.Equal(t, "post_pci", *answer.SuggestedPhase)
+	require.Equal(t, "before_and_after_pci", answer.Reason)
 }
 
 func TestSuggestRunPhaseOfAStudyServiceWithoutTheRouteFindsNothing(t *testing.T) {
@@ -155,11 +157,12 @@ func TestViewerRunPhaseSuggestionKeepsValidPhasesAndASuggestionAmongThem(t *test
 			{Phase: "Not A Token"}, {Phase: "post_pci"},
 		},
 		SuggestedPhase: &post,
+		Reason:         "before_and_after_pci",
 	}
 
 	body, err := json.Marshal(serviceTypes.ViewerRunPhaseSuggestionOf(answer))
 	require.NoError(t, err)
-	require.JSONEq(t, `{"phases":[{"phase":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"}},{"phase":"post_pci","label":{"fr":"Post-ICP","en":"Post-PCI"}}],"suggestedPhase":"post_pci"}`, string(body))
+	require.JSONEq(t, `{"phases":[{"phase":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"}},{"phase":"post_pci","label":{"fr":"Post-ICP","en":"Post-PCI"}}],"suggestedPhase":"post_pci","reason":"before_and_after_pci"}`, string(body))
 
 	answer.SuggestedPhase = &other
 	require.Nil(t, serviceTypes.ViewerRunPhaseSuggestionOf(answer).SuggestedPhase, "a phase the model does not have is not suggested")
@@ -203,7 +206,7 @@ func TestSuggestViewerRunPhaseNamesTheModelItselfAndAnswersItsPhases(t *testing.
 	require.Equal(t, "tenant-a", suggestions.tenant)
 	require.Equal(t, "1.2.3", suggestions.study)
 	require.Equal(t, serviceTypes.StudyServicePhaseSuggestionRequest{
-		ModelName: renderingModelInfo(true).ModelName, Modality: "XA", SeriesInstanceUIDs: []string{"1.2.3.10", "1.2.3.20"},
+		ModelName: renderingModelInfo(true).ModelName, Modality: "angiogram", SeriesInstanceUIDs: []string{"1.2.3.10", "1.2.3.20"},
 	}, suggestions.request)
 	require.Len(t, got.Phases, 2)
 	require.Equal(t, "post_pci", *got.SuggestedPhase)
@@ -222,11 +225,16 @@ func TestSuggestViewerRunPhaseNamesTheModelItselfAndAnswersItsPhases(t *testing.
 
 func TestSuggestViewerRunPhaseRefusesBeforeAskingStudyService(t *testing.T) {
 	ctx := context.Background()
-	base := serviceTypes.SuggestViewerRunPhase{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1"}
+	base := serviceTypes.SuggestViewerRunPhase{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1", SeriesInstanceUIDs: []string{"1.2.3.10"},
+	}
 	for name, test := range map[string]struct {
 		mutate func(*InferenceQueryService, *serviceTypes.SuggestViewerRunPhase)
 		code   string
 	}{
+		"no series": {func(_ *InferenceQueryService, input *serviceTypes.SuggestViewerRunPhase) {
+			input.SeriesInstanceUIDs = nil
+		}, apiError.InvalidPayload},
 		"a series that is not a UID": {func(_ *InferenceQueryService, input *serviceTypes.SuggestViewerRunPhase) {
 			input.SeriesInstanceUIDs = []string{"1.2.bad"}
 		}, apiError.InvalidPayload},

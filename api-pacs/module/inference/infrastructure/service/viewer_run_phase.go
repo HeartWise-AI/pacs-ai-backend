@@ -79,7 +79,8 @@ func (service *StudyServiceDispatcher) SuggestRunPhase(
 	}
 	defer resp.Body.Close()
 
-	// 404, 405: a study-service without the route, or without the model.
+	// 404, 405: a study-service without the route, or no run of the model
+	// for the study yet.
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
 		return types.StudyServicePhaseSuggestion{}, false, nil
 	}
@@ -93,6 +94,19 @@ func (service *StudyServiceDispatcher) SuggestRunPhase(
 	return answer, true, nil
 }
 
+// suggestionModality is study-service's name ("angiogram") for the modality
+// the run is asked for: the viewer's, else the model's when it has one.
+func suggestionModality(requested string, supported []string) string {
+	modality := strings.ToUpper(strings.TrimSpace(requested))
+	if modality == "" && len(supported) == 1 {
+		modality = strings.ToUpper(strings.TrimSpace(supported[0]))
+	}
+	if modality == "" {
+		return ""
+	}
+	return canonicalStudyServiceModality(modality)
+}
+
 // SuggestViewerRunPhase answers the series picker: the phases a run of the
 // model can be declared with, and the one the picked series look like. A
 // model without phases has none, and the picker asks nothing.
@@ -101,8 +115,9 @@ func (service *InferenceQueryService) SuggestViewerRunPhase(ctx context.Context,
 	tenantID := strings.TrimSpace(data.TenantID)
 	studyInstanceUID := strings.TrimSpace(data.StudyInstanceUID)
 	modelRef := strings.TrimSpace(data.ModelRef)
+	// The advice is about picked series: without one there is nothing to ask.
 	if tenantID == "" || studyInstanceUID == "" || modelRef == "" || len(studyInstanceUID) > maximumViewerStudyUIDLength ||
-		len(data.SeriesInstanceUIDs) > maximumViewerSeriesInstanceUIDs {
+		len(data.SeriesInstanceUIDs) == 0 || len(data.SeriesInstanceUIDs) > maximumViewerSeriesInstanceUIDs {
 		return none, errors.New(apiError.InvalidPayload)
 	}
 	series := make([]string, 0, len(data.SeriesInstanceUIDs))
@@ -147,7 +162,7 @@ func (service *InferenceQueryService) SuggestViewerRunPhase(ctx context.Context,
 	}
 	answer, found, err := service.RunPhaseSuggestions.SuggestRunPhase(ctx, tenantID, studyInstanceUID, types.StudyServicePhaseSuggestionRequest{
 		ModelName:          strings.TrimSpace(target.info.ModelName),
-		Modality:           strings.ToUpper(strings.TrimSpace(data.Modality)),
+		Modality:           suggestionModality(data.Modality, target.info.SupportedDicomModalities),
 		SeriesInstanceUIDs: series,
 	})
 	if err != nil {

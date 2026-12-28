@@ -210,7 +210,7 @@ func mountInferenceWorklistRoutes(
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/result", handlers.getStudyJobResult)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/run", handlers.runStudyModel)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/derive-inputs", handlers.deriveInputs)
-		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/phase-suggestion", handlers.suggestRunPhase)
+		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/phase-advice", handlers.suggestRunPhase)
 		r.Get("/worklist/studies/{studyInstanceUID}/media", handlers.getStudyMedia)
 		r.Get("/media/{mediaId}", handlers.getStudyMediaFile)
 		r.With(useModels).Post("/processing/runs/{runId}/cancel", handlers.cancelRun)

@@ -74,7 +74,7 @@ func TestSuggestRunPhaseAnswersThePhasesOfTheModel(t *testing.T) {
 	controller := InferenceCommandController{RunPhaseSuggestions: suggester}
 	recorder := httptest.NewRecorder()
 
-	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-suggestion",
+	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-advice",
 		`{"seriesInstanceUIDs":["1.2.3.4"],"modality":"XA"}`, runPhaseRoute))
 
 	require.Equal(t, http.StatusOK, recorder.Code)
@@ -93,21 +93,21 @@ func TestSuggestRunPhaseRefusals(t *testing.T) {
 	controller := InferenceCommandController{RunPhaseSuggestions: suggester}
 
 	recorder := httptest.NewRecorder()
-	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-suggestion", `{"modelName":"another"}`, runPhaseRoute))
+	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-advice", `{"modelName":"another"}`, runPhaseRoute))
 	require.Equal(t, http.StatusBadRequest, recorder.Code, "the model is never named by the caller")
 	require.Zero(t, suggester.calls)
 
 	recorder = httptest.NewRecorder()
-	controller.SuggestRunPhase(recorder, httptest.NewRequest(http.MethodPost, "/phase-suggestion", nil))
+	controller.SuggestRunPhase(recorder, httptest.NewRequest(http.MethodPost, "/phase-advice", nil))
 	require.Equal(t, http.StatusUnauthorized, recorder.Code)
 	require.Zero(t, suggester.calls)
 
 	recorder = httptest.NewRecorder()
-	(&InferenceCommandController{}).SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-suggestion", "", runPhaseRoute))
+	(&InferenceCommandController{}).SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-advice", "", runPhaseRoute))
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 
 	suggester.err = errors.New(apiError.MissingRecord)
 	recorder = httptest.NewRecorder()
-	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-suggestion", "", runPhaseRoute))
+	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-advice", "", runPhaseRoute))
 	require.Equal(t, http.StatusNotFound, recorder.Code)
 }

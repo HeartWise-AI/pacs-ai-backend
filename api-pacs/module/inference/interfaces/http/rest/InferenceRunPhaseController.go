@@ -21,7 +21,7 @@ type RunPhaseSuggester interface {
 	SuggestViewerRunPhase(ctx context.Context, data serviceTypes.SuggestViewerRunPhase) (serviceTypes.ViewerRunPhaseSuggestion, error)
 }
 
-// RunPhaseSuggestionRequest is the body of POST .../models/{modelId}/phase-suggestion.
+// RunPhaseSuggestionRequest is the body of POST .../models/{modelId}/phase-advice.
 type RunPhaseSuggestionRequest struct {
 	SeriesInstanceUIDs []string `json:"seriesInstanceUIDs"`
 	Modality           string   `json:"modality"`

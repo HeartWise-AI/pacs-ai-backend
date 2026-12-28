@@ -22,9 +22,10 @@ type DeclaredRunPhase struct {
 
 // StudyServicePhaseSuggestionPath is the study-service route that lists the
 // phases of a model and suggests one for a list of series; %s is the study.
-const StudyServicePhaseSuggestionPath = "/jobs/by-study/%s/phase-suggestion"
+const StudyServicePhaseSuggestionPath = "/jobs/by-study/%s/phase-advice"
 
-// StudyServicePhaseSuggestionRequest is the body of that route.
+// StudyServicePhaseSuggestionRequest is the body of that route. Modality is
+// study-service's own name ("angiogram"); the list has at least one series.
 type StudyServicePhaseSuggestionRequest struct {
 	ModelName          string   `json:"model_name"`
 	Modality           string   `json:"modality,omitempty"`
@@ -35,12 +36,15 @@ type StudyServicePhaseSuggestionRequest struct {
 type StudyServicePhaseSuggestion struct {
 	Phases         []StudyServicePhaseOption `json:"phases"`
 	SuggestedPhase *string                   `json:"suggested_phase"`
+	// Reason says why: after_pci_on_treated_side, before_and_after_pci,
+	// before_pci, no_pci_seen, unknown_order, no_classification.
+	Reason string `json:"reason"`
 }
 
 // StudyServicePhaseOption is one phase a run of the model can be declared
 // with; Label is study-service's {"fr": ..., "en": ...}, unchanged.
 type StudyServicePhaseOption struct {
-	Phase string          `json:"phase"`
+	Phase string          `json:"id"`
 	Label json.RawMessage `json:"label,omitempty"`
 }
 
@@ -61,6 +65,8 @@ type SuggestViewerRunPhase struct {
 type ViewerRunPhaseSuggestion struct {
 	Phases         []ViewerRunPhaseOption `json:"phases"`
 	SuggestedPhase *string                `json:"suggestedPhase"`
+	// Reason is study-service's code for the suggestion, a short identifier.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ViewerRunPhaseOption is one phase the user can declare.
@@ -94,6 +100,9 @@ func ViewerRunPhaseSuggestionOf(answer StudyServicePhaseSuggestion) ViewerRunPha
 			label = nil
 		}
 		result.Phases = append(result.Phases, ViewerRunPhaseOption{Phase: phase, Label: label})
+	}
+	if reason := strings.TrimSpace(answer.Reason); ValidRunPhaseToken(reason) {
+		result.Reason = reason
 	}
 	if answer.SuggestedPhase != nil {
 		if suggested := strings.TrimSpace(*answer.SuggestedPhase); known[suggested] {
