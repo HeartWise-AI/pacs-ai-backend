@@ -65,7 +65,8 @@ func upstreamRefusal(err error) string {
 // UpstreamPhaseRefused names the first role, in order, whose run was refused
 // for its procedure phase. Upstream inputs are diagnostic readings: a model
 // must never compute from a post-PCI run, nor silently without the run the
-// user picked, so callers refuse the whole request (InvalidPayload).
+// user picked, so callers refuse the whole request with a 400: derive-inputs
+// as InvalidPayload, predict as InferenceInputInvalid.
 func UpstreamPhaseRefused(results map[string]dockerInferenceTypes.UpstreamResult) (string, bool) {
 	roles := make([]string, 0, len(results))
 	for role, result := range results {

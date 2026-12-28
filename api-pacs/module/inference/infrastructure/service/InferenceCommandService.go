@@ -3623,10 +3623,11 @@ func (service *InferenceCommandService) generateInferenceModelPredictRequest(ctx
 			results := service.UpstreamResults.ResolveUpstreamResults(ctx, tenantID, data.StudyInstanceUID, modelInfo.Data.UpstreamInputs, runs, data.AllowModel)
 			if role, refused := UpstreamPhaseRefused(results); refused {
 				// A run of another procedure phase is not an upstream input:
-				// nothing is predicted from it, nor without it.
+				// nothing is predicted from it, nor without it. The caller
+				// gets 400 INFERENCE_INPUT_INVALID (writeInferenceInputError).
 				ObserveInferenceInputRejection("upstream_phase")
 				log.Printf("[security] event=inference_input_rejected reason=upstream_phase tenant_id=%s container_id=%s role=%s", tenantID, containerID, role)
-				return dockerInferenceTypes.PredictRequest{}, "", errors.New(apiError.InvalidPayload)
+				return dockerInferenceTypes.PredictRequest{}, "", errors.New(apiError.InferenceInputInvalid)
 			}
 			if len(results) > 0 {
 				if predictRequest.AdditionalMetadata == nil {
