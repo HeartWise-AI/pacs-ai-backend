@@ -320,3 +320,41 @@ func TestSuggestViewerRunPhaseKeepsAskingWhenStudyServiceCannotAnswer(t *testing
 		})
 	}
 }
+
+func TestStudyServicePhaseAnswerIsReadUnderBothFieldNamesAndWithoutPhases(t *testing.T) {
+	for name, body := range map[string]string{
+		"id":    `{"phases":[{"id":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"},"warning":null},{"id":"post_pci"}],"suggested_phase":null,"reason":"no_classification"}`,
+		"phase": `{"phases":[{"phase":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"}},{"phase":"post_pci"}],"suggested_phase":null,"reason":"no_classification"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var answer serviceTypes.StudyServicePhaseSuggestion
+			require.NoError(t, json.Unmarshal([]byte(body), &answer))
+			got := serviceTypes.ViewerRunPhaseSuggestionOf(answer)
+			require.Equal(t, []string{"diagnostic", "post_pci"}, []string{got.Phases[0].Phase, got.Phases[1].Phase})
+			require.JSONEq(t, `{"fr":"Diagnostic","en":"Diagnostic"}`, string(got.Phases[0].Label))
+			require.Nil(t, got.SuggestedPhase)
+			require.Equal(t, "no_classification", got.Reason)
+		})
+	}
+
+	// A model without phases: 200 with an empty list, kept as "nothing to ask"
+	// when study-service then fails.
+	var none serviceTypes.StudyServicePhaseSuggestion
+	require.NoError(t, json.Unmarshal([]byte(`{"phases":[],"suggested_phase":null,"reason":"no_classification"}`), &none))
+	service, _, _ := viewerResultsService()
+	ctx := context.Background()
+	input := serviceTypes.SuggestViewerRunPhase{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1", SeriesInstanceUIDs: []string{"1.2.3.10"},
+	}
+	service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{found: true, answer: none}
+	got, err := service.SuggestViewerRunPhase(ctx, input)
+	require.NoError(t, err)
+	require.Empty(t, got.Phases)
+	service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{err: errors.New("timeout")}
+	got, err = service.SuggestViewerRunPhase(ctx, input)
+	require.NoError(t, err)
+	require.Empty(t, got.Phases)
+	body, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"phases":[],"suggestedPhase":null}`, string(body))
+}

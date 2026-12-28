@@ -48,6 +48,24 @@ type StudyServicePhaseOption struct {
 	Label json.RawMessage `json:"label,omitempty"`
 }
 
+// UnmarshalJSON reads the phase from "id", or from "phase" when a
+// study-service names it so.
+func (option *StudyServicePhaseOption) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		ID    string          `json:"id"`
+		Phase string          `json:"phase"`
+		Label json.RawMessage `json:"label"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	option.Phase, option.Label = raw.ID, raw.Label
+	if strings.TrimSpace(option.Phase) == "" {
+		option.Phase = raw.Phase
+	}
+	return nil
+}
+
 // SuggestViewerRunPhase asks which phases a model's run can be declared with
 // and which one the picked series look like.
 type SuggestViewerRunPhase struct {
