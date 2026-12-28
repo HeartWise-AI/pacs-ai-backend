@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"time"
 
 	"api-pacs/module/inference/domain/entity"
@@ -30,7 +31,11 @@ type ModelFeedbackList struct {
 	Truncated bool `json:"truncated"`
 }
 
-// ModelFeedbackSummary counts the votes of one model version.
+// ModelFeedbackSummary counts the votes of one model version, on every
+// procedure phase together: a vote on the post-PCI report of a model counts
+// with the votes on its diagnostic reports. The report counts they are set
+// against (feedback/report-counts) count api-pacs executions, so diagnostic
+// reports only.
 type ModelFeedbackSummary struct {
 	ModelID          string `json:"modelId"`
 	InferenceModelID string `json:"inferenceModelId"`
@@ -94,4 +99,21 @@ type FeedbackReportCountModel struct {
 	ModelVersion   string `json:"modelVersion"`
 	Modality       string `json:"modality"`
 	CompletedCount int    `json:"completedCount"`
+}
+
+// StudyServiceJobReportPrefix starts the execution id of a report that has no
+// execution in api-pacs: "ss:" and its study-service job id (the AI usage
+// log's name for such a run, medlog.RunPrefixStudyService).
+const StudyServiceJobReportPrefix = "ss:"
+
+// FeedbackReportKey is the execution id a vote is stored and looked up under.
+// A report named only by its study-service job (no run, no execution) has the
+// key of that job; it never falls onto the empty key, the vote without a
+// report that all such reports of a model version would share.
+func FeedbackReportKey(runID, executionID, studyServiceJobID string) string {
+	runID, executionID, studyServiceJobID = strings.TrimSpace(runID), strings.TrimSpace(executionID), strings.TrimSpace(studyServiceJobID)
+	if executionID == "" && runID == "" && studyServiceJobID != "" {
+		return StudyServiceJobReportPrefix + studyServiceJobID
+	}
+	return executionID
 }

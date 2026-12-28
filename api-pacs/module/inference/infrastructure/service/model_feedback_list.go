@@ -143,6 +143,8 @@ func modelFeedbackVersion(feedback entity.ModelFeedback) string {
 	return strings.TrimPrefix(feedback.ModelID, prefix)
 }
 
+// summarizeModelFeedback counts votes per model version, not per procedure
+// phase (see types.ModelFeedbackSummary).
 func summarizeModelFeedback(feedbacks []entity.ModelFeedback) []types.ModelFeedbackSummary {
 	byModel := map[string]*types.ModelFeedbackSummary{}
 	for _, feedback := range feedbacks {

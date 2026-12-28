@@ -3621,6 +3621,13 @@ func (service *InferenceCommandService) generateInferenceModelPredictRequest(ctx
 	if modelInfo.Data.UpstreamInputs != nil && service.UpstreamResults != nil {
 		if runs := UpstreamRunsFromMetadata(data.AdditionalMetadata); len(runs) > 0 {
 			results := service.UpstreamResults.ResolveUpstreamResults(ctx, tenantID, data.StudyInstanceUID, modelInfo.Data.UpstreamInputs, runs, data.AllowModel)
+			if role, refused := UpstreamPhaseRefused(results); refused {
+				// A run of another procedure phase is not an upstream input:
+				// nothing is predicted from it, nor without it.
+				ObserveInferenceInputRejection("upstream_phase")
+				log.Printf("[security] event=inference_input_rejected reason=upstream_phase tenant_id=%s container_id=%s role=%s", tenantID, containerID, role)
+				return dockerInferenceTypes.PredictRequest{}, "", errors.New(apiError.InvalidPayload)
+			}
 			if len(results) > 0 {
 				if predictRequest.AdditionalMetadata == nil {
 					predictRequest.AdditionalMetadata = map[string]interface{}{}
@@ -4259,6 +4266,10 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 	if err := service.requireReportReadable(ctx, data); err != nil {
 		return err
 	}
+	// A report with no execution here (a study-service job, such as the
+	// post-PCI run of a model) is voted on under its job, never under the
+	// vote without a report, which every such report would share.
+	data.ExecutionID = types.FeedbackReportKey(data.RunID, data.ExecutionID, data.StudyServiceJobID)
 	modelFeedbackID := data.ID
 	preferredID := ""
 	if modelFeedbackID != nil {

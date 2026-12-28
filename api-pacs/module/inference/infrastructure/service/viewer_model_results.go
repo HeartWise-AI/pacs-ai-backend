@@ -318,9 +318,12 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 			EligibleVideoCount:         nonNegativeIntPointer(result.EligibleVideoCount),
 			Labels:                     nonNilLabels(result.Labels),
 		}
+		phase, consistent := runPhaseOf(result)
 		if allPhases {
-			item.RunPhase = runPhaseOf(result)
-			item.PhasePlan = passThroughPhasePlan(result.PhasePlan)
+			item.RunPhase = phase
+			if consistent {
+				item.PhasePlan = passThroughPhasePlan(result.PhasePlan)
+			}
 		}
 		if entry := directory.match(item.ModelName, trimmedPointerValue(result.ModelVersion)); entry != nil {
 			item.ModelID = nonEmptyStringPointer(entry.model.ID)
@@ -353,6 +356,12 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 					runExecutions[runID] = executions
 				}
 				item.ExecutionID = matchLatestResultExecution(directory, executions, result)
+				if item.ExecutionID == nil && phase != types.DefaultRunPhase {
+					// api-pacs has one execution per run and model, the
+					// diagnostic one: a run of another phase is addressed by
+					// its job alone, not by a run that is not its own.
+					item.RunID, item.Trigger = nil, nil
+				}
 			}
 		}
 		return item
@@ -366,21 +375,29 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		}
 		// Results are a list, one entry per study-service result: with every
 		// phase, the two results of a model stay two entries. Without, a
-		// result of another phase is never shown as the model's result.
-		if !allPhases && runPhaseOf(result) != types.DefaultRunPhase {
+		// result of another phase is never shown as the model's result, nor
+		// one whose phase and plan disagree.
+		phase, consistent := runPhaseOf(result)
+		if !allPhases && (phase != types.DefaultRunPhase || !consistent) {
 			continue
 		}
+		result.RunPhase = phase
 		item := join(result)
-		for _, listed := range boundedListedRuns(result.Runs, item.StudyServiceJobID, maximumViewerResultRuns) {
+		// The runs of a result are those of its phase: one of another phase
+		// is left out before the list is cut, so it takes no run's place.
+		samePhase := make([]types.StudyServiceLatestResult, 0, len(result.Runs))
+		for _, listed := range result.Runs {
+			if strings.TrimSpace(listed.RunPhase) == "" && phasePlanPhase(listed.PhasePlan) == "" {
+				listed.RunPhase = phase
+			}
+			if listedPhase, _ := runPhaseOf(listed); listedPhase == phase {
+				samePhase = append(samePhase, listed)
+			}
+		}
+		for _, listed := range boundedListedRuns(samePhase, item.StudyServiceJobID, maximumViewerResultRuns) {
 			// A listed run is a completed run of the same model, modality and
 			// phase.
 			listed.ModelName, listed.Modality, listed.Status = result.ModelName, result.Modality, result.Status
-			if strings.TrimSpace(listed.RunPhase) == "" {
-				listed.RunPhase = result.RunPhase
-			}
-			if !allPhases && runPhaseOf(listed) != types.DefaultRunPhase {
-				continue
-			}
 			run := join(listed)
 			best := strings.TrimSpace(listed.JobID) == item.StudyServiceJobID
 			run.BestRun = &best
@@ -416,13 +433,30 @@ func boundedListedRuns(listed []types.StudyServiceLatestResult, bestJobID string
 	return kept
 }
 
-// runPhaseOf is the procedure phase of a study-service run: the diagnostic one
-// when it names none (a study-service that predates procedure phases).
-func runPhaseOf(result types.StudyServiceLatestResult) string {
-	if phase := strings.TrimSpace(result.RunPhase); phase != "" {
-		return phase
+// runPhaseOf is the procedure phase of a study-service run: its runPhase,
+// else the phase its plan names, else the diagnostic one (a study-service that
+// predates procedure phases). consistent is false when the run and its plan
+// name different phases.
+func runPhaseOf(result types.StudyServiceLatestResult) (phase string, consistent bool) {
+	phase, planned := strings.TrimSpace(result.RunPhase), phasePlanPhase(result.PhasePlan)
+	switch {
+	case phase == "" && planned == "":
+		return types.DefaultRunPhase, true
+	case phase == "":
+		return planned, true
 	}
-	return types.DefaultRunPhase
+	return phase, planned == "" || planned == phase
+}
+
+// phasePlanPhase is the "phase" a phase plan object names, "" when none.
+func phasePlanPhase(raw json.RawMessage) string {
+	var plan struct {
+		Phase *string `json:"phase"`
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &plan) != nil || plan.Phase == nil {
+		return ""
+	}
+	return strings.TrimSpace(*plan.Phase)
 }
 
 // passThroughPhasePlan forwards study-service's phase plan: a JSON object
@@ -597,6 +631,7 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 		Status:            studyServiceStatusCompleted,
 		CompletedAt:       job.CompletedAt,
 		Result:            append(json.RawMessage(nil), job.ResultJSON...),
+		RunPhase:          job.Phase(),
 	}, nil
 }
 

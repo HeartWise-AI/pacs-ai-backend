@@ -179,6 +179,18 @@ type StudyServiceJob struct {
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback; null on other jobs
 	// and from a study-service that does not send it.
 	RetryOfJobID *string `json:"retry_of_job_id"`
+
+	// RunPhase is the job's procedure phase (GET /jobs/{id} run_phase);
+	// absent from a study-service that predates phases: read it with Phase.
+	RunPhase string `json:"run_phase,omitempty"`
+}
+
+// Phase is the job's procedure phase, the diagnostic one when it names none.
+func (job StudyServiceJob) Phase() string {
+	if phase := strings.TrimSpace(job.RunPhase); phase != "" {
+		return phase
+	}
+	return DefaultRunPhase
 }
 
 // StudyServiceJobResult is used only by the user-triggered result lookup so

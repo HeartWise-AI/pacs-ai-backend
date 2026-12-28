@@ -232,7 +232,7 @@ func getStudyServiceJobByID[T any](
 }
 
 // GetLatestStudyResults fetches the latest completed job per (model, modality)
-// for one study. X-Tenant-ID is always sent: without it study-service returns
+// for one study, and per procedure phase with phase "all". X-Tenant-ID is always sent: without it study-service returns
 // only tenant-less jobs. The operator token is used, never a user credential.
 // A non-empty phase is sent as ?phase=; a study-service that predates
 // procedure phases ignores it and answers as it always did.
@@ -273,6 +273,11 @@ func (service *StudyServiceDispatcher) GetLatestStudyResults(
 
 	resp, err := service.StudyServiceClient.Do(req)
 	if err != nil {
+		// A transport error names the URL, and the URL the study: keep the cause.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
 		return serviceTypes.StudyServiceLatestResults{}, false, err
 	}
 	defer resp.Body.Close()

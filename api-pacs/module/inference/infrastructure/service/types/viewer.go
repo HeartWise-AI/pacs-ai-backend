@@ -130,6 +130,9 @@ type StudyJobResult struct {
 	Status            string          `json:"status"`
 	CompletedAt       *time.Time      `json:"completedAt"`
 	Result            json.RawMessage `json:"result"`
+	// RunPhase is the job's procedure phase ("diagnostic" when study-service
+	// names none). Not sent: the route's response is the one of before phases.
+	RunPhase string `json:"-"`
 }
 
 // ModelReport is a re-rendered HTML report.
