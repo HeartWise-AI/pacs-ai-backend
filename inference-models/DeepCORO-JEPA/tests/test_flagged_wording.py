@@ -30,9 +30,10 @@ FLAGGED = [
     ("mid_lcx", 47, "mild to moderate", "légère à modérée"),
     ("mid_lcx", 66, "moderate", "modérée"),
 ]
-LEGEND = {"en": "Dashed outline: P(significant) above its threshold, shown below 70% (left main 45%)",
-          "fr": "Contour en tirets : P(significative) au-dessus de son seuil, affichée sous 70 % (tronc commun 45 %)",
-          None: "Dashed outline: P(significant) above its threshold, shown below 70% (left main 45%) · Contour en tirets"}
+LEGEND = {"en": "Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold",
+          "fr": "Contour en tirets : sténose affichée sous 70 % (tronc commun 45 %) avec P(significative) au-dessus de son seuil",
+          None: "Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold · "
+                "Contour en tirets : sténose affichée sous 70 % (tronc commun 45 %) avec P(significative) au-dessus de son seuil"}
 # Where the word may stay: the name of a model output, and a vessel without any lesion to report.
 ALLOWED = ("P(significant)", "P(significative)", "output significant", "sortie significant", "no significant disease",
            "no significant stenosis", "pas de maladie significative", "sans sténose significative")
@@ -77,10 +78,10 @@ def test_the_hover_texts_and_the_detail_row(g, pct, en, french, lang):
                        r'<span class="possible-note">([^<]*)</span>', html, re.S)
     if lang == "fr":
         assert label.startswith(f"{name} : sténose affichée {pct} % ({upper(words)}) ; estimation du modèle")
-        assert f" (affichée sous {limit} % ; probabilité ≥" in label
+        assert f" (sténose affichée sous {limit} % ; probabilité ≥" in label
     else:
         assert label.startswith(f"{name}: shown {pct}% ({upper(words)}); model estimate")
-        assert f" (shown below {limit}%; chance ≥" in label
+        assert f" (stenosis shown below {limit}%; chance ≥" in label
     assert row.startswith("Estimation du modèle" if lang == "fr" else "Model estimate")  # like the row of any lesion
     assert clean(detail.group(1)).startswith(f"{upper(words)} ; estimation" if lang == "fr" else f"{upper(words)}; model estimate")
     note = clean(detail.group(2))
@@ -122,6 +123,23 @@ def label_boxes(svg: str) -> list[list[float]]:
 def overlapping(boxes: list) -> list:
     return [(a, b) for i, a in enumerate(boxes) for b in boxes[i + 1:]
             if a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]]
+
+
+@pytest.mark.parametrize("segments, line, before", [
+    ({"om1": (40, "possible"), "bx": (40, "not_flagged")}, "OM1, ramus légers à modérés ~40 %", "OM1 légère à modérée ~40 % (signalée par le modèle, à vérifier), ramus léger à modéré ~40 %"),
+    ({"om1": (60, "not_flagged"), "om2": (60, "not_flagged"), "bx": (60, "not_flagged")}, "OM1, OM2, ramus modérés ~60 %", "OM1, OM2, ramus modérées ~60 %"),
+    ({"om1": (40, "not_flagged"), "om2": (40, "possible")}, "OM1, OM2 légères à modérées ~40 %", "OM1 légère à modérée ~40 %, OM2 légère à modérée ~40 % (signalée par le modèle, à vérifier)")])
+def test_branches_with_the_ramus_are_masculine_plural_from_fr9(segments, line, before):
+    """The text of the rules before does not change: a stored result is checked against it."""
+    preds = study(segments)
+    assert f"Cx : {line}." in preds["final_reading"]["fr"]
+    assert before in fr.final_reading(preds, rules="fr8")["fr"]
+
+
+def test_the_findings_of_branches_with_the_ramus_agree_too():
+    v = {"display_pct": 40, "display_severity": "mild_to_moderate", "display_state": "not_flagged", "calcif": True}
+    assert fr._item(["om1", "bx"], v, "mild_moderate", mixed_gender=True)[1] == "OM1, ramus légers à modérés ~40 % (calcifiés)"
+    assert all(len(words[1]) == 4 for words in (*fr.WORDS.values(), *fr.TAGS.values(), fr.FLAGGED))
 
 
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
@@ -199,7 +217,7 @@ def test_the_model_facts_describe_the_drawing_and_use_the_words_of_the_report():
     current, fallback = displayed.split("The drawing as of 2.2.14: ")[1].split(" Without a final reading ")
     assert "From 2.2.3 " not in current and "blue" not in current
     for words in ("red: severe, shown >= 70% (left main >= 45%), critical >= 90% or occluded",
-                  "yellow with a dashed outline: flagged by the model but shown below 70% (left main 45%)",
+                  "yellow with a dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold",
                   "'Mild to moderate' / 'Légère à modérée'"):
         assert words in current, words
     assert "'Severe' (blue) when shown >= 70% (left main >= 50%)" in fallback and "left main 45%" not in fallback
@@ -218,7 +236,7 @@ def test_a_result_without_a_final_reading_is_drawn_as_the_model_facts_say():
 @pytest.mark.parametrize("g, pct, en, french", FLAGGED)
 def test_the_diagnosis(g, pct, en, french):
     text = SERVICE.diagnosis_text(flagged(g, pct))
-    assert f" No severe segment. Shown below 70% (left main 45%): {SEGMENT_NAMES[g]} ({en}, {pct}%, chance ≥" in text
+    assert f" No severe segment. P(significant) above its threshold, stenosis shown below 70% (left main 45%): {SEGMENT_NAMES[g]} ({en}, {pct}%, chance ≥" in text
     assert "ossible significant" not in text
 
 

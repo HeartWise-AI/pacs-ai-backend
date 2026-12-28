@@ -402,8 +402,8 @@ def distal_to(segs: dict, up: str, lang: str | None = None) -> str:
 def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str | None, lang: str | None = None,
                 flag_words: bool = False) -> str:
     """Hover text of a segment label: what is shown, the model estimate and the probabilities with their thresholds.
-    `flag_words`: a possible lesion is named by `fr.possible_words`, and the French words of what is shown agree with the
-    stenosis (final reading rules fr8)."""
+    `flag_words` (final reading rules fr8 and fr9): the words of a possible lesion are those of its %, or the flag alone without a %,
+    and the French words of what is shown agree with the stenosis."""
     state, chance = (states or {}).get(g), chance_text(v, severe_from(g))
     named = flag_words and state == "possible"
     word = "" if v.get("display_pct", 0) is None else f" ({category_label(v, g, lang, flag_words)})"
@@ -415,7 +415,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
         flagged = flag if v["significant"] else f"non {flag}"
         call = (f" ({'signalé' if is_flagged(v) else 'non signalé'})" if states is None else
                 (f" ({fr.FLAGGED[1][0]}" if named and v["display_pct"] is None else
-                 f" (affichée sous {state_from(v, g)} %" if named else
+                 f" (sténose affichée sous {state_from(v, g)} %" if named else
                  f" (signalé, affiché sous {state_from(v, g)} % : lésion significative possible")
                 + (f" ; {chance[1]}" if chance[1] else "") + ")" if state == "possible" else
                 f" ({flagged} ; {'sévère' if state == 'severe' else 'non sévère'})")
@@ -434,7 +434,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                 + (f" ; sans flux antérograde sur le schéma ({no_flow})" if no_flow else ""))
     call = (f" ({'flagged' if is_flagged(v) else 'not flagged'})" if states is None else
             (f" ({fr.FLAGGED[0]}" if named and v["display_pct"] is None else
-             f" (shown below {state_from(v, g)}%" if named else
+             f" (stenosis shown below {state_from(v, g)}%" if named else
              f" (flagged but shown below {state_from(v, g)}%: possible significant lesion") + (f"; {chance[0]}" if chance[0] else "") + ")"
             if state == "possible" else
             f" ({'flagged' if v['significant'] else 'not flagged'}; {'severe' if state == 'severe' else 'not severe'})")

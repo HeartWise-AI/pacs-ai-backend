@@ -7,6 +7,7 @@ the flag nothing would be left to say, and "no stenosis flagged" would be false.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
 from html import unescape
@@ -14,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+import coronary_report
+import final_reading as fr
 import report_html
 from logic import CustomPredictionService
 from report_input import checked_predictions
@@ -69,26 +72,50 @@ def test_no_stored_text_has_the_flag_words(case):
     assert [w for s in strings(CASES[case]) for w in flag_words(s)] == []
 
 
+def without_bare_segments(html: str, bare: list[str]) -> str:
+    """The page without what it says of the segments `bare` (flagged, no %): their schema label, table row, detail row and item of
+    the final reading. Everything else stays: the other segments, the legend, the notes and the method."""
+    text = unescape(html).replace("\u00a0", " ")
+    names = "|".join(re.escape(table[g]) for table in (coronary_report.SEGMENT_NAMES, coronary_report.SEGMENT_NAMES_FR) for g in bare)
+    short = "|".join(re.escape(table[g]) for table in (fr.NAME_EN, fr.NAME_FR) for g in bare)
+    for own in (rf"<title>(?:{names}) ?: [^<]*</title>", rf'<tr title="[^"]*"><td>(?:{names})<.*?</tr>',
+                rf'<li class="seg[^"]*"><span class="sname">(?:{names})<.*?</li>'):
+        text, n = re.subn(own, "", text, flags=re.S)
+        assert n == len(bare), own
+    return re.sub(rf"(?<![A-Za-zé0-9], )\b(?:(?:{short}), )*(?:{short}) (?:flagged by the model, to verify|signalée?s? par le modèle, à vérifier)", "", text)
+
+
 @pytest.mark.parametrize("lang", LANGUAGES)
 @pytest.mark.parametrize("case", CASES)
-def test_no_page_has_them_beside_a_lesion_with_a_percentage(case, lang):
+def test_no_page_has_them_but_for_a_segment_without_a_percentage(case, lang):
     html, bare = CustomPredictionService.report_html(CASES[case], lang), lesions_without_pct(CASES[case])
-    if not bare:
-        assert flag_words(html) == []
-        return
-    assert case in ("diseased", "all_flagged_40")
-    text = unescape(html).replace("\u00a0", " ")
-    assert re.findall(r"%[^<;.]{0,12}(?:flagged by|signalée?s? par)", text) == []  # never after a %
-    assert re.findall(r"~\d+ ?% \([^)]*(?:to verify|à vérifier)", text) == []
-    # the segment detail and the table: only on the rows of segments without a %
-    for row in re.findall(r'<li class="seg.*?</li>|<tr title=.*?</tr>', text, re.S):
-        assert not flag_words(row) or ">–" in row, row
+    assert bool(bare) == (case in ("diseased", "all_flagged_40"))
+    assert flag_words(without_bare_segments(html, bare) if bare else html) == []
+
+
+@pytest.mark.parametrize("before, after", [
+    ('<i class="sw band-possible"></i>', "Flagged by the model, to verify: "), ("shown 48% (Mild to moderate", ", flagged by the model, to verify"),
+    ("mid LAD mild to moderate ~45%", " (flagged by the model, to verify)"), ("Final reading (fr9)", " flagged, to verify"),
+    ('<tr title="Model estimate 48.0%', "; flagged by the model, to verify")])
+def test_the_words_put_back_anywhere_else_are_found(before, after):
+    html = CustomPredictionService.report_html(CASES["diseased"], "en")
+    assert before in html
+    bare = lesions_without_pct(CASES["diseased"])
+    assert flag_words(without_bare_segments(html.replace(before, before + after, 1), bare))
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
 @pytest.mark.parametrize("path", sorted(FIXTURES.glob("stored_1.2.*_response.json")), ids=lambda p: p.name)
 def test_no_page_of_an_earlier_result_has_them(path, lang):
     assert flag_words(CustomPredictionService.report_html(json.loads(path.read_text(encoding="utf-8")), lang)) == []
+
+
+def test_the_page_of_the_documentation_does_not_have_them_beside_a_percentage():
+    examples = json.loads((ROOT / "docs/openapi.json").read_text(encoding="utf-8"))["paths"]["/inference/predict"]["post"]["responses"]["200"][
+        "content"]["application/json"]["examples"]
+    html, result = base64.b64decode(examples["HTML"]["value"]["data"]["htmlBase64"]).decode(), examples["JSON"]["value"]["data"]
+    assert html == CustomPredictionService.report_html(result, None)
+    assert flag_words(without_bare_segments(html, lesions_without_pct(result))) == []
 
 
 def test_what_the_container_serves_about_itself_does_not_have_them():
@@ -107,4 +134,6 @@ def test_the_result_is_the_one_1_2_3_wrote_but_for_the_name_of_the_rules(case):
 @pytest.mark.parametrize("case", CASES)
 def test_a_result_stored_by_1_2_3_is_drawn_like_a_new_one(case, lang):
     old = json.loads(STORED_1_2_3.read_text(encoding="utf-8"))[case]
-    assert CustomPredictionService.report_html(old, lang) == CustomPredictionService.report_html(CASES[case], lang)
+    new = CustomPredictionService.report_html(CASES[case], lang).replace("Final reading (fr9)", "Final reading (fr9; stored as fr8)").replace(
+        "Lecture finale (fr9)", "Lecture finale (fr9 ; enregistrée en fr8)")
+    assert CustomPredictionService.report_html(old, lang) == new

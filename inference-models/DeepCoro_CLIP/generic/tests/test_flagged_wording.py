@@ -148,9 +148,10 @@ def test_the_old_words_are_nowhere(outputs, lang):
 
 
 @pytest.mark.parametrize("lang, legend", [
-    ("en", "Dashed outline: P(significant) above its threshold, shown below 70% or without a %"),
-    ("fr", "Contour en tirets : P(significative) au-dessus de son seuil, affichée sous 70 % ou sans %"),
-    (None, "Dashed outline: P(significant) above its threshold, shown below 70% or without a % · Contour en tirets")])
+    ("en", "Dashed outline: stenosis shown below 70%, or without a %, with P(significant) above its threshold"),
+    ("fr", "Contour en tirets : sténose affichée sous 70 %, ou sans %, avec P(significative) au-dessus de son seuil"),
+    (None, "Dashed outline: stenosis shown below 70%, or without a %, with P(significant) above its threshold · "
+           "Contour en tirets : sténose affichée sous 70 %, ou sans %, avec P(significative) au-dessus de son seuil")])
 def test_the_legend(lang, legend):
     assert f'<i class="sw band-possible"></i>{legend}</span>' in page(stored(), lang)
 
@@ -160,10 +161,10 @@ def test_the_hover_texts_and_the_detail_row(lang):
     html = page(stored(mid_lad_stenosis=48.3, mid_lad_stenosis_binary=2.0), lang)
     if lang == "fr":
         words, name, value = "légère à modérée", "IVA moyenne", "sténose affichée 48 % (Légère à modérée)"
-        below = "(affichée sous 70 %)"
+        below = "(sténose affichée sous 70 %)"
     else:
         words, name, value = "mild to moderate", "Mid LAD", "shown 48% (Mild to moderate)"
-        below = "(shown below 70%)"
+        below = "(stenosis shown below 70%)"
     upper = words[0].upper() + words[1:]
     label = next(t for t in re.findall(r"<title>(.*?)</title>", html) if t.startswith(name) and "%" in t)
     assert value in label and below in label

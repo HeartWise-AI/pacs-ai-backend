@@ -111,9 +111,13 @@ request of another shape is answered 422 `INVALID_REQUEST`, an exception anywher
   thresholds, probabilities, flags, shown percentages, states, severities and colours; the JSON result is that of 1.2.3 except `final_reading.rules`.
   - A flagged lesion with a % reads like any other, "mid LAD mild to moderate ~45%" · "IVA moyenne légère à modérée ~45 %", without "(flagged by the
     model, to verify)" · "(signalée par le modèle, à vérifier)", in the reading, the hover texts, the table (no "Flagged" chip) and the segment detail.
-  - Legend: "Dashed outline: P(significant) above its threshold, shown below 70% or without a %". Method details: "Yellow, dashed outline: …".
+  - Legend: "Dashed outline: stenosis shown below 70%, or without a %, with P(significant) above its threshold"
+    · "Contour en tirets : sténose affichée sous 70 %, ou sans %, avec P(significative) au-dessus de son seuil". Method details: "Yellow, dashed outline: …".
   - Unchanged: a flagged segment without a % still reads the flag, since nothing else can be said of it.
-  - A result stored by 1.2.2 or 1.2.3 is redrawn with these words; earlier ones render as before.
+  - A result stored by 1.2.2 or 1.2.3 is redrawn with these words (method details: "fr9; stored as fr8"); earlier ones render as before.
+  - Several branches with the ramus are masculine plural in French.
+  - Deploy order: first the viewer, study-service and the chat that read the rules fr9, then this container. A 1.2.3 container answers 422
+    to its results.
 - 1.2.3: the JSON result of a prediction, weights, thresholds and predictions are those of 1.2.2, byte for byte; the page, the log and the
   answers on an error change.
   - Container log: datasets, request metadata, UIDs, series and instance numbers and error texts are no longer printed.

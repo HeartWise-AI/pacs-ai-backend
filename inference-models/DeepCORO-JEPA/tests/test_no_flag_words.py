@@ -59,7 +59,12 @@ def answers() -> dict:
     findings = _preds(**mixed, ffr_logit=2.0, ifr_logit=2.0)
     for g in ("mid_lad", "om1"):
         findings["segments"][g].update({"calcif": True, "thrombus": True})
-    return {"quiet": answer(_preds()), "mixed": answer(_preds(**mixed)), "mixed_left_dominant": answer(_preds(**mixed), dominance=LEFT),
+    # one of two branches with the same % is flagged; then stents and occlusions, each on a flagged and on another segment
+    branches = dict(prob={"om1": 0.2, "D1": 0.2}, severity=dict.fromkeys(("om1", "bx", "D1", "D2"), 30.0))
+    stents = dict(prob={"D1": 0.2, "om1": 0.2, "mid_rca": 0.9}, severity={"D1": 30.0, "om1": 30.0, "mid_rca": 60.0},
+                  stent=dict.fromkeys(("D1", "prox_rca"), 0.9), occluded=dict.fromkeys(("mid_lcx", "mid_rca"), 0.9), cto={"mid_rca": 0.9})
+    return {"flagged_and_unflagged_branches": answer(_preds(**branches)), "stents_and_occlusions": answer(_preds(**stents)),
+            "quiet": answer(_preds()), "mixed": answer(_preds(**mixed)), "mixed_left_dominant": answer(_preds(**mixed), dominance=LEFT),
             "left_runs_only": answer(_preds(**mixed, ffr_logit=2.0, ifr_logit=2.0), "Left"),
             "right_runs_only": answer(_preds(**mixed), "Right"), "findings": answer(findings),
             **{f"all_flagged_estimate_{x:g}": answer(_preds(**flagged(x))) for x in (2.0, 15.0, 28.0, 39.0)}}
@@ -72,6 +77,26 @@ def test_the_cases_have_flagged_lesions_in_every_band():
     possible = {(g == "left_main", v["display_severity"]) for a in CASES.values() for g, v in a["predictions"]["segments"].items()
                 if v.get("display_state") == "possible"}
     assert {(False, x) for x in ("mild", "mild_to_moderate", "moderate")} | {(True, "mild"), (True, "mild_to_moderate")} <= possible
+
+
+def test_the_cases_have_mixed_branches_stents_and_occlusions():
+    segs = CASES["flagged_and_unflagged_branches"]["predictions"]["segments"]
+    for flagged, other in (("om1", "bx"), ("D1", "D2")):
+        assert [segs[g]["display_state"] for g in (flagged, other)] == ["possible", "not_flagged"]
+        assert segs[flagged]["display_pct"] == segs[other]["display_pct"]
+    segs = CASES["stents_and_occlusions"]["predictions"]["segments"]
+    assert {g: v["display_state"] for g, v in segs.items() if v.get("possible_stent")} == {"prox_rca": "not_flagged", "D1": "possible"}
+    assert {g: v["occlusion_tag"] for g, v in segs.items() if v.get("occluded")} == {"mid_lcx": "acute/other", "mid_rca": "CTO"}
+
+
+def test_the_possible_stent_sentence_is_kept():
+    stored = CASES["stents_and_occlusions"]
+    names = [SEGMENT_NAMES[g] for g, v in stored["predictions"]["segments"].items() if v.get("possible_stent")]
+    assert f" Possible stent (grade may be unreliable): {', '.join(names)}." in stored["diagnosis"]
+    html = SERVICE.report_html(predictions_of(stored), "en")
+    assert f"Possible stent: {', '.join(names)}. The grade may be unreliable after PCI." in html
+    french = unescape(SERVICE.report_html(predictions_of(stored), "fr"))
+    assert "Stent possible : " in french and "Le degré peut être peu fiable après ICP." in french
 
 
 @pytest.mark.parametrize("words", [
@@ -130,13 +155,28 @@ def test_every_field_that_is_not_a_text_is_the_one_2_2_13_wrote(case):
 
 
 @pytest.mark.parametrize("case", CASES)
+def test_only_the_heading_changes_in_the_diagnosis_after_the_reading(case):
+    """Severe segments, chances, possible stents, segments not imaged and lesion flags are said in the words of 2.2.13."""
+    after = lambda text: re.search(r" (?:No severe segment\.|Severe \(≥70%).*", text).group(0)
+    old = after(json.loads(STORED_2_2_13.read_text(encoding="utf-8"))[case]["diagnosis"])
+    assert after(CASES[case]["diagnosis"]) == old.replace(" Flagged by the model, to verify (shown below 70%, left main 45%): ",
+                                                          " P(significant) above its threshold, stenosis shown below 70% (left main 45%): ")
+
+
+def as_stored(html: str, rules: str) -> str:
+    """A page of a new result, naming the rules an earlier result was stored with."""
+    return html.replace("Final reading (fr9)", f"Final reading (fr9; stored as {rules})").replace(
+        "Lecture finale (fr9)", f"Lecture finale (fr9 ; enregistrée en {rules})")
+
+
+@pytest.mark.parametrize("case", CASES)
 def test_a_result_stored_by_2_2_13_is_accepted_and_drawn_like_a_new_one(case):
     """Its stored text is checked against its own rules (fr8) and not changed; the page is that of 2.2.14."""
     stored = json.loads(STORED_2_2_13.read_text(encoding="utf-8"))[case]
     preds = predictions_of(stored)
     assert SERVICE.diagnosis_text(preds) == stored["diagnosis"]
     for lang in LANGUAGES:
-        assert SERVICE.report_html(preds, lang) == SERVICE.report_html(predictions_of(CASES[case]), lang)
+        assert SERVICE.report_html(preds, lang) == as_stored(SERVICE.report_html(predictions_of(CASES[case]), lang), "fr8")
     assert preds["final_reading"] == stored["predictions"]["final_reading"]
 
 
@@ -150,7 +190,7 @@ def test_a_result_stored_by_2_2_11_is_accepted_and_drawn_with_the_new_words():
     assert new["final_reading"]["rules"] == "fr9"
     assert without_texts({"diagnosis": "", "predictions": new}) == without_texts({"diagnosis": "", "predictions": preds})
     for lang in LANGUAGES:
-        assert SERVICE.report_html(preds, lang) == SERVICE.report_html(new, lang)
+        assert SERVICE.report_html(preds, lang) == as_stored(SERVICE.report_html(new, lang), "fr7")
 
 
 @pytest.mark.parametrize("rules, drawn", [("fr1", "fr1"), ("fr2", "fr2"), ("fr3", "fr3"), ("fr7", "fr9"), ("fr8", "fr9"), ("fr9", "fr9")])

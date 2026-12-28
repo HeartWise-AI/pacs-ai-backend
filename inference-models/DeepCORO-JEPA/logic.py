@@ -765,7 +765,8 @@ class CustomPredictionService(BasePredictionService):
                 shown_pct = lambda g: ("no % shown" if segs[g]["display_pct"] is None else
                                        f"{WORDS[phrase_key(segs[g], g)][0]}, {pct(g)}")
                 text += (f" Flagged by the model, to verify (shown below 70%, left main {left_main}%): "
-                         if reading["rules"] in FLAG_TAG_RULES else f" Shown below 70% (left main {left_main}%): ")
+                         if reading["rules"] in FLAG_TAG_RULES else
+                         f" P(significant) above its threshold, stenosis shown below 70% (left main {left_main}%): ")
             else:
                 shown_pct = pct
                 text += f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "

@@ -147,8 +147,8 @@ signalés sous 30 % sont résumés comme atteinte légère.""")
 def legend_words(lang: str | None) -> dict:
     """The words of the colours from rules fr7, (EN, FR). Yellow covers
     three bands, so its label is not the name of one."""
-    possible = ("Dashed outline: P(significant) above its threshold, shown below 70% (left main 45%)", "Contour en tirets"
-                + (" : P(significative) au-dessus de son seuil, affichée sous 70 % (tronc commun 45 %)" if lang else ""))
+    possible = ("Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold",
+                "Contour en tirets : sténose affichée sous 70 % (tronc commun 45 %) avec P(significative) au-dessus de son seuil")
     return {"yellow": ("Not severe: 1–69% (left main 1–44%)", "Non sévère : 1–69 % (tronc commun 1–44 %)"),
             "red": ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "Sévère, critique ou occluse" if lang is None else
                     "Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occluse"),
@@ -191,8 +191,10 @@ FLAG_RULE = ("The model flag (output significant)", "Le signalement du modèle (
              "keeps the word of its %", "garde le mot de son %")
 
 
-def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None) -> str:
+def display_rules(version: str, chance_version: str, rules: str, lang: str | None = None, stored_rules: str | None = None) -> str:
+    """`stored_rules`: those of the stored result, when the page is drawn with others."""
     t = calibration(version)
+    drawn_en, drawn_fr = fr.rules_names(rules, stored_rules)
     words_en, words_fr = WORDS_FROM_FR7 if rules in fr.SEVERITY_RULES else WORDS_BEFORE_FR7
     left_main = fr.left_main_severe_from(rules)
     cap_en, cap_fr = LEFT_MAIN_WORDS if rules in fr.SEVERITY_RULES else ("", "")
@@ -212,7 +214,7 @@ distale et le ramus n'affichent jamais ≥70 %. Sinon, le % affiché reste à 69
 sur la validation v19 ({escape(chance_version)} ; erreur de calibration de 0,002 à 0,015 selon le segment).</li>
 <li>P(occlusion) au-dessus de son seuil (vaisseaux principaux) affiche 100 % (occlus), avec l'étiquette CTO quand la CTO
 est signalée.</li>
-<li>Lecture finale ({escape(rules)}) : règles fixes sur le % affiché et l'état, sans modèle de langage. {words_fr}</li>
+<li>Lecture finale ({escape(drawn_fr)}) : règles fixes sur le % affiché et l'état, sans modèle de langage. {words_fr}</li>
 {phys_fr}<li>Affichage seulement : l'estimation du modèle, les probabilités, les seuils et les signalements sont inchangés.</li>
 </ul></div>"""
     return f"""<div><h3>How the shown % and the colours are set</h3><ul class="small">
@@ -225,7 +227,7 @@ show ≥70%. Otherwise the shown % stays at most 69% (left main 49%).{cap_en}</l
 {left_main}%) {below_en}. Its chance ≥70% is P(significant) calibrated per segment on the v19 validation
 set ({escape(chance_version)}; calibration error 0.002 to 0.015 by segment).</li>
 <li>P(occluded) above its threshold (main vessels) shows 100% (occluded), tagged CTO when the CTO flag is set.</li>
-<li>Final reading ({escape(rules)}): fixed rules on the shown % and state, no language model. {words_en}</li>
+<li>Final reading ({escape(drawn_en)}): fixed rules on the shown % and state, no language model. {words_en}</li>
 {phys_en}<li>Display only: the model estimate, the probabilities, the thresholds and the flags are unchanged.</li>
 </ul></div>"""
 
@@ -405,7 +407,7 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
     n = preds["n_videos"]
     runs = say(lang, f"run{'' if n == 1 else 's'} read", "injection lue" if n == 1 else "injections lues")
     method = f"""<div class="mgrid">{phys_block(phys, lang, ("not abnormal", "non anormale")) if own_line else phys_block(phys, lang)}{flag_worded(flags_block(preds, segs, lang), rules)}</div>
-{flag_worded(display_rules(version, preds.get("severe_chance_calibration") or "", rules, lang), rules)}
+{flag_worded(display_rules(version, preds.get("severe_chance_calibration") or "", rules, lang, stored_rules), rules)}
 <div>{flag_worded(say(lang, PER_SEGMENT, PER_SEGMENT_FR), rules)}
 <div class="details">{detail_rows(segs, cuts, region, off, states, lang, flag_words)}</div></div>
 <div><h3>{say(lang, "How the reading is made", "Comment la lecture est faite")}</h3>{say(lang, METHOD_STEPS, METHOD_STEPS_FR)}</div>

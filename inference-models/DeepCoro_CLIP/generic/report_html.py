@@ -105,10 +105,10 @@ def unread_page(lang: str | None = None, old: bool = False) -> str:
 </div></body></html>"""
 
 
-def rules_text(lang: str | None, rules: str) -> str:
+def rules_text(lang: str | None, rules: str, stored_rules: str | None = None) -> str:
     """How the % and the colours are set, in the words of `rules` (fr3: results stored by 1.2.1 or earlier)."""
     if rules in fr.FLAG_WORDS_RULES:
-        return rules_text_fr9(lang, rules)
+        return rules_text_fr9(lang, *fr.rules_names(rules, stored_rules))
     if lang == "fr":
         return f"""<div><h3>Comment le % affiché et les couleurs sont établis</h3><ul class="small">
 <li>Signalement significatif : P(significative) au-dessus du seuil du segment (class_mapping.json).</li>
@@ -139,7 +139,7 @@ nearest 10; a segment that is not severe never shows more than ~65%.</li>
 </ul></div>"""
 
 
-def rules_text_fr9(lang: str | None, rules: str) -> str:
+def rules_text_fr9(lang: str | None, rules_en: str, rules_fr: str) -> str:
     if lang == "fr":
         return f"""<div><h3>Comment le % affiché et les couleurs sont établis</h3><ul class="small">
 <li>Signalement du modèle : P(significative), la probabilité d'une sténose rapportée de 70 % ou plus (tronc commun 50 %), au-dessus du seuil du segment (class_mapping.json).</li>
@@ -151,7 +151,7 @@ segment est signalé (381 résultats de l'ICM) ; aucun % n'est donc affiché et 
 estimation sous {MIN_SHOWN_PCT} % n'est pas affichée non plus. L'estimation non affichée est donnée ci-dessous (« est. »).</li>
 <li>Gris : sténose non signalée et aucun % affiché. Ce n'est pas un résultat normal : le segment peut ne pas avoir été
 filmé.</li>
-<li>Lecture finale ({rules}) : règles fixes sur le % affiché et le signalement, sans modèle de langage. Le mot suit le %
+<li>Lecture finale ({rules_fr}) : règles fixes sur le % affiché et le signalement, sans modèle de langage. Le mot suit le %
 affiché exact : sous 30 % légère, 30–49 % légère à modérée, 50–69 % modérée, 70–89 % sévère, 90–99 % critique, 100 % occluse. Le % imprimé à
 côté est arrondi à la dizaine, ou au multiple de 5 inférieur si la dizaine atteint le mot suivant (48 % se lit ~45 %). Une
 sténose non signalée n'est jamais affichée au-dessus de 69 %.</li>
@@ -166,7 +166,7 @@ other segments, left main included, the estimate usually stays near 0% even when
 so no % is shown and the reading gives the flag alone. An estimate below {MIN_SHOWN_PCT}% is not shown either. An estimate that is
 not shown is given below ("est.").</li>
 <li>Grey: stenosis not flagged and no % shown. This is not a normal finding: the segment may not have been imaged.</li>
-<li>Final reading ({rules}): fixed rules on the shown % and the flag, no language model. The word follows the exact shown %:
+<li>Final reading ({rules_en}): fixed rules on the shown % and the flag, no language model. The word follows the exact shown %:
 below 30% mild, 30–49% mild to moderate, 50–69% moderate, 70–89% severe, 90–99% critical, 100% occluded. The % printed next to it is rounded to
 the nearest 10, or to the 5 below when that would reach the next word (48% reads ~45%). A segment that is not flagged is never
 shown above 69%.</li>
@@ -179,8 +179,8 @@ def legend(lang: str | None, rules: str) -> str:
     if rules not in fr.FLAG_WORDS_RULES:
         return band_legend(lang, grey=grey, red=("Severe: flagged and ≥70%", "Sévère" if lang is None else "Sévère : signalé et ≥70 %"))
     return band_legend(lang, grey=grey, yellow=("Not severe: 1–69%", "Non sévère : 1–69 %"),
-                       possible=("Dashed outline: P(significant) above its threshold, shown below 70% or without a %", "Contour en tirets"
-                                 + (" : P(significative) au-dessus de son seuil, affichée sous 70 % ou sans %" if lang else "")),
+                       possible=("Dashed outline: stenosis shown below 70%, or without a %, with P(significant) above its threshold",
+                                 "Contour en tirets : sténose affichée sous 70 %, ou sans %, avec P(significative) au-dessus de son seuil"),
                        red=("Severe: flagged and shown ≥70%; critical ≥90%; occluded 100%", "Sévère, critique ou occluse"
                             if lang is None else "Sévère : signalée et affichée ≥70 % ; critique ≥90 % ; occluse 100 %"))
 
@@ -272,7 +272,7 @@ def reading_notes(segs: dict) -> dict:
 def render_report(predictions: dict, class_mapping: dict, lang: str | None = None, rules: str = FINAL_READING_RULES) -> str:
     """The report of checked predictions (report_input.checked_predictions). `lang`: "en", "fr", or None for headings and
     final reading in English and French, the rest in English. `rules`: those of the result (report_input.reading_rules)."""
-    rules = fr.drawn_rules(rules)
+    stored_rules, rules = rules, fr.drawn_rules(rules)
     flag_words = rules in fr.FLAG_WORDS_RULES
     segs = segments_of(predictions, class_mapping, rules)
     notes = reading_notes(segs)
@@ -286,7 +286,7 @@ def render_report(predictions: dict, class_mapping: dict, lang: str | None = Non
     states = {g: v["display_state"] for g, v in segs.items()}
     schema = schema_svg(drawn, {}, states=states, band_of={g: fr.band(v, g) for g, v in drawn.items()},
                         pct_label=lambda v, g: fr.rounded_text(v, g, lang), lang=lang, flag_words=flag_words)
-    method = f"""{rules_text(lang, rules)}
+    method = f"""{rules_text(lang, rules, stored_rules)}
 <div><h3>{say(lang, "Per segment: probabilities and thresholds", "Par segment : probabilités et seuils")}</h3>
 <p class="muted small" style="margin-bottom:8px">{say(lang, "Bar on a square-root scale; the tick is the segment's threshold. Each value: probability / threshold.",
                                                    "Barre à l'échelle racine carrée ; le trait est le seuil du segment. Chaque valeur : probabilité / seuil.")}</p>
