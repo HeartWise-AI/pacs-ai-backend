@@ -37,6 +37,8 @@ type InferenceQueryService struct {
 	// RunPhaseSuggestions lists the phases a model's run can be declared with
 	// (series picker). Nil answers that route with unavailable.
 	RunPhaseSuggestions application.RunPhaseSuggestionProviderInterface
+	// modality + model name -> the phases study-service last listed for it.
+	runPhaseMemory sync.Map
 	// RunLabelProvider reads and changes study-service run labels (PACS-447).
 	RunLabelProvider application.RunLabelProviderInterface
 	// MedLogRuns resolves the execution of a study-service job, forwarded

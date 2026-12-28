@@ -211,8 +211,10 @@ func TestSuggestViewerRunPhaseNamesTheModelItselfAndAnswersItsPhases(t *testing.
 	require.Len(t, got.Phases, 2)
 	require.Equal(t, "post_pci", *got.SuggestedPhase)
 
-	// A study-service of before: no phase, nothing to ask.
+	// A study-service of before, asked first: no phase, nothing to ask.
+	service, _, _ = viewerResultsService()
 	suggestions.found = false
+	service.RunPhaseSuggestions = suggestions
 	got, err = service.SuggestViewerRunPhase(ctx, input)
 	require.NoError(t, err)
 	require.Empty(t, got.Phases)
@@ -271,4 +273,50 @@ func TestSuggestViewerRunPhaseRefusesBeforeAskingStudyService(t *testing.T) {
 	service, _, _ := viewerResultsService()
 	_, err := service.SuggestViewerRunPhase(ctx, base)
 	require.EqualError(t, err, apiError.InferenceModelUnavailable, "no provider")
+}
+
+func TestSuggestViewerRunPhaseKeepsAskingWhenStudyServiceCannotAnswer(t *testing.T) {
+	ctx := context.Background()
+	input := serviceTypes.SuggestViewerRunPhase{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1", SeriesInstanceUIDs: []string{"1.2.3.10"},
+	}
+	post := "post_pci"
+	listed := serviceTypes.StudyServicePhaseSuggestion{
+		Phases:         []serviceTypes.StudyServicePhaseOption{{Phase: "diagnostic"}, {Phase: "post_pci"}},
+		SuggestedPhase: &post,
+		Reason:         "after_pci_on_treated_side",
+	}
+
+	for name, failure := range map[string]*fakeRunPhaseSuggestions{
+		"study-service fails":              {err: errors.New("timeout")},
+		"no run of the model on this exam": {found: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, _, _ := viewerResultsService()
+
+			// Nothing known yet: an error is an error, "no run" is no phase.
+			service.RunPhaseSuggestions = failure
+			got, err := service.SuggestViewerRunPhase(ctx, input)
+			if failure.err != nil {
+				require.EqualError(t, err, apiError.InferenceModelUnavailable)
+			} else {
+				require.NoError(t, err)
+				require.Empty(t, got.Phases)
+			}
+
+			service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{found: true, answer: listed}
+			got, err = service.SuggestViewerRunPhase(ctx, input)
+			require.NoError(t, err)
+			require.Len(t, got.Phases, 2)
+			require.Equal(t, "post_pci", *got.SuggestedPhase)
+
+			// The phases last listed for the model are asked; the hint is not kept.
+			service.RunPhaseSuggestions = failure
+			got, err = service.SuggestViewerRunPhase(ctx, input)
+			require.NoError(t, err)
+			require.Equal(t, []string{"diagnostic", "post_pci"}, []string{got.Phases[0].Phase, got.Phases[1].Phase})
+			require.Nil(t, got.SuggestedPhase)
+			require.Empty(t, got.Reason)
+		})
+	}
 }

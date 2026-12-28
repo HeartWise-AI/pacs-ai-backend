@@ -160,17 +160,31 @@ func (service *InferenceQueryService) SuggestViewerRunPhase(ctx context.Context,
 	if data.AllowModel != nil && !data.AllowModel(strings.TrimSpace(target.artifactModelID())) {
 		return none, errors.New(apiError.ForbiddenAccess)
 	}
-	answer, found, err := service.RunPhaseSuggestions.SuggestRunPhase(ctx, tenantID, studyInstanceUID, types.StudyServicePhaseSuggestionRequest{
+	request := types.StudyServicePhaseSuggestionRequest{
 		ModelName:          strings.TrimSpace(target.info.ModelName),
 		Modality:           suggestionModality(data.Modality, target.info.SupportedDicomModalities),
 		SeriesInstanceUIDs: series,
-	})
+	}
+	// The phases of a model do not depend on the exam: the last list read is
+	// what the user is asked when study-service cannot answer for this one
+	// (unreachable, or no run of the model on the exam yet). Only the hint is
+	// lost; the question is still asked.
+	memory := request.Modality + "\x00" + request.ModelName
+	answer, found, err := service.RunPhaseSuggestions.SuggestRunPhase(ctx, tenantID, studyInstanceUID, request)
+	if err == nil && found {
+		result := types.ViewerRunPhaseSuggestionOf(answer)
+		service.runPhaseMemory.Store(memory, append([]types.ViewerRunPhaseOption{}, result.Phases...))
+		return result, nil
+	}
 	if err != nil {
 		log.Printf("[Viewer run phase] study-service phase suggestion failed tenant_id=%s model_id=%s err=%v", tenantID, target.model.ID, err)
+	}
+	if known, ok := service.runPhaseMemory.Load(memory); ok {
+		phases := known.([]types.ViewerRunPhaseOption)
+		return types.ViewerRunPhaseSuggestion{Phases: append([]types.ViewerRunPhaseOption{}, phases...)}, nil
+	}
+	if err != nil {
 		return none, errors.New(apiError.InferenceModelUnavailable)
 	}
-	if !found {
-		return none, nil
-	}
-	return types.ViewerRunPhaseSuggestionOf(answer), nil
+	return none, nil
 }
