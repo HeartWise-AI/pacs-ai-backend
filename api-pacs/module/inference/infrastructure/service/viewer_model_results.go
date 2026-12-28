@@ -387,10 +387,10 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		// is left out before the list is cut, so it takes no run's place.
 		samePhase := make([]types.StudyServiceLatestResult, 0, len(result.Runs))
 		for _, listed := range result.Runs {
-			if strings.TrimSpace(listed.RunPhase) == "" && phasePlanPhase(listed.PhasePlan) == "" {
+			if strings.TrimSpace(listed.RunPhase) == "" && types.PhasePlanPhase(listed.PhasePlan) == "" {
 				listed.RunPhase = phase
 			}
-			if listedPhase, _ := runPhaseOf(listed); listedPhase == phase {
+			if listedPhase, listedConsistent := runPhaseOf(listed); listedPhase == phase && (allPhases || listedConsistent) {
 				samePhase = append(samePhase, listed)
 			}
 		}
@@ -433,30 +433,10 @@ func boundedListedRuns(listed []types.StudyServiceLatestResult, bestJobID string
 	return kept
 }
 
-// runPhaseOf is the procedure phase of a study-service run: its runPhase,
-// else the phase its plan names, else the diagnostic one (a study-service that
-// predates procedure phases). consistent is false when the run and its plan
-// name different phases.
+// runPhaseOf is the procedure phase of a study-service run and whether its
+// plan agrees (types.RunPhaseOf).
 func runPhaseOf(result types.StudyServiceLatestResult) (phase string, consistent bool) {
-	phase, planned := strings.TrimSpace(result.RunPhase), phasePlanPhase(result.PhasePlan)
-	switch {
-	case phase == "" && planned == "":
-		return types.DefaultRunPhase, true
-	case phase == "":
-		return planned, true
-	}
-	return phase, planned == "" || planned == phase
-}
-
-// phasePlanPhase is the "phase" a phase plan object names, "" when none.
-func phasePlanPhase(raw json.RawMessage) string {
-	var plan struct {
-		Phase *string `json:"phase"`
-	}
-	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &plan) != nil || plan.Phase == nil {
-		return ""
-	}
-	return strings.TrimSpace(*plan.Phase)
+	return types.RunPhaseOf(result.RunPhase, result.PhasePlan)
 }
 
 // passThroughPhasePlan forwards study-service's phase plan: a JSON object
@@ -631,7 +611,7 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 		Status:            studyServiceStatusCompleted,
 		CompletedAt:       job.CompletedAt,
 		Result:            append(json.RawMessage(nil), job.ResultJSON...),
-		RunPhase:          job.Phase(),
+		Diagnostic:        job.Diagnostic(),
 	}, nil
 }
 

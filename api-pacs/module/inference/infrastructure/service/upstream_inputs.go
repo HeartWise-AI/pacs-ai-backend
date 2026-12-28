@@ -114,7 +114,8 @@ func UpstreamRunsFromMetadata(metadata map[string]interface{}) map[string]string
 // result JSON, readable by the caller, of the diagnostic phase, and its model
 // on the role's whitelist.
 // A refused role is logged and passed with only an error code, so the model
-// reports it and scores its fields as missing.
+// reports it and scores its fields as missing; a run of another procedure
+// phase is the exception: callers refuse the request (UpstreamPhaseRefused).
 func (service *InferenceQueryService) ResolveUpstreamResults(
 	ctx context.Context,
 	tenantID, studyInstanceUID string,
@@ -149,10 +150,10 @@ func (service *InferenceQueryService) ResolveUpstreamResults(
 			resolved[roleName] = dockerInferenceTypes.UpstreamResult{JobID: runs[roleName], Error: upstreamRefusal(err)}
 			continue
 		}
-		if job.RunPhase != types.DefaultRunPhase {
+		if !job.Diagnostic {
 			// Only the diagnostic run of an exam is an upstream input: the
 			// stored result of another phase (post-PCI) is never passed on.
-			log.Printf("[Upstream inputs] tenant_id=%s role=%s job_id=%s phase %q refused", tenantID, roleName, job.StudyServiceJobID, job.RunPhase)
+			log.Printf("[Upstream inputs] tenant_id=%s role=%s job_id=%s not a diagnostic run, refused", tenantID, roleName, job.StudyServiceJobID)
 			resolved[roleName] = dockerInferenceTypes.UpstreamResult{JobID: job.StudyServiceJobID, Error: upstreamRefusalWrongPhase}
 			continue
 		}

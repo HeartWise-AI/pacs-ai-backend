@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"time"
@@ -180,17 +181,49 @@ type StudyServiceJob struct {
 	// and from a study-service that does not send it.
 	RetryOfJobID *string `json:"retry_of_job_id"`
 
-	// RunPhase is the job's procedure phase (GET /jobs/{id} run_phase);
-	// absent from a study-service that predates phases: read it with Phase.
-	RunPhase string `json:"run_phase,omitempty"`
+	// RunPhase is the job's procedure phase and PhasePlan the plan it ran
+	// with (GET /jobs/{id} run_phase, phase_plan); absent from a
+	// study-service that predates phases: read them with Phase.
+	RunPhase  string          `json:"run_phase,omitempty"`
+	PhasePlan json.RawMessage `json:"phase_plan,omitempty"`
 }
 
-// Phase is the job's procedure phase, the diagnostic one when it names none.
-func (job StudyServiceJob) Phase() string {
-	if phase := strings.TrimSpace(job.RunPhase); phase != "" {
-		return phase
+// Phase is the job's procedure phase (RunPhaseOf).
+func (job StudyServiceJob) Phase() (phase string, consistent bool) {
+	return RunPhaseOf(job.RunPhase, job.PhasePlan)
+}
+
+// Diagnostic reports whether the job is a diagnostic run for certain: its
+// phase is the diagnostic one and its plan names no other.
+func (job StudyServiceJob) Diagnostic() bool {
+	phase, consistent := job.Phase()
+	return consistent && phase == DefaultRunPhase
+}
+
+// RunPhaseOf is the procedure phase of a study-service run: its run phase,
+// else the phase its plan names, else the diagnostic one (a study-service that
+// predates procedure phases). consistent is false when the run and its plan
+// name different phases.
+func RunPhaseOf(runPhase string, phasePlan json.RawMessage) (phase string, consistent bool) {
+	phase, planned := strings.TrimSpace(runPhase), PhasePlanPhase(phasePlan)
+	switch {
+	case phase == "" && planned == "":
+		return DefaultRunPhase, true
+	case phase == "":
+		return planned, true
 	}
-	return DefaultRunPhase
+	return phase, planned == "" || planned == phase
+}
+
+// PhasePlanPhase is the "phase" a phase plan object names, "" when none.
+func PhasePlanPhase(raw json.RawMessage) string {
+	var plan struct {
+		Phase *string `json:"phase"`
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &plan) != nil || plan.Phase == nil {
+		return ""
+	}
+	return strings.TrimSpace(*plan.Phase)
 }
 
 // StudyServiceJobResult is used only by the user-triggered result lookup so

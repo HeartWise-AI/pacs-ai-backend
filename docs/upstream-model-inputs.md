@@ -83,6 +83,9 @@ When the selected model has `upstreamInputs`:
   `additionalMetadata.upstreamResults = {role: {modelId, modelVersion, jobId, completedAt, result}}`.
   Any client-sent `upstreamResults` is dropped (it is not declared, so `declaredAdditionalMetadata`
   already removes it).
+- A job of a procedure phase other than the diagnostic one (study-service `run_phase`, or the phase its
+  `phase_plan` names; e.g. `post_pci`) is never an upstream input: the whole request answers 400
+  (`INVALID_PAYLOAD` for derive-inputs, `INFERENCE_INPUT_INVALID` for predict) and nothing reaches the model.
 - Resolution of one job, refused (logged, and passed to the model as `{role: {"jobId", "error": code}}`
   with no result) unless all hold: same tenant, same
   `StudyInstanceUID`, status completed, valid result JSON, the caller may read that model's results

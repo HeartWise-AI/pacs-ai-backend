@@ -13,8 +13,6 @@ import (
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	apiError "api-pacs/internal/errors"
-	"api-pacs/internal/medlog"
-	"api-pacs/module/inference/domain/entity"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -23,11 +21,27 @@ import (
 func TestStudyServiceJobPhaseIsReadFromRunPhase(t *testing.T) {
 	var job serviceTypes.StudyServiceJobResult
 	require.NoError(t, json.Unmarshal([]byte(`{"job_id":"job-pci-2","run_phase":"post_pci","phase_plan":{"phase":"post_pci"}}`), &job))
-	require.Equal(t, "post_pci", job.Phase())
+	phase, consistent := job.Phase()
+	require.Equal(t, "post_pci", phase)
+	require.True(t, consistent)
+	require.False(t, job.Diagnostic())
 	var older serviceTypes.StudyServiceJobResult
 	require.NoError(t, json.Unmarshal([]byte(`{"job_id":"job-1"}`), &older))
 	require.Equal(t, "", older.RunPhase)
-	require.Equal(t, "diagnostic", older.Phase())
+	require.True(t, older.Diagnostic())
+
+	// The plan names the phase of a job that does not; a job and plan that
+	// disagree are not a diagnostic run.
+	for raw, diagnostic := range map[string]bool{
+		`{"run_phase":"","phase_plan":{"phase":"post_pci"}}`:             false,
+		`{"run_phase":"diagnostic","phase_plan":{"phase":"post_pci"}}`:   false,
+		`{"run_phase":"diagnostic","phase_plan":{"phase":"diagnostic"}}`: true,
+		`{"run_phase":"diagnostic","phase_plan":null}`:                   true,
+	} {
+		var decoded serviceTypes.StudyServiceJobResult
+		require.NoError(t, json.Unmarshal([]byte(raw), &decoded))
+		require.Equal(t, diagnostic, decoded.Diagnostic(), raw)
+	}
 }
 
 // A post-PCI run is never an upstream input: its result is not passed on, and
@@ -59,10 +73,15 @@ func TestUpstreamInputsRefuseARunOfAnotherPhase(t *testing.T) {
 	// The stored result of the job is still read by its id, phase known.
 	stored, err := service.GetStudyJobResult(ctx, serviceTypes.GetStudyJobResult{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-1"})
 	require.NoError(t, err)
-	require.Equal(t, "post_pci", stored.RunPhase)
+	require.False(t, stored.Diagnostic)
 	body, err := json.Marshal(stored)
 	require.NoError(t, err)
 	require.NotContains(t, string(body), "post_pci", "the route's response is the one of before phases")
+
+	// So is a job whose plan names another phase than the job does.
+	postPCI.job.RunPhase, postPCI.job.PhasePlan = "diagnostic", json.RawMessage(`{"phase":"post_pci"}`)
+	requireRefused(t, service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", upstreamInputsFixture(), map[string]string{"jepa": "job-1"}, nil), "jepa", "wrong_phase")
+	postPCI.job.PhasePlan = nil
 
 	// The diagnostic run, named or not (older study-service), is accepted.
 	for _, phase := range []string{"", "diagnostic"} {
@@ -77,63 +96,6 @@ func TestUpstreamInputsRefuseARunOfAnotherPhase(t *testing.T) {
 	require.False(t, refused, "the other refusals still reach the model as a code")
 }
 
-func jobVote(jobID string, feedbackType entity.FeedbackType) serviceTypes.UpdateModelFeedback {
-	return serviceTypes.UpdateModelFeedback{
-		TenantID: "tenant-a", UserID: "user-a", InferenceModelID: "inference-model-a",
-		ModelID: "inference-model-a-1.0.0", FeedbackType: feedbackType, StudyServiceJobID: jobID,
-	}
-}
-
-// A report with no execution (the post-PCI run of a model) is voted on under
-// its own job: not with the vote without a report, not with the post-PCI
-// report of another exam, not with the diagnostic report of the same exam.
-func TestVotesOnJobOnlyReportsAreKeptPerJob(t *testing.T) {
-	store := newFeedbackStore()
-	command, query := feedbackStoreServices(store)
-	ctx := context.Background()
-	legacy := reportVote("", entity.ApproveFeedbackType)
-	legacy.RunID = ""
-	require.NoError(t, command.UpdateModelFeedback(ctx, legacy))
-	require.NoError(t, command.UpdateModelFeedback(ctx, reportVote("execution-1", entity.ApproveFeedbackType)))
-
-	require.NoError(t, command.UpdateModelFeedback(ctx, jobVote("job-pci-a", entity.RejectFeedbackType)))
-	require.NoError(t, command.UpdateModelFeedback(ctx, jobVote("job-pci-b", entity.ApproveFeedbackType)))
-	require.NoError(t, command.UpdateModelFeedback(ctx, jobVote("job-pci-b", entity.RejectFeedbackType)))
-
-	require.Len(t, store.feedbacks, 4)
-	read := func(key string) entity.FeedbackType {
-		got, err := query.GetModelFeedBackByUser(ctx, serviceTypes.GetModelFeedbackByUser{
-			TenantID: "tenant-a", UserID: "user-a", ModelID: "inference-model-a-1.0.0", ExecutionID: key,
-		})
-		require.NoError(t, err, key)
-		return got.FeedbackType
-	}
-	keyA := serviceTypes.FeedbackReportKey("", "", "job-pci-a")
-	keyB := serviceTypes.FeedbackReportKey("", "", " job-pci-b ")
-	require.Equal(t, medlog.RunPrefixStudyService+"job-pci-a", keyA)
-	require.Equal(t, "ss:job-pci-b", keyB)
-	require.Equal(t, entity.ApproveFeedbackType, read(""), "the vote without a report is untouched")
-	require.Equal(t, entity.ApproveFeedbackType, read("execution-1"))
-	require.Equal(t, entity.RejectFeedbackType, read(keyA))
-	require.Equal(t, entity.RejectFeedbackType, read(keyB))
-	stored, ok := store.feedbackFor(keyA)
-	require.True(t, ok)
-	require.Equal(t, "job-pci-a", stored.StudyServiceJobID)
-
-	require.NoError(t, command.RemoveModelFeedback(ctx, serviceTypes.RemoveModelFeedback{
-		TenantID: "tenant-a", UserID: "user-a", ModelID: "inference-model-a-1.0.0", ExecutionID: keyA,
-	}))
-	require.Len(t, store.feedbacks, 3)
-	_, ok = store.feedbackFor(keyB)
-	require.True(t, ok, "withdrawing one job's vote leaves the other's")
-
-	// A named execution or run keeps its key.
-	require.Equal(t, "execution-1", serviceTypes.FeedbackReportKey("run-1", "execution-1", "job-1"))
-	require.Equal(t, "ss:job-1", serviceTypes.FeedbackReportKey("", "ss:job-1", "job-1"))
-	require.Equal(t, "", serviceTypes.FeedbackReportKey("run-1", "", "job-1"))
-	require.Equal(t, "", serviceTypes.FeedbackReportKey("", "", ""))
-}
-
 // A run and its plan that name different phases: never the diagnostic result
 // of a request without phases; with every phase, the plan is left out.
 func TestLatestResultsReadThePhaseOfThePlanAndDropContradictions(t *testing.T) {
@@ -143,11 +105,15 @@ func TestLatestResultsReadThePhaseOfThePlanAndDropContradictions(t *testing.T) {
  {"jobId":"job-b","modelName":"DeepCORO-JEPA","modality":"angiogram","status":"completed","runPhase":"diagnostic",
   "phasePlan":{"phase":"post_pci","planned":true}},
  {"jobId":"job-c","modelName":"DeepCORO-JEPA","modality":"angiogram","status":"completed","runPhase":"diagnostic",
-  "phasePlan":{"planned":true}}]}`
+  "phasePlan":{"planned":true},
+  "runs":[{"jobId":"job-c","best":true},
+          {"jobId":"job-bad","runPhase":"diagnostic","phasePlan":{"phase":"post_pci","planned":true}}]}]}`
 
 	response, _ := latestResults(t, payload, "")
 	require.Len(t, response.Results, 1)
 	require.Equal(t, "job-c", response.Results[0].StudyServiceJobID)
+	require.Len(t, response.Results[0].Runs, 1, "a listed run whose plan names another phase is left out")
+	require.Equal(t, "job-c", response.Results[0].Runs[0].StudyServiceJobID)
 
 	response, _ = latestResults(t, payload, "all")
 	require.Len(t, response.Results, 3)

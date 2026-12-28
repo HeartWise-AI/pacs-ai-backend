@@ -122,11 +122,8 @@ const maximumFeedbackExecutionIDLength = 128
 
 // feedbackExecutionID reads the optional ?executionId= that scopes a vote to
 // one report. It is trimmed; ok is false when it is too long.
-//
-// A report without an execution is named by ?studyServiceJobId=: its vote is
-// the one of that job (serviceTypes.FeedbackReportKey), as the update stores it.
 func feedbackExecutionID(r *http.Request) (string, bool) {
-	executionID := serviceTypes.FeedbackReportKey("", r.URL.Query().Get("executionId"), r.URL.Query().Get("studyServiceJobId"))
+	executionID := strings.TrimSpace(r.URL.Query().Get("executionId"))
 	if utf8.RuneCountInString(executionID) > maximumFeedbackExecutionIDLength {
 		return "", false
 	}
@@ -295,6 +292,9 @@ func (controller *InferenceCommandController) UpdateModelFeedback(w http.Respons
 		case apiError.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMsg = "Feedback type must be APPROVE or REJECT."
+		case apiError.FeedbackPhaseNotSupported:
+			httpCode = http.StatusUnprocessableEntity
+			errorMsg = "Feedback is only recorded on the diagnostic report of a model."
 		case errors.DatabaseError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Error occurred while updating model feedback."

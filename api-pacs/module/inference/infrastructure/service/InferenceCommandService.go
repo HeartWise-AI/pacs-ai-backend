@@ -4267,10 +4267,6 @@ func (service *InferenceCommandService) UpdateModelFeedback(ctx context.Context,
 	if err := service.requireReportReadable(ctx, data); err != nil {
 		return err
 	}
-	// A report with no execution here (a study-service job, such as the
-	// post-PCI run of a model) is voted on under its job, never under the
-	// vote without a report, which every such report would share.
-	data.ExecutionID = types.FeedbackReportKey(data.RunID, data.ExecutionID, data.StudyServiceJobID)
 	modelFeedbackID := data.ID
 	preferredID := ""
 	if modelFeedbackID != nil {
