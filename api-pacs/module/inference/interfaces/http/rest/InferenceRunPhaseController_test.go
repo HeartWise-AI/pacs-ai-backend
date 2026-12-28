@@ -1,0 +1,113 @@
+package rest
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	apiError "api-pacs/internal/errors"
+	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
+)
+
+type fakeRunPhaseSuggester struct {
+	input  serviceTypes.SuggestViewerRunPhase
+	calls  int
+	answer serviceTypes.ViewerRunPhaseSuggestion
+	err    error
+}
+
+func (fake *fakeRunPhaseSuggester) SuggestViewerRunPhase(_ context.Context, data serviceTypes.SuggestViewerRunPhase) (serviceTypes.ViewerRunPhaseSuggestion, error) {
+	fake.calls++
+	fake.input = data
+	return fake.answer, fake.err
+}
+
+var runPhaseRoute = map[string]string{"studyInstanceUID": "1.2.3", "modelId": "registration-1"}
+
+func TestRunStudyModelPassesTheDeclaredPhase(t *testing.T) {
+	service := &viewerRunCommandService{}
+	controller := InferenceCommandController{InferenceCommandServiceInterface: service}
+	recorder := httptest.NewRecorder()
+
+	controller.RunStudyModel(recorder, viewerRequest(http.MethodPost, "/run",
+		`{"seriesInstanceUIDs":["1.2.3.4"],"modality":"XA","runPhase":"post_pci"}`, runPhaseRoute))
+
+	require.Equal(t, http.StatusCreated, recorder.Code)
+	require.Equal(t, "post_pci", service.input.RunPhase)
+	require.Equal(t, []string{"1.2.3.4"}, service.input.SeriesInstanceUIDs)
+}
+
+func TestRunStudyModelRefusesABadDeclaredPhase(t *testing.T) {
+	for name, body := range map[string]string{
+		"not a token":      `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":"Post PCI"}`,
+		"blank":            `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":"  "}`,
+		"too long":         `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":"p12345678901234567890123456789012"}`,
+		"not a string":     `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":2}`,
+		"without a series": `{"runPhase":"post_pci"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			service := &viewerRunCommandService{}
+			controller := InferenceCommandController{InferenceCommandServiceInterface: service}
+			recorder := httptest.NewRecorder()
+
+			controller.RunStudyModel(recorder, viewerRequest(http.MethodPost, "/run", body, runPhaseRoute))
+
+			require.Equal(t, http.StatusBadRequest, recorder.Code)
+			require.Empty(t, service.input.TenantID, "no run is asked for")
+		})
+	}
+}
+
+func TestSuggestRunPhaseAnswersThePhasesOfTheModel(t *testing.T) {
+	post := "post_pci"
+	suggester := &fakeRunPhaseSuggester{answer: serviceTypes.ViewerRunPhaseSuggestion{
+		Phases: []serviceTypes.ViewerRunPhaseOption{
+			{Phase: "diagnostic", Label: []byte(`{"fr":"Diagnostic","en":"Diagnostic"}`)},
+			{Phase: "post_pci", Label: []byte(`{"fr":"Post-ICP","en":"Post-PCI"}`)},
+		},
+		SuggestedPhase: &post,
+	}}
+	controller := InferenceCommandController{RunPhaseSuggestions: suggester}
+	recorder := httptest.NewRecorder()
+
+	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-suggestion",
+		`{"seriesInstanceUIDs":["1.2.3.4"],"modality":"XA"}`, runPhaseRoute))
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
+	require.Equal(t, "tenant-a", suggester.input.TenantID)
+	require.Equal(t, "1.2.3", suggester.input.StudyInstanceUID)
+	require.Equal(t, "registration-1", suggester.input.ModelRef)
+	require.Equal(t, "XA", suggester.input.Modality)
+	require.Equal(t, []string{"1.2.3.4"}, suggester.input.SeriesInstanceUIDs)
+	require.JSONEq(t, `{"phases":[{"phase":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"}},{"phase":"post_pci","label":{"fr":"Post-ICP","en":"Post-PCI"}}],"suggestedPhase":"post_pci"}`,
+		string(decodeViewerData(t, recorder)))
+}
+
+func TestSuggestRunPhaseRefusals(t *testing.T) {
+	suggester := &fakeRunPhaseSuggester{}
+	controller := InferenceCommandController{RunPhaseSuggestions: suggester}
+
+	recorder := httptest.NewRecorder()
+	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-suggestion", `{"modelName":"another"}`, runPhaseRoute))
+	require.Equal(t, http.StatusBadRequest, recorder.Code, "the model is never named by the caller")
+	require.Zero(t, suggester.calls)
+
+	recorder = httptest.NewRecorder()
+	controller.SuggestRunPhase(recorder, httptest.NewRequest(http.MethodPost, "/phase-suggestion", nil))
+	require.Equal(t, http.StatusUnauthorized, recorder.Code)
+	require.Zero(t, suggester.calls)
+
+	recorder = httptest.NewRecorder()
+	(&InferenceCommandController{}).SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-suggestion", "", runPhaseRoute))
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+
+	suggester.err = errors.New(apiError.MissingRecord)
+	recorder = httptest.NewRecorder()
+	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-suggestion", "", runPhaseRoute))
+	require.Equal(t, http.StatusNotFound, recorder.Code)
+}

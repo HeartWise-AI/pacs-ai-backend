@@ -25,6 +25,9 @@ const viewerModelRunMaxBodyBytes = 256 << 10
 type ViewerModelRunRequest struct {
 	SeriesInstanceUIDs []string `json:"seriesInstanceUIDs"`
 	Modality           string   `json:"modality"`
+	// RunPhase is the procedure phase the user declared for the picked series
+	// (series picker). Absent: study-service decides, as before.
+	RunPhase string `json:"runPhase,omitempty"`
 	// Origin says what in the viewer started the run: viewer-request (a
 	// click, the default), upload-autorun or wake-run. AI usage log only.
 	Origin string `json:"origin,omitempty"`
@@ -205,6 +208,11 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		writeViewerResultsError(w, apiError.InvalidPayload)
 		return
 	}
+	runPhase := strings.TrimSpace(request.RunPhase)
+	if request.RunPhase != "" && (!serviceTypes.ValidRunPhaseToken(runPhase) || len(request.SeriesInstanceUIDs) == 0) {
+		writeViewerResultsError(w, apiError.InvalidPayload)
+		return
+	}
 
 	if code := authorizeModelRef(r, controller.ModelArtifacts, tenantID, chi.URLParam(r, "modelId")); code != "" {
 		writeModelAccessError(w, code)
@@ -219,6 +227,7 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		ModelRef:           chi.URLParam(r, "modelId"),
 		SeriesInstanceUIDs: request.SeriesInstanceUIDs,
 		Modality:           request.Modality,
+		RunPhase:           runPhase,
 		Origin:             origin,
 	})
 	if err != nil {

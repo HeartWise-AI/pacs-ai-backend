@@ -68,6 +68,7 @@ type inferenceWorklistHandlers struct {
 	getStudyJobResult  http.HandlerFunc
 	runStudyModel      http.HandlerFunc
 	deriveInputs       http.HandlerFunc
+	suggestRunPhase    http.HandlerFunc
 	getStudyMedia      http.HandlerFunc
 	getStudyMediaFile  http.HandlerFunc
 	// Cancelling the waiting models of a run is open to the same users as
@@ -209,6 +210,7 @@ func mountInferenceWorklistRoutes(
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/result", handlers.getStudyJobResult)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/run", handlers.runStudyModel)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/derive-inputs", handlers.deriveInputs)
+		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/phase-suggestion", handlers.suggestRunPhase)
 		r.Get("/worklist/studies/{studyInstanceUID}/media", handlers.getStudyMedia)
 		r.Get("/media/{mediaId}", handlers.getStudyMediaFile)
 		r.With(useModels).Post("/processing/runs/{runId}/cancel", handlers.cancelRun)
@@ -604,6 +606,7 @@ func (router *router) InitRouter() *chi.Mux {
 						getStudyJobResult:  inferenceQueryController.GetStudyJobResult,
 						runStudyModel:      inferenceCommandController.RunStudyModel,
 						deriveInputs:       inferenceCommandController.DeriveUpstreamInputs,
+						suggestRunPhase:    inferenceCommandController.SuggestRunPhase,
 						getStudyMedia:      inferenceQueryController.GetStudyMedia,
 						getStudyMediaFile:  inferenceQueryController.GetStudyMediaFile,
 						cancelRun:          inferenceCommandController.CancelProcessingRun,

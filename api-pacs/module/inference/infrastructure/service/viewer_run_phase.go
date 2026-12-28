@@ -1,0 +1,161 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"strings"
+
+	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/inputlimits"
+	"api-pacs/module/inference/infrastructure/service/types"
+)
+
+// dispatchSelection is what the user chose for a run started by hand: the
+// series, and the procedure phase declared for them. Zero: study-service
+// selects the series and decides the phase.
+type dispatchSelection struct {
+	SeriesInstanceUIDs []string
+	RunPhase           string
+}
+
+// selectionOf is the selection of a dispatch, the zero one when none is given.
+func selectionOf(selection []dispatchSelection) dispatchSelection {
+	if len(selection) == 0 {
+		return dispatchSelection{}
+	}
+	return selection[0]
+}
+
+const studyServicePhaseSuggestionMaxBytes = 64 << 10
+
+// SuggestRunPhase asks study-service for the phases of a model and the one
+// the series look like. X-Tenant-ID is always sent; the operator token is
+// used, never a user credential.
+func (service *StudyServiceDispatcher) SuggestRunPhase(
+	ctx context.Context,
+	tenantID, studyInstanceUID string,
+	request types.StudyServicePhaseSuggestionRequest,
+) (types.StudyServicePhaseSuggestion, bool, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(service.StudyServiceBaseURL), "/")
+	if baseURL == "" {
+		return types.StudyServicePhaseSuggestion{}, false, errStudyServiceBaseURLMissing
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return types.StudyServicePhaseSuggestion{}, false, errors.New("tenant is required for study-service phase suggestion")
+	}
+	if request.SeriesInstanceUIDs == nil {
+		request.SeriesInstanceUIDs = []string{}
+	}
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(request); err != nil {
+		return types.StudyServicePhaseSuggestion{}, false, err
+	}
+	endpoint := baseURL + fmt.Sprintf(types.StudyServicePhaseSuggestionPath, url.PathEscape(strings.TrimSpace(studyInstanceUID)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
+	if err != nil {
+		return types.StudyServicePhaseSuggestion{}, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Request-ID", generateID())
+	req.Header.Set("X-Tenant-ID", tenantID)
+	service.applyBearerToken(req, service.StudyServiceOperatorToken)
+
+	resp, err := service.StudyServiceClient.Do(req)
+	if err != nil {
+		// A transport error names the URL, and the URL the study: keep the cause.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return types.StudyServicePhaseSuggestion{}, false, err
+	}
+	defer resp.Body.Close()
+
+	// 404, 405: a study-service without the route, or without the model.
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return types.StudyServicePhaseSuggestion{}, false, nil
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return types.StudyServicePhaseSuggestion{}, false, &StudyServiceLookupHTTPError{StatusCode: resp.StatusCode}
+	}
+	var answer types.StudyServicePhaseSuggestion
+	if err := json.NewDecoder(io.LimitReader(resp.Body, studyServicePhaseSuggestionMaxBytes)).Decode(&answer); err != nil {
+		return types.StudyServicePhaseSuggestion{}, false, err
+	}
+	return answer, true, nil
+}
+
+// SuggestViewerRunPhase answers the series picker: the phases a run of the
+// model can be declared with, and the one the picked series look like. A
+// model without phases has none, and the picker asks nothing.
+func (service *InferenceQueryService) SuggestViewerRunPhase(ctx context.Context, data types.SuggestViewerRunPhase) (types.ViewerRunPhaseSuggestion, error) {
+	none := types.ViewerRunPhaseSuggestion{Phases: []types.ViewerRunPhaseOption{}}
+	tenantID := strings.TrimSpace(data.TenantID)
+	studyInstanceUID := strings.TrimSpace(data.StudyInstanceUID)
+	modelRef := strings.TrimSpace(data.ModelRef)
+	if tenantID == "" || studyInstanceUID == "" || modelRef == "" || len(studyInstanceUID) > maximumViewerStudyUIDLength ||
+		len(data.SeriesInstanceUIDs) > maximumViewerSeriesInstanceUIDs {
+		return none, errors.New(apiError.InvalidPayload)
+	}
+	series := make([]string, 0, len(data.SeriesInstanceUIDs))
+	seen := make(map[string]struct{}, len(data.SeriesInstanceUIDs))
+	for _, uid := range data.SeriesInstanceUIDs {
+		trimmed := strings.TrimSpace(uid)
+		if _, duplicate := seen[trimmed]; duplicate || !inputlimits.ValidDICOMUID(trimmed) {
+			return none, errors.New(apiError.InvalidPayload)
+		}
+		seen[trimmed] = struct{}{}
+		series = append(series, trimmed)
+	}
+	if service.RunPhaseSuggestions == nil {
+		return none, errors.New(apiError.InferenceModelUnavailable)
+	}
+	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
+		return none, err
+	}
+	// The model is named by the server, from the tenant's own registrations:
+	// the name a caller gives is never sent to study-service.
+	var target *viewerModelEntry
+	directory := service.loadViewerModelDirectory(ctx, tenantID)
+	for index := range directory.entries {
+		entry := &directory.entries[index]
+		if strings.TrimSpace(entry.model.ID) != modelRef && strings.TrimSpace(entry.model.ContainerID) != modelRef &&
+			strings.TrimSpace(entry.artifactModelID()) != modelRef {
+			continue
+		}
+		if target == nil || (entry.info != nil && target.info == nil) {
+			target = entry
+		}
+	}
+	if target == nil {
+		return none, errors.New(apiError.MissingRecord)
+	}
+	if target.info == nil || strings.TrimSpace(target.info.ModelName) == "" {
+		// Not running: it cannot be started by hand either.
+		return none, errors.New(apiError.InferenceModelUnavailable)
+	}
+	if data.AllowModel != nil && !data.AllowModel(strings.TrimSpace(target.artifactModelID())) {
+		return none, errors.New(apiError.ForbiddenAccess)
+	}
+	answer, found, err := service.RunPhaseSuggestions.SuggestRunPhase(ctx, tenantID, studyInstanceUID, types.StudyServicePhaseSuggestionRequest{
+		ModelName:          strings.TrimSpace(target.info.ModelName),
+		Modality:           strings.ToUpper(strings.TrimSpace(data.Modality)),
+		SeriesInstanceUIDs: series,
+	})
+	if err != nil {
+		log.Printf("[Viewer run phase] study-service phase suggestion failed tenant_id=%s model_id=%s err=%v", tenantID, target.model.ID, err)
+		return none, errors.New(apiError.InferenceModelUnavailable)
+	}
+	if !found {
+		return none, nil
+	}
+	return types.ViewerRunPhaseSuggestionOf(answer), nil
+}

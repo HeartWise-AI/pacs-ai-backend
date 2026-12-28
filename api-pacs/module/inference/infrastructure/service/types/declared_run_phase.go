@@ -1,0 +1,104 @@
+package types
+
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
+)
+
+// The procedure phase a user declares for a run started by hand with
+// hand-picked series, and the phases a model can be declared with.
+//
+// Every study-service name for it is in this file: the field of the ingest
+// request (DeclaredRunPhase), the suggestion route and its request and
+// response. Nothing else in api-pacs spells them.
+
+// DeclaredRunPhase is the part of POST /ingest/study that carries the phase
+// the user declared. Empty: the field is not sent and study-service decides,
+// as before.
+type DeclaredRunPhase struct {
+	RunPhase string `json:"run_phase,omitempty"`
+}
+
+// StudyServicePhaseSuggestionPath is the study-service route that lists the
+// phases of a model and suggests one for a list of series; %s is the study.
+const StudyServicePhaseSuggestionPath = "/jobs/by-study/%s/phase-suggestion"
+
+// StudyServicePhaseSuggestionRequest is the body of that route.
+type StudyServicePhaseSuggestionRequest struct {
+	ModelName          string   `json:"model_name"`
+	Modality           string   `json:"modality,omitempty"`
+	SeriesInstanceUIDs []string `json:"series_instance_uids"`
+}
+
+// StudyServicePhaseSuggestion is its answer.
+type StudyServicePhaseSuggestion struct {
+	Phases         []StudyServicePhaseOption `json:"phases"`
+	SuggestedPhase *string                   `json:"suggested_phase"`
+}
+
+// StudyServicePhaseOption is one phase a run of the model can be declared
+// with; Label is study-service's {"fr": ..., "en": ...}, unchanged.
+type StudyServicePhaseOption struct {
+	Phase string          `json:"phase"`
+	Label json.RawMessage `json:"label,omitempty"`
+}
+
+// SuggestViewerRunPhase asks which phases a model's run can be declared with
+// and which one the picked series look like.
+type SuggestViewerRunPhase struct {
+	TenantID           string
+	StudyInstanceUID   string
+	ModelRef           string
+	Modality           string
+	SeriesInstanceUIDs []string
+	AllowModel         func(modelID string) bool
+}
+
+// ViewerRunPhaseSuggestion is the viewer's answer. Phases is empty for a
+// model without phases (and for a study-service that predates them): the
+// viewer then asks nothing. SuggestedPhase is null without a suggestion.
+type ViewerRunPhaseSuggestion struct {
+	Phases         []ViewerRunPhaseOption `json:"phases"`
+	SuggestedPhase *string                `json:"suggestedPhase"`
+}
+
+// ViewerRunPhaseOption is one phase the user can declare.
+type ViewerRunPhaseOption struct {
+	Phase string          `json:"phase"`
+	Label json.RawMessage `json:"label,omitempty"`
+}
+
+var runPhaseToken = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+
+// ValidRunPhaseToken tells whether a declared phase is a short identifier.
+// Whether the model has that phase is study-service's to say.
+func ValidRunPhaseToken(phase string) bool {
+	return runPhaseToken.MatchString(phase)
+}
+
+// ViewerRunPhaseSuggestionOf keeps what the viewer shows of study-service's
+// answer: the phases with a valid name, and the suggestion when it is one of
+// them.
+func ViewerRunPhaseSuggestionOf(answer StudyServicePhaseSuggestion) ViewerRunPhaseSuggestion {
+	result := ViewerRunPhaseSuggestion{Phases: []ViewerRunPhaseOption{}}
+	known := map[string]bool{}
+	for _, option := range answer.Phases {
+		phase := strings.TrimSpace(option.Phase)
+		if !ValidRunPhaseToken(phase) || known[phase] {
+			continue
+		}
+		known[phase] = true
+		label := option.Label
+		if !json.Valid(label) {
+			label = nil
+		}
+		result.Phases = append(result.Phases, ViewerRunPhaseOption{Phase: phase, Label: label})
+	}
+	if answer.SuggestedPhase != nil {
+		if suggested := strings.TrimSpace(*answer.SuggestedPhase); known[suggested] {
+			result.SuggestedPhase = &suggested
+		}
+	}
+	return result
+}

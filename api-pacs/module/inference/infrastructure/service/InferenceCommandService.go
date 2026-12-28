@@ -2520,7 +2520,7 @@ func (service *InferenceCommandService) scheduleStudyServiceDispatchWithRequestI
 	requestID string,
 	processingExecutionID string,
 	dispatchIntent types.DispatchStudyIntent,
-	seriesInstanceUIDs ...string,
+	selection ...dispatchSelection,
 ) {
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" {
@@ -2533,7 +2533,7 @@ func (service *InferenceCommandService) scheduleStudyServiceDispatchWithRequestI
 	key := studyServiceDispatchKey(candidate.TenantID, processingRunID, candidate.ID, job.ModelName)
 	liveStudyServiceDispatches.begin(key)
 	service.launchStudyServiceDispatch(
-		key, job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, seriesInstanceUIDs...,
+		key, job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...,
 	)
 }
 
@@ -2551,7 +2551,7 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 	requestID string,
 	processingExecutionID string,
 	dispatchIntent types.DispatchStudyIntent,
-	seriesInstanceUIDs ...string,
+	selection ...dispatchSelection,
 ) error {
 	if service.RequireProcessingRunID && strings.TrimSpace(processingRunID) == "" {
 		return errors.New(apiError.InvalidPayload)
@@ -2607,7 +2607,8 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 		ProcessingExecutionID: nonEmptyStringPointer(strings.TrimSpace(processingExecutionID)),
 		DispatchIntent:        dispatchIntent,
 		RequestID:             &requestID,
-		SeriesInstanceUIDs:    seriesInstanceUIDs,
+		SeriesInstanceUIDs:    selectionOf(selection).SeriesInstanceUIDs,
+		RunPhase:              selectionOf(selection).RunPhase,
 	})
 	if err != nil {
 		ObserveStudyServiceDispatchAttempt("permanent_error", 0)

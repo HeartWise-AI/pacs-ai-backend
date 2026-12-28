@@ -53,6 +53,14 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 		seriesInstanceUIDs = append(seriesInstanceUIDs, trimmed)
 	}
 
+	// The declared phase goes with hand-picked series only: without them the
+	// planner decides. Its value is study-service's to check; here it must be
+	// a short identifier.
+	runPhase := strings.TrimSpace(data.RunPhase)
+	if runPhase != "" && (!types.ValidRunPhaseToken(runPhase) || len(seriesInstanceUIDs) == 0) {
+		return types.CreateViewerModelRunResult{}, errors.New(apiError.InvalidPayload)
+	}
+
 	model, err := service.resolveViewerModelRegistration(ctx, tenantID, modelRef)
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
@@ -158,11 +166,11 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	}
 
 	execution := plan.Executions[0]
-	log.Printf("[Viewer run] created processing_run_id=%s execution_id=%s candidate_id=%s model_name=%s selected_series=%d",
-		plan.Run.ID, execution.ID, candidate.ID, job.ModelName, len(seriesInstanceUIDs))
+	log.Printf("[Viewer run] created processing_run_id=%s execution_id=%s candidate_id=%s model_name=%s selected_series=%d declared_phase=%q",
+		plan.Run.ID, execution.ID, candidate.ID, job.ModelName, len(seriesInstanceUIDs), runPhase)
 	service.scheduleStudyServiceDispatchWithRequestID(
 		job, candidate, plan.Run.ID, execution.ID, execution.ID, types.DispatchStudyIntentManualReprocess,
-		seriesInstanceUIDs...,
+		dispatchSelection{SeriesInstanceUIDs: seriesInstanceUIDs, RunPhase: runPhase},
 	)
 
 	return types.CreateViewerModelRunResult{

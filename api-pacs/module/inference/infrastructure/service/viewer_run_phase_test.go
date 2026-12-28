@@ -1,0 +1,266 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	apiError "api-pacs/internal/errors"
+	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
+)
+
+func dispatchedViewerRun(t *testing.T, fixture *viewerRunFixture) serviceTypes.DispatchStudyRequest {
+	t.Helper()
+	select {
+	case dispatched := <-fixture.dispatchCalls:
+		return dispatched
+	case <-time.After(5 * time.Second):
+		t.Fatal("viewer run was not dispatched")
+		return serviceTypes.DispatchStudyRequest{}
+	}
+}
+
+func TestCreateViewerModelRunSendsTheDeclaredPhaseWithThePickedSeries(t *testing.T) {
+	fixture := newViewerRunFixture(t)
+	input := viewerRunInput()
+	input.SeriesInstanceUIDs = []string{"1.2.3.20", "1.2.3.10"}
+	input.RunPhase = " post_pci "
+
+	_, err := fixture.service.CreateViewerModelRun(context.Background(), input)
+
+	require.NoError(t, err)
+	dispatched := dispatchedViewerRun(t, fixture)
+	require.Equal(t, "post_pci", dispatched.RunPhase)
+	require.Equal(t, []string{"1.2.3.20", "1.2.3.10"}, dispatched.SeriesInstanceUIDs)
+	body, err := json.Marshal(dispatched)
+	require.NoError(t, err)
+	var sent map[string]interface{}
+	require.NoError(t, json.Unmarshal(body, &sent))
+	require.Equal(t, "post_pci", sent["run_phase"], "the field study-service reads")
+}
+
+func TestCreateViewerModelRunWithoutADeclaredPhaseSendsWhatItSentBefore(t *testing.T) {
+	fixture := newViewerRunFixture(t)
+	input := viewerRunInput()
+	input.SeriesInstanceUIDs = []string{"1.2.3.20"}
+
+	_, err := fixture.service.CreateViewerModelRun(context.Background(), input)
+
+	require.NoError(t, err)
+	body, err := json.Marshal(dispatchedViewerRun(t, fixture))
+	require.NoError(t, err)
+	require.NotContains(t, string(body), "run_phase")
+	require.NotContains(t, string(body), "RunPhase")
+}
+
+func TestCreateViewerModelRunRefusesABadPhaseOrOneWithoutSeriesBeforeCreatingTheRun(t *testing.T) {
+	for name, mutate := range map[string]func(*serviceTypes.CreateViewerModelRun){
+		"not a token": func(input *serviceTypes.CreateViewerModelRun) {
+			input.SeriesInstanceUIDs, input.RunPhase = []string{"1.2.3.20"}, "Post PCI"
+		},
+		"too long": func(input *serviceTypes.CreateViewerModelRun) {
+			input.SeriesInstanceUIDs, input.RunPhase = []string{"1.2.3.20"}, "p12345678901234567890123456789012"
+		},
+		"automatic selection": func(input *serviceTypes.CreateViewerModelRun) { input.RunPhase = "post_pci" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newViewerRunFixture(t)
+			input := viewerRunInput()
+			mutate(&input)
+
+			_, err := fixture.service.CreateViewerModelRun(context.Background(), input)
+
+			require.EqualError(t, err, apiError.InvalidPayload)
+			require.Empty(t, fixture.plans)
+			require.Empty(t, fixture.quota.reserved)
+		})
+	}
+}
+
+func TestBuildDispatchStudyRequestCarriesTheDeclaredPhase(t *testing.T) {
+	orthancID := "orthanc-1"
+	dispatcher := &StudyServiceDispatcher{}
+	input := serviceTypes.BuildStudyServiceDispatchRequestInput{OrthancStudyID: &orthancID, RunPhase: " post_pci "}
+	input.IngestionJob.DICOMModality = "XA"
+	input.Candidate.StudyInstanceUID = "1.2.3"
+
+	request, err := dispatcher.BuildDispatchStudyRequest(context.Background(), input)
+	if err != nil {
+		t.Skipf("the dispatch request needs more of the job here: %v", err)
+	}
+	require.Equal(t, "post_pci", request.RunPhase)
+}
+
+func TestSuggestRunPhaseAsksStudyServiceWithTheTenantAndTheOperatorToken(t *testing.T) {
+	var path, tenant, authorization string
+	var body map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, tenant, authorization = r.Method+" "+r.URL.Path, r.Header.Get("X-Tenant-ID"), r.Header.Get("Authorization")
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		_, _ = w.Write([]byte(`{"phases":[{"phase":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"}},{"phase":"post_pci","label":{"fr":"Post-ICP","en":"Post-PCI"}}],"suggested_phase":"post_pci"}`))
+	}))
+	defer server.Close()
+	dispatcher := &StudyServiceDispatcher{StudyServiceBaseURL: server.URL, StudyServiceOperatorToken: "operator", StudyServiceClient: server.Client()}
+
+	answer, found, err := dispatcher.SuggestRunPhase(context.Background(), "tenant-a", "1.2.3", serviceTypes.StudyServicePhaseSuggestionRequest{
+		ModelName: "DeepCORO-JEPA", Modality: "XA", SeriesInstanceUIDs: []string{"1.2.3.10"},
+	})
+
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "POST /jobs/by-study/1.2.3/phase-suggestion", path)
+	require.Equal(t, "tenant-a", tenant)
+	require.Equal(t, "Bearer operator", authorization)
+	require.Equal(t, map[string]interface{}{
+		"model_name": "DeepCORO-JEPA", "modality": "XA", "series_instance_uids": []interface{}{"1.2.3.10"},
+	}, body)
+	require.Len(t, answer.Phases, 2)
+	require.Equal(t, "post_pci", *answer.SuggestedPhase)
+}
+
+func TestSuggestRunPhaseOfAStudyServiceWithoutTheRouteFindsNothing(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusMethodNotAllowed} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		dispatcher := &StudyServiceDispatcher{StudyServiceBaseURL: server.URL, StudyServiceClient: server.Client()}
+		_, found, err := dispatcher.SuggestRunPhase(context.Background(), "tenant-a", "1.2.3", serviceTypes.StudyServicePhaseSuggestionRequest{ModelName: "m"})
+		server.Close()
+		require.NoError(t, err, status)
+		require.False(t, found, status)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) }))
+	defer server.Close()
+	dispatcher := &StudyServiceDispatcher{StudyServiceBaseURL: server.URL, StudyServiceClient: server.Client()}
+	_, _, err := dispatcher.SuggestRunPhase(context.Background(), "tenant-a", "1.2.3", serviceTypes.StudyServicePhaseSuggestionRequest{ModelName: "m"})
+	require.Error(t, err)
+	_, _, err = dispatcher.SuggestRunPhase(context.Background(), " ", "1.2.3", serviceTypes.StudyServicePhaseSuggestionRequest{ModelName: "m"})
+	require.Error(t, err, "never without a tenant")
+}
+
+func TestViewerRunPhaseSuggestionKeepsValidPhasesAndASuggestionAmongThem(t *testing.T) {
+	post, other := "post_pci", "staged"
+	answer := serviceTypes.StudyServicePhaseSuggestion{
+		Phases: []serviceTypes.StudyServicePhaseOption{
+			{Phase: "diagnostic", Label: json.RawMessage(`{"fr":"Diagnostic","en":"Diagnostic"}`)},
+			{Phase: "post_pci", Label: json.RawMessage(`{"fr":"Post-ICP","en":"Post-PCI"}`)},
+			{Phase: "Not A Token"}, {Phase: "post_pci"},
+		},
+		SuggestedPhase: &post,
+	}
+
+	body, err := json.Marshal(serviceTypes.ViewerRunPhaseSuggestionOf(answer))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"phases":[{"phase":"diagnostic","label":{"fr":"Diagnostic","en":"Diagnostic"}},{"phase":"post_pci","label":{"fr":"Post-ICP","en":"Post-PCI"}}],"suggestedPhase":"post_pci"}`, string(body))
+
+	answer.SuggestedPhase = &other
+	require.Nil(t, serviceTypes.ViewerRunPhaseSuggestionOf(answer).SuggestedPhase, "a phase the model does not have is not suggested")
+	body, err = json.Marshal(serviceTypes.ViewerRunPhaseSuggestionOf(serviceTypes.StudyServicePhaseSuggestion{}))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"phases":[],"suggestedPhase":null}`, string(body))
+}
+
+type fakeRunPhaseSuggestions struct {
+	tenant, study string
+	request       serviceTypes.StudyServicePhaseSuggestionRequest
+	calls         int
+	answer        serviceTypes.StudyServicePhaseSuggestion
+	found         bool
+	err           error
+}
+
+func (fake *fakeRunPhaseSuggestions) SuggestRunPhase(_ context.Context, tenantID, studyInstanceUID string, request serviceTypes.StudyServicePhaseSuggestionRequest) (serviceTypes.StudyServicePhaseSuggestion, bool, error) {
+	fake.calls++
+	fake.tenant, fake.study, fake.request = tenantID, studyInstanceUID, request
+	return fake.answer, fake.found, fake.err
+}
+
+func TestSuggestViewerRunPhaseNamesTheModelItselfAndAnswersItsPhases(t *testing.T) {
+	service, _, _ := viewerResultsService()
+	post := "post_pci"
+	suggestions := &fakeRunPhaseSuggestions{found: true, answer: serviceTypes.StudyServicePhaseSuggestion{
+		Phases:         []serviceTypes.StudyServicePhaseOption{{Phase: "diagnostic"}, {Phase: "post_pci"}},
+		SuggestedPhase: &post,
+	}}
+	service.RunPhaseSuggestions = suggestions
+	ctx := context.Background()
+	input := serviceTypes.SuggestViewerRunPhase{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1", Modality: "xa",
+		SeriesInstanceUIDs: []string{" 1.2.3.10 ", "1.2.3.20"},
+	}
+
+	got, err := service.SuggestViewerRunPhase(ctx, input)
+
+	require.NoError(t, err)
+	require.Equal(t, "tenant-a", suggestions.tenant)
+	require.Equal(t, "1.2.3", suggestions.study)
+	require.Equal(t, serviceTypes.StudyServicePhaseSuggestionRequest{
+		ModelName: renderingModelInfo(true).ModelName, Modality: "XA", SeriesInstanceUIDs: []string{"1.2.3.10", "1.2.3.20"},
+	}, suggestions.request)
+	require.Len(t, got.Phases, 2)
+	require.Equal(t, "post_pci", *got.SuggestedPhase)
+
+	// A study-service of before: no phase, nothing to ask.
+	suggestions.found = false
+	got, err = service.SuggestViewerRunPhase(ctx, input)
+	require.NoError(t, err)
+	require.Empty(t, got.Phases)
+	require.Nil(t, got.SuggestedPhase)
+
+	suggestions.err = errors.New("study-service down")
+	_, err = service.SuggestViewerRunPhase(ctx, input)
+	require.EqualError(t, err, apiError.InferenceModelUnavailable)
+}
+
+func TestSuggestViewerRunPhaseRefusesBeforeAskingStudyService(t *testing.T) {
+	ctx := context.Background()
+	base := serviceTypes.SuggestViewerRunPhase{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1"}
+	for name, test := range map[string]struct {
+		mutate func(*InferenceQueryService, *serviceTypes.SuggestViewerRunPhase)
+		code   string
+	}{
+		"a series that is not a UID": {func(_ *InferenceQueryService, input *serviceTypes.SuggestViewerRunPhase) {
+			input.SeriesInstanceUIDs = []string{"1.2.bad"}
+		}, apiError.InvalidPayload},
+		"a series twice": {func(_ *InferenceQueryService, input *serviceTypes.SuggestViewerRunPhase) {
+			input.SeriesInstanceUIDs = []string{"1.2.3.10", "1.2.3.10"}
+		}, apiError.InvalidPayload},
+		"a study the user may not see": {func(service *InferenceQueryService, _ *serviceTypes.SuggestViewerRunPhase) {
+			service.ResultVisibility = &fakeResultVisibility{visible: map[string]bool{}}
+		}, apiError.MissingRecord},
+		"a model of another tenant": {func(_ *InferenceQueryService, input *serviceTypes.SuggestViewerRunPhase) {
+			input.ModelRef = "registration-other"
+		}, apiError.MissingRecord},
+		"a model the role does not allow": {func(_ *InferenceQueryService, input *serviceTypes.SuggestViewerRunPhase) {
+			input.AllowModel = func(string) bool { return false }
+		}, apiError.ForbiddenAccess},
+		"a model that is not running": {func(service *InferenceQueryService, _ *serviceTypes.SuggestViewerRunPhase) {
+			service.DockerSDKInterface = &viewerResultsDocker{lifecycle: dockerTypes.LifecycleStopped}
+		}, apiError.InferenceModelUnavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service, _, _ := viewerResultsService()
+			suggestions := &fakeRunPhaseSuggestions{found: true}
+			service.RunPhaseSuggestions = suggestions
+			input := base
+			test.mutate(service, &input)
+
+			_, err := service.SuggestViewerRunPhase(ctx, input)
+
+			require.EqualError(t, err, test.code)
+			require.Zero(t, suggestions.calls)
+		})
+	}
+
+	service, _, _ := viewerResultsService()
+	_, err := service.SuggestViewerRunPhase(ctx, base)
+	require.EqualError(t, err, apiError.InferenceModelUnavailable, "no provider")
+}

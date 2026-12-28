@@ -7253,7 +7253,8 @@
         "additionalProperties": false,
         "properties": {
           "seriesInstanceUIDs": { "type": "array", "maxItems": 1000, "items": { "type": "string", "maxLength": 64 } },
-          "modality": { "type": "string", "description": "DICOM modality, required only for models supporting several modalities" }
+          "modality": { "type": "string", "description": "DICOM modality, required only for models supporting several modalities" },
+          "runPhase": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "Procedure phase the user declared for the picked series (for example post_pci). Only with seriesInstanceUIDs; absent, study-service decides as before. Whether the model has that phase is checked by study-service." }
         }
       },
       "ViewerModelRunResponse": {

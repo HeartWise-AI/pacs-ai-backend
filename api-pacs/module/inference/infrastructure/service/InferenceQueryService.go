@@ -34,6 +34,9 @@ type InferenceQueryService struct {
 	application.ProcessingResultProviderInterface
 	// StudyResultsProvider reads study-service latest results for the viewer.
 	StudyResultsProvider application.StudyResultsProviderInterface
+	// RunPhaseSuggestions lists the phases a model's run can be declared with
+	// (series picker). Nil answers that route with unavailable.
+	RunPhaseSuggestions application.RunPhaseSuggestionProviderInterface
 	// RunLabelProvider reads and changes study-service run labels (PACS-447).
 	RunLabelProvider application.RunLabelProviderInterface
 	// MedLogRuns resolves the execution of a study-service job, forwarded

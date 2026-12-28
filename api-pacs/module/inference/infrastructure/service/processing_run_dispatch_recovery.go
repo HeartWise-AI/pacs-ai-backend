@@ -325,11 +325,11 @@ func (service *InferenceCommandService) launchStudyServiceDispatch(
 	requestID string,
 	processingExecutionID string,
 	dispatchIntent types.DispatchStudyIntent,
-	seriesInstanceUIDs ...string,
+	selection ...dispatchSelection,
 ) {
 	go func() {
 		defer liveStudyServiceDispatches.end(key)
-		_ = service.runStudyServiceDispatch(job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, seriesInstanceUIDs...)
+		_ = service.runStudyServiceDispatch(job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
 	}()
 }
 
@@ -342,7 +342,7 @@ func (service *InferenceCommandService) runStudyServiceDispatch(
 	requestID string,
 	processingExecutionID string,
 	dispatchIntent types.DispatchStudyIntent,
-	seriesInstanceUIDs ...string,
+	selection ...dispatchSelection,
 ) error {
 	if limiter := service.StudyServiceDispatchSemaphore; limiter != nil {
 		limiter <- struct{}{}
@@ -353,7 +353,7 @@ func (service *InferenceCommandService) runStudyServiceDispatch(
 
 	err := service.dispatchRetrievedCandidateToStudyServiceWithExecutionID(
 		context.Background(), job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent,
-		seriesInstanceUIDs...,
+		selection...,
 	)
 	if err != nil {
 		log.Printf("[Ingestion dispatch] final dispatch failure candidate_id=%s ingestion_job_id=%s request_id=%s err=%v",

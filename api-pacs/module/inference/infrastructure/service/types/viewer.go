@@ -157,6 +157,10 @@ type CreateViewerModelRun struct {
 	SeriesInstanceUIDs []string
 	// Modality is an optional DICOM modality (e.g. "XA") for multi-modality models.
 	Modality string
+	// RunPhase is the procedure phase the user declared for the picked series
+	// ("post_pci"); empty lets study-service decide, as before. It is refused
+	// without picked series.
+	RunPhase string
 	// Origin is what in the viewer started the run (viewer-request,
 	// upload-autorun, wake-run), recorded in the AI usage log.
 	Origin string
