@@ -42,7 +42,10 @@ const (
 	upstreamRefusalNotCompleted = "not_completed"
 	upstreamRefusalNotAllowed   = "not_allowed"
 	upstreamRefusalUnavailable  = "unavailable"
-	upstreamModelInfoTimeout    = 5 * time.Second
+	// upstreamRefusalWrongPhase: the run is not of the diagnostic phase. The
+	// model never gets this code: the request is refused (UpstreamPhaseRefused).
+	upstreamRefusalWrongPhase = "wrong_phase"
+	upstreamModelInfoTimeout  = 5 * time.Second
 )
 
 // upstreamRefusal is the code the model receives for a run api-pacs refused.
@@ -57,6 +60,25 @@ func upstreamRefusal(err error) string {
 	default:
 		return upstreamRefusalUnavailable
 	}
+}
+
+// UpstreamPhaseRefused names the first role, in order, whose run was refused
+// for its procedure phase. Upstream inputs are diagnostic readings: a model
+// must never compute from a post-PCI run, nor silently without the run the
+// user picked, so callers refuse the whole request with a 400: derive-inputs
+// as InvalidPayload, predict as InferenceInputInvalid.
+func UpstreamPhaseRefused(results map[string]dockerInferenceTypes.UpstreamResult) (string, bool) {
+	roles := make([]string, 0, len(results))
+	for role, result := range results {
+		if result.Error == upstreamRefusalWrongPhase {
+			roles = append(roles, role)
+		}
+	}
+	if len(roles) == 0 {
+		return "", false
+	}
+	sort.Strings(roles)
+	return roles[0], true
 }
 
 // UpstreamRunsFromMetadata reads additionalMetadata.upstreamRuns: role -> job id
@@ -89,9 +111,11 @@ func UpstreamRunsFromMetadata(metadata map[string]interface{}) map[string]string
 
 // ResolveUpstreamResults returns, per declared role, the stored result of the
 // named job when every check holds: same tenant and study, completed, valid
-// result JSON, readable by the caller, and its model on the role's whitelist.
+// result JSON, readable by the caller, of the diagnostic phase, and its model
+// on the role's whitelist.
 // A refused role is logged and passed with only an error code, so the model
-// reports it and scores its fields as missing.
+// reports it and scores its fields as missing; a run of another procedure
+// phase is the exception: callers refuse the request (UpstreamPhaseRefused).
 func (service *InferenceQueryService) ResolveUpstreamResults(
 	ctx context.Context,
 	tenantID, studyInstanceUID string,
@@ -124,6 +148,13 @@ func (service *InferenceQueryService) ResolveUpstreamResults(
 		if err != nil {
 			log.Printf("[Upstream inputs] tenant_id=%s role=%s job_id=%s refused: %v", tenantID, roleName, runs[roleName], err)
 			resolved[roleName] = dockerInferenceTypes.UpstreamResult{JobID: runs[roleName], Error: upstreamRefusal(err)}
+			continue
+		}
+		if !job.Diagnostic {
+			// Only the diagnostic run of an exam is an upstream input: the
+			// stored result of another phase (post-PCI) is never passed on.
+			log.Printf("[Upstream inputs] tenant_id=%s role=%s job_id=%s not a diagnostic run, refused", tenantID, roleName, job.StudyServiceJobID)
+			resolved[roleName] = dockerInferenceTypes.UpstreamResult{JobID: job.StudyServiceJobID, Error: upstreamRefusalWrongPhase}
 			continue
 		}
 		if directory == nil {
@@ -218,6 +249,9 @@ func (service *InferenceQueryService) DeriveUpstreamInputs(ctx context.Context, 
 		return nil, errors.New(apiError.InvalidPayload)
 	}
 	results := service.ResolveUpstreamResults(ctx, tenantID, studyInstanceUID, info.UpstreamInputs, data.UpstreamRuns, data.AllowModel)
+	if _, refused := UpstreamPhaseRefused(results); refused {
+		return nil, errors.New(apiError.InvalidPayload)
+	}
 	deriveCtx, cancel := context.WithTimeout(ctx, deriveInputsTimeout)
 	defer cancel()
 	response, err := service.UpstreamInputsDeriver.DeriveInputs(deriveCtx, containerName, dockerInferenceTypes.DeriveInputsRequest{

@@ -125,6 +125,8 @@ const (
 	RunAlreadyActive string = "RUN_ALREADY_ACTIVE"
 	// ProcessingRunNotCancellable rejects a cancellation while every remaining model of the run is already computing.
 	ProcessingRunNotCancellable string = "PROCESSING_RUN_NOT_CANCELLABLE"
+	// FeedbackPhaseNotSupported refuses a vote on the run of a procedure phase other than the diagnostic one.
+	FeedbackPhaseNotSupported string = "FEEDBACK_PHASE_NOT_SUPPORTED"
 	// ReportNotAvailable is returned when the result's model cannot re-render an HTML report.
 	ReportNotAvailable string = "REPORT_NOT_AVAILABLE"
 	// ReportRenderRejected is returned when the model refuses to render a stored result.

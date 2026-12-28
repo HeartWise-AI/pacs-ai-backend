@@ -1,6 +1,7 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"time"
@@ -179,6 +180,50 @@ type StudyServiceJob struct {
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback; null on other jobs
 	// and from a study-service that does not send it.
 	RetryOfJobID *string `json:"retry_of_job_id"`
+
+	// RunPhase is the job's procedure phase and PhasePlan the plan it ran
+	// with (GET /jobs/{id} run_phase, phase_plan); absent from a
+	// study-service that predates phases: read them with Phase.
+	RunPhase  string          `json:"run_phase,omitempty"`
+	PhasePlan json.RawMessage `json:"phase_plan,omitempty"`
+}
+
+// Phase is the job's procedure phase (RunPhaseOf).
+func (job StudyServiceJob) Phase() (phase string, consistent bool) {
+	return RunPhaseOf(job.RunPhase, job.PhasePlan)
+}
+
+// Diagnostic reports whether the job is a diagnostic run for certain: its
+// phase is the diagnostic one and its plan names no other.
+func (job StudyServiceJob) Diagnostic() bool {
+	phase, consistent := job.Phase()
+	return consistent && phase == DefaultRunPhase
+}
+
+// RunPhaseOf is the procedure phase of a study-service run: its run phase,
+// else the phase its plan names, else the diagnostic one (a study-service that
+// predates procedure phases). consistent is false when the run and its plan
+// name different phases.
+func RunPhaseOf(runPhase string, phasePlan json.RawMessage) (phase string, consistent bool) {
+	phase, planned := strings.TrimSpace(runPhase), PhasePlanPhase(phasePlan)
+	switch {
+	case phase == "" && planned == "":
+		return DefaultRunPhase, true
+	case phase == "":
+		return planned, true
+	}
+	return phase, planned == "" || planned == phase
+}
+
+// PhasePlanPhase is the "phase" a phase plan object names, "" when none.
+func PhasePlanPhase(raw json.RawMessage) string {
+	var plan struct {
+		Phase *string `json:"phase"`
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &plan) != nil || plan.Phase == nil {
+		return ""
+	}
+	return strings.TrimSpace(*plan.Phase)
 }
 
 // StudyServiceJobResult is used only by the user-triggered result lookup so
@@ -192,7 +237,8 @@ type StudyServiceJobResult struct {
 }
 
 // StudyServiceLatestResult is one latest completed study-service job per
-// (model, modality) from GET /jobs/by-study/{uid}/latest-results. Modality uses
+// (model, modality), and per phase when every phase is asked for, from
+// GET /jobs/by-study/{uid}/latest-results. Modality uses
 // study-service values (for example "angiogram"), as dispatch does.
 type StudyServiceLatestResult struct {
 	JobID                 string          `json:"jobId"`
@@ -223,6 +269,10 @@ type StudyServiceLatestResult struct {
 	Best bool `json:"best,omitempty"`
 	// Labels of the run (PACS-447); absent from an older study-service.
 	Labels []string `json:"labels,omitempty"`
+	// RunPhase is the run's procedure phase and PhasePlan the plan it ran
+	// with; both absent from a study-service that predates procedure phases.
+	RunPhase  string          `json:"runPhase,omitempty"`
+	PhasePlan json.RawMessage `json:"phasePlan,omitempty"`
 
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback.
 	RetryOfJobID *string `json:"retryOfJobId"`
