@@ -183,6 +183,10 @@ script was killed. The older image is pulled by digest, so a local image under t
 An image built outside the release script (a site overlay) has no such check and must not carry the block. api-pacs and
 the model's `utils/resource_config.py` must know the key: see [Deploying a model on a site](../docs/deploying-on-a-site.md).
 
+**The text reads like a clinician wrote it.** Every sentence the model shows (final reading, report, legend, hover text) follows
+[No AI slop in model outputs](../.claude/skills/no-ai-slop-models/SKILL.md): a finding is location, severity word and value, with
+no "flagged by the model, to verify" beside it, and at most one caution per report. A wording-only change is still a release.
+
 To install the image on a site, follow [Deploying a model on a site](../docs/deploying-on-a-site.md).
 
 ## Publish / register

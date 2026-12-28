@@ -100,6 +100,7 @@ Follow the repo skills `.claude/skills/pacs-ai-model-mapping/SKILL.md` and `.cla
 - Measure GPU memory with `scripts/benchmark-model-resources.py` and put the numbers in `resources`.
 - Run the model's tests and the repo's manifest and release tests. Then the verifier, every check PASS (a SKIP of model tests is not release-ready):
   `python3 scripts/verify-model.py source inference-models/<Model> --run-model-tests --json model-verification-evidence.json`
+- Every sentence the model shows a clinician (final reading, report, legend, hover text, model facts) follows `.claude/skills/no-ai-slop-models/SKILL.md`: a finding reads as a finding, no "flagged by the model, to verify" beside it, one caution in one place, English and French. A wording-only change is still a release: parity test, scan test, version bump, viewer first.
 - Go through "Before you ship a model image" in `inference-models/README.md`. For a model with a report endpoint, add it to `REPLAYS` in `scripts/tests/report_chain_worker.py` and run `python3 -m unittest scripts.tests.test_report_chain`.
 - Optional local candidate build (no publish): `python3 scripts/release-model.py inference-models/<Model> --image-repository heartwisehub/<repo> --hf-token-file <path>`.
 - Push and open the PR to `master`. The repo requires a review. Read the inline review comments (Sourcery, Cursor) and answer them before merging.
