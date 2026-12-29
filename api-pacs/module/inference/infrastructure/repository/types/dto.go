@@ -92,10 +92,9 @@ func ExecutionProcedurePhase(declared string) string {
 // about to be sent.
 type ClaimExecutionForDispatch struct {
 	TenantID, StudyInstanceUID, ProcessingRunID, CandidateID, ModelName string
-	// LeftBefore, when set, is the time this process started: a claim taken
-	// before it and never finished was left by a process that stopped, and
-	// is taken over at once instead of after the claim's lifetime.
-	LeftBefore *time.Time
+	// Token is the claimant's own mark, new for every claim: it is stored
+	// with the claim, and only the one who holds it ends the claim.
+	Token string
 }
 
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.

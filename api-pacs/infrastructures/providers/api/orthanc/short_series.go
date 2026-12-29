@@ -109,8 +109,12 @@ func (c *instanceListCache) get(ctx context.Context, modalityID, series string, 
 	key := modalityID + "\x00" + series
 	c.mu.Lock()
 	now := c.now()
+	// A list is kept no longer than the counts of a copy that is not at
+	// rest (second review, minor): while a modality still sends images to
+	// its PACS, an older list is a part of the series, and the series would
+	// be taken as whole on it.
 	for kept, list := range c.lists {
-		if now.Sub(list.at) > studySeriesAnswerLifetime {
+		if now.Sub(list.at) > unstableSeriesAnswerLifetime {
 			delete(c.lists, kept)
 		}
 	}

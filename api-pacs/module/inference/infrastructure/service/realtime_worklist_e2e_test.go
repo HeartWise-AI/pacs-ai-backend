@@ -42,8 +42,8 @@ type realtimeWorklistE2EState struct {
 	claimed                   []string
 	claimMu                   sync.Mutex
 	claims                    map[string]repositoryTypes.ClaimExecutionForDispatch
-	// claimTimes: when a claim planted by a test was taken (a process that stopped).
-	claimTimes        map[string]time.Time
+	// claimExpired: the claims whose lifetime passed (by the database's clock).
+	claimExpired      map[string]bool
 	sentClaims        []string
 	failMarkRetrieved error
 }
@@ -219,10 +219,14 @@ func (state *realtimeWorklistE2EState) ClaimExecutionForDispatch(_ context.Conte
 		if slices.Contains(state.sentClaims, key) {
 			return errors.New(apiError.DuplicateRecord)
 		}
-		// Not sent: taken over only when it was left by a process that stopped.
-		if taken, known := state.claimTimes[key]; !known || data.LeftBefore == nil || !taken.Before(*data.LeftBefore) {
+		// Not sent: taken over only after its lifetime.
+		if !state.claimExpired[key] {
 			return errors.New(apiError.DispatchUnderWay)
 		}
+		delete(state.claimExpired, key)
+	}
+	if data.Token == "" {
+		return errors.New(apiError.InvalidPayload)
 	}
 	state.claims[key] = data
 	state.claimed = append(state.claimed, data.ModelName)
@@ -233,6 +237,9 @@ func (state *realtimeWorklistE2EState) FinishExecutionDispatch(_ context.Context
 	state.claimMu.Lock()
 	defer state.claimMu.Unlock()
 	key := data.ProcessingRunID + "/" + data.CandidateID + "/" + data.ModelName
+	if state.claims[key].Token != data.Token {
+		return errors.New(apiError.MissingRecord) // taken over: its new holder's
+	}
 	if sent {
 		state.sentClaims = append(state.sentClaims, key)
 	} else {

@@ -226,9 +226,16 @@ func TestPartialLocalStudyDoesNotCompleteRetrievalWhileCMoveIsPending(t *testing
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := service.waitForCandidateRetrieval(ctx, entity.InferenceIngestionJob{TenantID: "tenant-a", DICOMModality: "pacs"}, entity.InferenceIngestionCandidate{ID: "candidate-a", StudyInstanceUID: "1.2.3"}, []string{"cmove-job-a", "cmove-job-b"})
+	result, err := service.waitForCandidateRetrieval(ctx, entity.InferenceIngestionJob{TenantID: "tenant-a", DICOMModality: "pacs"}, entity.InferenceIngestionCandidate{ID: "candidate-a", StudyInstanceUID: "1.2.3"}, []string{"cmove-job-a", "cmove-job-b"})
 
-	require.ErrorIs(t, err, context.Canceled)
+	if examCompleteGateEnabled() {
+		// The worker looks once and leaves the candidate queued with its moves.
+		require.NoError(t, err)
+		require.Equal(t, candidateRetrievalOutcomeWaiting, result.Outcome)
+		require.Equal(t, []string{"cmove-job-a", "cmove-job-b"}, result.OrthancJobIDs)
+	} else {
+		require.ErrorIs(t, err, context.Canceled)
+	}
 	require.Equal(t, 1, query.calls, "retrieval must inspect every C-MOVE job before accepting a locally visible study")
 }
 

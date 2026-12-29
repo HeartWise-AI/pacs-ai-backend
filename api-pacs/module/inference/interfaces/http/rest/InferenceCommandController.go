@@ -400,12 +400,14 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		default:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Please contact technical support."
+			if message := serviceTypes.ExamRefusalMessage(err.Error()); message != "" {
+				// A run refused for its exam: expected, said with its cause.
+				httpCode, errorMsg = http.StatusConflict, message
+				break
+			}
 			// The text of an unexpected error is not sent as a code.
 			errorCode = apiError.ServerError
 			log.Printf("[Predict] unexpected error: %v", err)
-		}
-		if message := serviceTypes.ExamRefusalMessage(err.Error()); message != "" {
-			httpCode, errorMsg, errorCode = http.StatusConflict, message, err.Error()
 		}
 
 		response := viewmodels.HTTPResponseVM{

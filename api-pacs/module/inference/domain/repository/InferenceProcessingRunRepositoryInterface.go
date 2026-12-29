@@ -22,18 +22,21 @@ type InferenceProcessingRunRepositoryInterface interface {
 	// under. It refuses with RunAlreadyActive while a viewer run of the same
 	// model and procedure phase is active on the study, with DispatchUnderWay
 	// when another path claimed the execution and has not sent it yet, and
-	// with DuplicateRecord when it was sent. A claim nobody finished is taken
-	// over after DispatchClaimLifetime, or at once when it was taken before
-	// LeftBefore (the process that took it stopped).
-	// Otherwise the claim is stored in one statement:
+	// with DuplicateRecord when it was sent. A claim nobody finished (the
+	// process that took it stopped) is taken over once it is older than
+	// DispatchClaimLifetime by the clock of the database, the only clock the
+	// claims are read by: the processes' own clocks play no part.
+	// Otherwise the claim is stored with its Token in one statement:
 	// from then on no other path sends the execution, and a viewer run of
 	// that model is refused. Of all of them, one runs.
 	// FinishExecutionDispatch must follow, whatever happened.
 	ClaimExecutionForDispatch(ctx context.Context, data types.ClaimExecutionForDispatch) error
-	// FinishExecutionDispatch ends a claim: completed when the execution was
-	// sent, removed when it was not (it may be claimed again at once). A
-	// claim that is never finished (the process stopped) may be taken over
-	// after DispatchClaimLifetime; a completed one never.
+	// FinishExecutionDispatch ends the claim that holds data.Token, and no
+	// other: completed when the execution was sent, removed when it was not
+	// (it may be claimed again at once). A claim that was taken over
+	// meanwhile is its new holder's: nothing changes, and MissingRecord is
+	// returned. A claim that is never finished (the process stopped) may be
+	// taken over after DispatchClaimLifetime; a completed one never.
 	FinishExecutionDispatch(ctx context.Context, data types.ClaimExecutionForDispatch, sent bool) error
 	// ViewerRunActiveForModel reports whether a viewer run of the model is
 	// active on the study.

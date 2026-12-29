@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -738,13 +739,10 @@ func TestAMoveWaitingForASlotIsNotARetrievalTimeout(t *testing.T) {
 		require.Equal(t, "timeout", *fixture.stored().LastRetrievalState)
 	})
 
-	// First review of the gate alone, major 1: the worker follows a transfer
-	// for a short time only, then leaves the exam queued with its moves.
+	// Second review of the gate alone, major 2: the worker looks at a
+	// transfer once, then leaves the exam queued with its moves.
 	t.Run("a transfer under way within its time: left queued, the worker goes on", func(t *testing.T) {
 		shortTimeouts(t)
-		hold := retrievalWorkerHold
-		retrievalWorkerHold = 30 * time.Millisecond
-		t.Cleanup(func() { retrievalWorkerHold = hold })
 		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
 		running := jobsIn(orthancAPITypes.JobRunning)
 		fixture.service.OrthancQueryServiceInterface = running
@@ -753,7 +751,7 @@ func TestAMoveWaitingForASlotIsNotARetrievalTimeout(t *testing.T) {
 		fixture.workerPass()
 
 		require.Less(t, time.Since(started), 120*time.Millisecond, "the worker stayed with the exam")
-		require.Greater(t, running.calls, 1, "the transfer is followed for a short time: most end within it")
+		require.Equal(t, 1, running.calls, "the transfer is looked at once: the worker does not follow it")
 		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
 		require.Equal(t, []string{"move-1"}, []string(fixture.stored().OrthancJobIDs))
 		require.Equal(t, "waiting_move_under_way", *fixture.stored().LastRetrievalState)
@@ -878,33 +876,38 @@ func TestAClaimIsGivenBackWhenNothingIsSent(t *testing.T) {
 // claim of an execution and the marking of its candidate as retrieved. The
 // candidate must stay queued while the claim is neither sent nor given
 // back: marked retrieved, nobody would send the execution of a manual run
-// again. After a restart the claim of the stopped process is taken over and
-// the execution is sent, for a manual run (one exam or a batch: the same
-// call per exam) and for an automatic one.
+// again. A new process does not take the claim over because it is new (the
+// claim may be the live dispatch of a process that still runs, second
+// review, major 1): only once the claim's lifetime has passed. Then the
+// execution is sent, for a manual run (one exam or a batch: the same call
+// per exam) and for an automatic one.
 func TestAStopBetweenTheClaimAndTheRetrievedMarkLeavesNothingStranded(t *testing.T) {
-	restart := func(t *testing.T) {
-		started := processStartedAt
-		processStartedAt = time.Now().Add(processStartMargin + time.Second)
-		t.Cleanup(func() { processStartedAt = started })
-	}
 	// The claim the stopped process left: taken, never sent, never given back.
-	leaveClaim := func(fixture *gateFixture, runID string) {
+	leaveClaim := func(fixture *gateFixture, runID string) string {
 		key := runID + "/" + fixture.candidate.ID + "/" + fixture.job.ModelName
 		fixture.state.claimMu.Lock()
-		fixture.state.claims = map[string]repositoryTypes.ClaimExecutionForDispatch{key: {ProcessingRunID: runID}}
-		fixture.state.claimTimes = map[string]time.Time{key: time.Now()}
+		fixture.state.claims = map[string]repositoryTypes.ClaimExecutionForDispatch{key: {ProcessingRunID: runID, Token: "of the stopped process"}}
 		fixture.state.claimMu.Unlock()
+		return key
 	}
 	check := func(t *testing.T, fixture *gateFixture, runID string) {
-		leaveClaim(fixture, runID)
+		key := leaveClaim(fixture, runID)
 
-		// Before the restart is known (the claim could be a live dispatch).
-		fixture.workerPass()
-		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status,
-			"marked retrieved, the execution would never be sent")
-		fixture.requireNoModelStarted()
+		// While the claim lives it may be a dispatch under way, in this
+		// process or in another: every pass leaves it alone.
+		for pass := 0; pass < 2; pass++ {
+			retrievalNotBefore.Clear()
+			fixture.workerPass()
+			require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status,
+				"marked retrieved, the execution would never be sent")
+			fixture.requireNoModelStarted()
+		}
 
-		restart(t)
+		// Its lifetime passed.
+		fixture.state.claimMu.Lock()
+		fixture.state.claimExpired = map[string]bool{key: true}
+		fixture.state.claimMu.Unlock()
+		retrievalNotBefore.Clear()
 		fixture.workerPass()
 		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.stored().Status)
 		select {
@@ -1174,9 +1177,6 @@ func TestExamsWaitingForTheirMovesDoNotHoldTheWorkers(t *testing.T) {
 		{ID: "move-1", State: string(orthancAPITypes.JobRunning)}, {ID: "move-2", State: string(orthancAPITypes.JobPending)},
 	}}
 	fixture.service.OrthancQueryServiceInterface = pending
-	hold := retrievalWorkerHold
-	retrievalWorkerHold = 50 * time.Millisecond
-	t.Cleanup(func() { retrievalWorkerHold = hold })
 
 	var queued []entity.InferenceIngestionCandidate
 	for index, study := range []string{first, second, ready} {
@@ -1217,11 +1217,99 @@ func TestExamsWaitingForTheirMovesDoNotHoldTheWorkers(t *testing.T) {
 	require.NoError(t, passErr)
 	require.Equal(t, asked, pending.calls.Load(), "the exams left waiting were looked at again before their time")
 
-	// Their time has come: they are looked at again, oldest first.
+	// Their time has come: they are looked at again.
 	now := time.Now().Add(retrievalLookAgainAfter + time.Second)
-	again := candidatesReadyForRetrieval(queued[:2], now)
-	require.Len(t, again, 2)
-	require.Equal(t, "candidate-"+first, again[0].ID)
+	require.Len(t, candidatesReadyForRetrieval(queued[:2], now), 2)
+}
+
+// Second review of the gate alone, major 2. Six exams whose transfers are
+// slow were left waiting; a new exam, complete, is queued behind them. Two
+// workers, and a pass too short for the looks at all six. In the order of
+// the queue the pass would end before the new exam, pass after pass. The
+// new exam is taken first and starts within the pass.
+func TestANewExamIsNotKeptWaitingBySlowOlderExams(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, wholeExam)
+	t.Setenv("INGESTION_RETRIEVAL_WORKERS", "2")
+	lookAgain, passWait := retrievalLookAgainAfter, retrievalPassMaxWait
+	retrievalLookAgainAfter = time.Millisecond
+	t.Cleanup(func() { retrievalLookAgainAfter, retrievalPassMaxWait = lookAgain, passWait })
+
+	facts := map[string]orthancAPITypes.StudyStoredFacts{}
+	var queued []entity.InferenceIngestionCandidate
+	queue := func(study string, minutesAgo int, moves ...string) {
+		candidate := fixture.candidate
+		candidate.ID, candidate.StudyInstanceUID = "candidate-"+study, study
+		at := time.Now().Add(-time.Duration(minutesAgo) * time.Minute)
+		candidate.RetrievalQueuedAt, candidate.OrthancJobIDs = &at, moves
+		fixture.state.candidates[candidate.ID] = candidate
+		queued = append(queued, candidate)
+	}
+	for index := 0; index < 6; index++ {
+		study := gateStudy + ".slow." + strconv.Itoa(index)
+		facts[study] = nothingStored
+		queue(study, 60-index, "move-1")
+	}
+	fixture.service.OrthancCommandServiceInterface = examsByStudy{facts: facts}
+	// Each look at a transfer takes a while (Orthanc is busy).
+	slow := &countedJobs{delay: 60 * time.Millisecond, jobs: []orthancAPITypes.GetJobResponse{{ID: "move-1", State: string(orthancAPITypes.JobRunning)}}}
+	fixture.service.OrthancQueryServiceInterface = slow
+	candidates := &sharedCandidates{realtimeWorklistE2EState: fixture.state, queued: queued}
+	fixture.service.InferenceQueryRepositoryInterface = candidates
+	fixture.service.InferenceCommandRepositoryInterface = sharedCandidateWrites{sharedCandidates: candidates}
+
+	// A first pass, long enough, leaves the six waiting.
+	retrievalPassMaxWait = 5 * time.Second
+	require.NoError(t, fixture.service.ExecuteInferenceIngestionRetrievalWorker(context.Background()))
+	require.EqualValues(t, 6, slow.calls.Load())
+	fixture.requireNoModelStarted()
+
+	// The new exam arrives, the last of the queue. The pass has time for
+	// two rounds of looks, not for the three the six exams take.
+	fresh := gateStudy + ".new"
+	candidates.mu.Lock()
+	facts[fresh] = wholeExam
+	queue(fresh, 0)
+	candidates.queued = queued
+	candidates.mu.Unlock()
+	time.Sleep(5 * time.Millisecond)
+	retrievalPassMaxWait = 150 * time.Millisecond
+
+	require.NoError(t, fixture.service.ExecuteInferenceIngestionRetrievalWorker(context.Background()))
+
+	fixture.requireModelsStarted()
+	candidates.mu.Lock()
+	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.state.candidates["candidate-"+fresh].Status,
+		"the new exam waited behind the slow ones")
+	candidates.mu.Unlock()
+	// The workers that still look at slow exams end before the test does.
+	require.Eventually(t, func() bool {
+		retrievalWorkerPool.mu.Lock()
+		defer retrievalWorkerPool.mu.Unlock()
+		return retrievalWorkerPool.busy == 0
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+// The order of a pass: the candidates never left waiting first, in the
+// order of the queue; then those left waiting, the one left longest ago
+// first; not those whose time has not come.
+func TestAPassTakesTheExamsNotLookedAtSinceFirst(t *testing.T) {
+	retrievalNotBefore.Clear()
+	t.Cleanup(retrievalNotBefore.Clear)
+	now := time.Now()
+	queue := []entity.InferenceIngestionCandidate{{ID: "left-last"}, {ID: "left-first"}, {ID: "not-due"}, {ID: "new-1"}, {ID: "new-2"}}
+	retrievalNotBefore.Store("left-last", now.Add(-time.Second))
+	retrievalNotBefore.Store("left-first", now.Add(-time.Minute))
+	retrievalNotBefore.Store("not-due", now.Add(time.Second))
+	retrievalNotBefore.Store("gone", now.Add(-time.Hour))
+
+	var order []string
+	for _, candidate := range candidatesReadyForRetrieval(queue, now) {
+		order = append(order, candidate.ID)
+	}
+
+	require.Equal(t, []string{"new-1", "new-2", "left-first", "left-last"}, order)
+	_, kept := retrievalNotBefore.Load("gone")
+	require.False(t, kept, "a candidate that left the queue holds nothing")
 }
 
 // sharedCandidates is the test's store read and written by several workers
@@ -1275,10 +1363,12 @@ type countedJobs struct {
 	orthancApplication.OrthancQueryServiceInterface
 	jobs  []orthancAPITypes.GetJobResponse
 	calls atomic.Int32
+	delay time.Duration
 }
 
 func (query *countedJobs) GetJobsInfo(context.Context, []string) ([]orthancAPITypes.GetJobResponse, error) {
 	query.calls.Add(1)
+	time.Sleep(query.delay)
 	return query.jobs, nil
 }
 

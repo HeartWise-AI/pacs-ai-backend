@@ -714,6 +714,9 @@ const dispatchClaimRetentionDays = 60
 // the row is inserted, or an expired one is taken over, or nothing changes
 // and the execution is someone else's.
 func (repository *InferenceProcessingRunRepository) ClaimExecutionForDispatch(ctx context.Context, data types.ClaimExecutionForDispatch) error {
+	if strings.TrimSpace(data.Token) == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
 	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
 	if err != nil {
 		return processingRunError(err)
@@ -757,17 +760,19 @@ func (repository *InferenceProcessingRunRepository) ClaimExecutionForDispatch(ct
 		return processingRunError(err)
 	}
 	// A claim that was completed (the execution was sent) is never taken
-	// over, however old: only one nobody finished, after its lifetime.
+	// over, however old: only one nobody finished, after its lifetime. Both
+	// times are the database's: no clock of a process is compared with it.
+	// Taken over, the claim carries the new token: its first holder can no
+	// longer end it.
 	claimed, err := tx.ExecContext(ctx, `
 		INSERT INTO ingestion_dispatch_claims (
-			tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name, claimed_at
-		) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+			tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name, claimed_at, claim_token
+		) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP, $7)
 		ON CONFLICT (processing_run_id, candidate_id, model_name) DO UPDATE
-		SET claimed_at = CURRENT_TIMESTAMP
+		SET claimed_at = CURRENT_TIMESTAMP, claim_token = EXCLUDED.claim_token
 		WHERE ingestion_dispatch_claims.dispatched_at IS NULL
-		  AND (ingestion_dispatch_claims.claimed_at < CURRENT_TIMESTAMP - make_interval(secs => $6)
-		    OR ingestion_dispatch_claims.claimed_at < CAST($7 AS timestamptz))
-	`, data.TenantID, data.StudyInstanceUID, data.ProcessingRunID, data.CandidateID, data.ModelName, dispatchClaimLifetimeSeconds, data.LeftBefore)
+		  AND ingestion_dispatch_claims.claimed_at < CURRENT_TIMESTAMP - make_interval(secs => $6)
+	`, data.TenantID, data.StudyInstanceUID, data.ProcessingRunID, data.CandidateID, data.ModelName, dispatchClaimLifetimeSeconds, data.Token)
 	if err != nil {
 		return processingRunError(err)
 	}
@@ -796,21 +801,32 @@ func (repository *InferenceProcessingRunRepository) ClaimExecutionForDispatch(ct
 
 // FinishExecutionDispatch: see the interface.
 func (repository *InferenceProcessingRunRepository) FinishExecutionDispatch(ctx context.Context, data types.ClaimExecutionForDispatch, sent bool) error {
+	// Only the claim that holds the caller's token: one that was taken
+	// over after its lifetime is its new holder's.
 	statement := `DELETE FROM ingestion_dispatch_claims
-		WHERE processing_run_id = $1 AND candidate_id = $2 AND model_name = $3 AND tenant_id = $4 AND dispatched_at IS NULL`
+		WHERE processing_run_id = $1 AND candidate_id = $2 AND model_name = $3 AND tenant_id = $4 AND dispatched_at IS NULL
+		  AND claim_token = $5`
 	if sent {
 		statement = `UPDATE ingestion_dispatch_claims SET dispatched_at = CURRENT_TIMESTAMP
-		WHERE processing_run_id = $1 AND candidate_id = $2 AND model_name = $3 AND tenant_id = $4 AND dispatched_at IS NULL`
+		WHERE processing_run_id = $1 AND candidate_id = $2 AND model_name = $3 AND tenant_id = $4 AND dispatched_at IS NULL
+		  AND claim_token = $5`
 	}
 	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
 	if err != nil {
 		return processingRunError(err)
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, statement, data.ProcessingRunID, data.CandidateID, data.ModelName, data.TenantID); err != nil {
+	ended, err := tx.ExecContext(ctx, statement, data.ProcessingRunID, data.CandidateID, data.ModelName, data.TenantID, data.Token)
+	if err != nil {
 		return processingRunError(err)
 	}
-	return processingRunError(tx.Commit())
+	if err = tx.Commit(); err != nil {
+		return processingRunError(err)
+	}
+	if rows, rowsErr := ended.RowsAffected(); rowsErr == nil && rows == 0 {
+		return errors.New(apiError.MissingRecord)
+	}
+	return nil
 }
 
 // ViewerRunActiveForModel: see the interface.

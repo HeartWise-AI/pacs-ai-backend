@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -10,6 +12,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1616,33 +1619,42 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionRetrievalWorker
 	return cancelled
 }
 
-// retrievalWorkerHold is how long a worker follows a transfer that is under
-// way before it leaves the exam queued and takes the next one.
-var retrievalWorkerHold = 10 * time.Second
-
 // retrievalLookAgainAfter is how long a candidate that was left waiting is
 // not looked at again. Shorter than the interval between two passes: the
 // next pass takes it, a pass asked for sooner does not.
 var retrievalLookAgainAfter = 20 * time.Second
 
 // retrievalNotBefore holds, by candidate, the time before which a candidate
-// left waiting is not looked at again. In this process only: after a
-// restart every queued candidate is ready.
+// left waiting is not looked at again. It is kept while the candidate is
+// queued, and orders the passes. In this process only: after a restart the
+// queue is in the order of its ages.
 var retrievalNotBefore sync.Map
 
-// candidatesReadyForRetrieval keeps, in their order, the candidates whose
-// time to be looked at again has come.
+// candidatesReadyForRetrieval gives the candidates a pass looks at, in its
+// order: first those that were never left waiting (the new exams), oldest
+// first; then those that were, the one left longest ago first. So an exam
+// that waits for its moves is never looked at before one that was not
+// looked at since, and the pass, which may end before the queue does,
+// reaches every candidate in turn. A candidate whose time to be looked at
+// again has not come is not in the pass.
 func candidatesReadyForRetrieval(candidates []entity.InferenceIngestionCandidate, now time.Time) []entity.InferenceIngestionCandidate {
 	queued := map[string]struct{}{}
 	ready := make([]entity.InferenceIngestionCandidate, 0, len(candidates))
+	notBefore := map[string]time.Time{}
 	for _, candidate := range candidates {
 		queued[candidate.ID] = struct{}{}
-		if notBefore, waits := retrievalNotBefore.Load(candidate.ID); waits && now.Before(notBefore.(time.Time)) {
-			continue
+		if at, waits := retrievalNotBefore.Load(candidate.ID); waits {
+			if now.Before(at.(time.Time)) {
+				continue
+			}
+			notBefore[candidate.ID] = at.(time.Time)
 		}
-		retrievalNotBefore.Delete(candidate.ID)
 		ready = append(ready, candidate)
 	}
+	// Stable: the order of the queue (its ages) among equals.
+	sort.SliceStable(ready, func(i, j int) bool {
+		return notBefore[ready[i].ID].Before(notBefore[ready[j].ID])
+	})
 	// Candidates that left the queue hold nothing.
 	retrievalNotBefore.Range(func(id, _ any) bool {
 		if _, still := queued[id.(string)]; !still {
@@ -1671,6 +1683,10 @@ type workerPool struct {
 // the given time, and reports false when none came free or ctx ended.
 func (pool *workerPool) acquire(ctx context.Context, limit int, until time.Time) bool {
 	for {
+		// Past the time, nothing is started, a free place or not.
+		if !time.Now().Before(until) {
+			return false
+		}
 		pool.mu.Lock()
 		if pool.busy < limit {
 			pool.busy++
@@ -2992,14 +3008,6 @@ func (service *InferenceCommandService) startCompleteCandidate(ctx context.Conte
 // dispatchClaimTimeout bounds the claim of an execution and its end.
 const dispatchClaimTimeout = 10 * time.Second
 
-// processStartedAt is when this process started. A claim taken before it and
-// never finished belongs to a process that stopped (one api-pacs runs at a
-// time): it is taken over at once, not after DispatchClaimLifetime. The
-// margin covers the clocks of the process and of the database.
-var processStartedAt = time.Now()
-
-const processStartMargin = 5 * time.Second
-
 // claimedDispatches holds the claims this process took and has not
 // finished, by dispatch key: the dispatch that ends finishes its claim.
 var claimedDispatches sync.Map
@@ -3018,10 +3026,13 @@ func (service *InferenceCommandService) viewerRunsModel(ctx context.Context, can
 func (service *InferenceCommandService) claimExecutionForDispatch(ctx context.Context, claim repositoryTypes.ClaimExecutionForDispatch) error {
 	claimCtx, cancel := context.WithTimeout(ctx, dispatchClaimTimeout)
 	defer cancel()
-	if claim.LeftBefore == nil {
-		leftBefore := processStartedAt.Add(-processStartMargin)
-		claim.LeftBefore = &leftBefore
+	// The claim is this caller's alone: only the token ends it, so a process
+	// whose claim expired and was taken over ends nothing of its successor.
+	token := make([]byte, 16)
+	if _, err := rand.Read(token); err != nil {
+		return err
 	}
+	claim.Token = hex.EncodeToString(token)
 	if err := service.InferenceProcessingRunRepositoryInterface.ClaimExecutionForDispatch(claimCtx, claim); err != nil {
 		return err
 	}
@@ -3039,7 +3050,7 @@ func (service *InferenceCommandService) finishDispatchClaim(key string, sent boo
 	ctx, cancel := context.WithTimeout(context.Background(), dispatchClaimTimeout)
 	defer cancel()
 	if err := service.InferenceProcessingRunRepositoryInterface.FinishExecutionDispatch(ctx, held.(repositoryTypes.ClaimExecutionForDispatch), sent); err != nil {
-		// Left to expire (DispatchClaimLifetime): nothing is sent twice.
+		// Left to expire (DispatchClaimLifetime), or already taken over.
 		log.Printf("[Ingestion dispatch] cannot finish the claim of an execution sent=%t err=%v", sent, err)
 	}
 }
@@ -3978,7 +3989,6 @@ func (service *InferenceCommandService) retrieveStableCandidate(ctx context.Cont
 
 func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, orthancJobIDs []string) (candidateRetrievalResult, error) {
 	transferDeadline := time.Now().Add(inferenceIngestionRetrievalTimeout)
-	leaveAt := time.Now().Add(retrievalWorkerHold)
 	studyInstanceUID := candidate.StudyInstanceUID
 
 	for {
@@ -4067,10 +4077,11 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 			// workers from every other exam of the queue. A transfer that
 			// has run past its time is a timeout, as before; the time is the
 			// one Orthanc counts for the job, so it holds over the passes.
-			// Moves that all wait for a slot are left at once; a transfer
-			// under way is followed for a short time (most end within it),
-			// then left. Left, the candidate stays queued with its moves
-			// and is looked at again on a later pass.
+			// The moves are looked at once, whether they wait for a slot or
+			// transfer (second review, major 2): the supervisor of the moves
+			// drives them, not this worker. Left, the candidate stays queued
+			// with its moves and is looked at again on a later pass, after
+			// the candidates that were not looked at since.
 			if transferRanTooLong(jobs) {
 				return candidateRetrievalResult{
 					Outcome:                   candidateRetrievalOutcomeTimeout,
@@ -4080,9 +4091,7 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 					LastRetrievalErrorDetails: marshalOrthancJobs(jobs),
 				}, nil
 			}
-			if !hasOrthancJobRunning(jobs) || !time.Now().Before(leaveAt) {
-				return waitingRetrievalResult(examMoveUnderWay, orthancJobIDs), nil
-			}
+			return waitingRetrievalResult(examMoveUnderWay, orthancJobIDs), nil
 		} else if time.Now().After(transferDeadline) {
 			return candidateRetrievalResult{
 				Outcome:                   candidateRetrievalOutcomeTimeout,
@@ -4093,14 +4102,10 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 			}, nil
 		}
 
-		poll := inferenceIngestionRetrievalPollInterval
-		if examCompleteGateEnabled() {
-			poll = max(time.Millisecond, min(poll, time.Until(leaveAt)))
-		}
 		select {
 		case <-ctx.Done():
 			return candidateRetrievalResult{}, ctx.Err()
-		case <-time.After(poll):
+		case <-time.After(inferenceIngestionRetrievalPollInterval):
 		}
 	}
 }

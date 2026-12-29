@@ -6,8 +6,9 @@
 -- that was never sent) and a viewer run of the same model, one runs. A claim
 -- is completed when the execution was sent (dispatched_at), removed when the
 -- sending failed, and may be taken over once it is older than the claim
--- lifetime, or than the start of the process that asks (a process that
--- stopped between the claim and the sending).
+-- lifetime (a process that stopped between the claim and the sending). Its
+-- times are the database's. claim_token is the mark of the one who took the
+-- claim: only its holder completes or removes it.
 --
 -- A completed claim is never taken over: the execution was sent. Claims of
 -- runs that ended long ago are removed as new ones are written.
@@ -27,6 +28,7 @@ CREATE TABLE IF NOT EXISTS ingestion_dispatch_claims (
     candidate_id       text        NOT NULL,
     model_name         text        NOT NULL,
     claimed_at         timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    claim_token        text        NOT NULL,
     dispatched_at      timestamptz,
     PRIMARY KEY (processing_run_id, candidate_id, model_name)
 );

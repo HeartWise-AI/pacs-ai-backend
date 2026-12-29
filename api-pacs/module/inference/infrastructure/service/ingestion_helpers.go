@@ -421,27 +421,6 @@ func hasOrthancSuccess(jobs []orthancAPITypes.GetJobResponse) bool {
 	return true
 }
 
-// hasOrthancJobNotStarted reports whether a move still waits for a slot, in
-// api-pacs or in Orthanc.
-func hasOrthancJobNotStarted(jobs []orthancAPITypes.GetJobResponse) bool {
-	for _, job := range jobs {
-		if job.State == string(orthancAPITypes.JobPending) {
-			return true
-		}
-	}
-	return false
-}
-
-// hasOrthancJobRunning reports whether a move is being transferred.
-func hasOrthancJobRunning(jobs []orthancAPITypes.GetJobResponse) bool {
-	for _, job := range jobs {
-		if job.State == string(orthancAPITypes.JobRunning) {
-			return true
-		}
-	}
-	return false
-}
-
 // transferRanTooLong reports whether a move has been transferred for longer
 // than a retrieval may take, by the time Orthanc counts for the job (the
 // time it ran, not the time it waited for a slot).

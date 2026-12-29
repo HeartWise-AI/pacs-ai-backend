@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"os"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -17,8 +18,8 @@ import (
 
 // TestDispatchClaimAgainstPostgreSQL checks, on a migrated database, that an
 // execution is claimed by one path only whatever asks at the same moment,
-// that a claim is given back, completed and taken over when it expired or
-// was left by a process that stopped, and that a claimed execution of a
+// that a claim is given back or completed by its holder only and taken over
+// by another process once it expired by the database's clock, and that a claimed execution of a
 // flagged run keeps a viewer run of its model from starting. All identifiers
 // are synthetic; the fixture rows are removed at the end.
 func TestDispatchClaimAgainstPostgreSQL(t *testing.T) {
@@ -105,26 +106,35 @@ func TestDispatchClaimAgainstPostgreSQL(t *testing.T) {
 	require.NoError(t, viewerMayStart(), "never sent and not claimed: a viewer run may start, as before")
 
 	// Sixteen paths ask at the same moment: one gets the execution.
-	results := make(chan error, 16)
+	type asked struct {
+		claim types.ClaimExecutionForDispatch
+		err   error
+	}
+	results := make(chan asked, 16)
 	var askers sync.WaitGroup
-	for range 16 {
+	for index := range 16 {
 		askers.Add(1)
 		go func() {
 			defer askers.Done()
-			results <- repository.ClaimExecutionForDispatch(ctx, claim)
+			own := claim
+			own.Token = "asker-" + strconv.Itoa(index)
+			results <- asked{claim: own, err: repository.ClaimExecutionForDispatch(ctx, own)}
 		}()
 	}
 	askers.Wait()
 	close(results)
-	won := 0
+	var winner types.ClaimExecutionForDispatch
+	var refused []types.ClaimExecutionForDispatch
 	for result := range results {
-		if result == nil {
-			won++
+		if result.err == nil {
+			winner = result.claim
 			continue
 		}
-		require.EqualError(t, result, apiError.DispatchUnderWay)
+		require.EqualError(t, result.err, apiError.DispatchUnderWay)
+		refused = append(refused, result.claim)
 	}
-	require.Equal(t, 1, won)
+	require.Len(t, refused, 15)
+	require.NotEmpty(t, winner.Token)
 
 	// Claimed: the run's flag no longer lets a viewer run of the model start.
 	require.EqualError(t, viewerMayStart(), apiError.DuplicateRecord)
@@ -133,38 +143,67 @@ func TestDispatchClaimAgainstPostgreSQL(t *testing.T) {
 		require.NoError(t, viewerMayStart())
 	})
 
+	// One that did not get the claim ends nothing of it.
+	require.EqualError(t, repository.FinishExecutionDispatch(ctx, refused[0], false), apiError.MissingRecord)
+	require.EqualError(t, repository.FinishExecutionDispatch(ctx, refused[1], true), apiError.MissingRecord)
+	require.EqualError(t, viewerMayStart(), apiError.DuplicateRecord, "the claim is still its holder's")
+
 	// Nothing was sent: the claim is given back, and can be taken at once.
-	require.NoError(t, repository.FinishExecutionDispatch(ctx, claim, false))
+	require.NoError(t, repository.FinishExecutionDispatch(ctx, winner, false))
 	require.NoError(t, viewerMayStart())
+	claim.Token = "process-1"
 	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, claim))
 
 	// Sent: completed, and not claimed again while it is recent.
 	require.NoError(t, repository.FinishExecutionDispatch(ctx, claim, true))
 	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, claim), apiError.DuplicateRecord)
 
-	// A claim nobody finished (the process stopped) expires and is taken over.
-	_, err = database.Exec(`UPDATE ingestion_dispatch_claims SET claimed_at = $1, dispatched_at = NULL WHERE tenant_id = $2`,
-		now.Add(-DispatchClaimLifetime-time.Minute), tenant)
+	// Two processes (second review of the gate alone, major 1). The first
+	// holds a claim it has not sent. The claim's age is the database's
+	// business: it is set here by the database's clock, as it is read.
+	age := func(lived time.Duration) {
+		_, err := database.Exec(`UPDATE ingestion_dispatch_claims
+			SET claimed_at = CURRENT_TIMESTAMP - make_interval(secs => $1), dispatched_at = NULL WHERE tenant_id = $2`,
+			int(lived/time.Second), tenant)
+		require.NoError(t, err)
+	}
+	unsent := func() int {
+		var count int
+		require.NoError(t, database.Get(&count, `SELECT COUNT(*) FROM ingestion_dispatch_claims WHERE tenant_id = $1 AND dispatched_at IS NULL`, tenant))
+		return count
+	}
+	otherDatabase, err := sqlx.Connect("pgx", databaseURL)
 	require.NoError(t, err)
+	defer otherDatabase.Close()
+	second := InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: &expiryIntegrationHandler{database: otherDatabase}}
+	successor := claim
+	successor.Token = "process-2"
+
+	// A process that has just started takes nothing over: the claim may be
+	// a dispatch under way in the first, which still runs.
+	age(0)
+	require.EqualError(t, second.ClaimExecutionForDispatch(ctx, successor), apiError.DispatchUnderWay)
+	age(DispatchClaimLifetime - 30*time.Second)
+	require.EqualError(t, second.ClaimExecutionForDispatch(ctx, successor), apiError.DispatchUnderWay, "within its lifetime")
+	require.EqualError(t, viewerMayStart(), apiError.DuplicateRecord)
+
+	// Past its lifetime the claim holds nothing, and the second takes it.
+	age(DispatchClaimLifetime + time.Minute)
 	require.NoError(t, viewerMayStart(), "an expired claim holds nothing")
-	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, claim))
+	require.NoError(t, second.ClaimExecutionForDispatch(ctx, successor))
 	// Claimed and not sent: said as such, not as an execution that was sent
 	// (first review of the gate alone, major 2).
 	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, claim), apiError.DispatchUnderWay)
 
-	// A claim taken before the process that asks started was left by a
-	// process that stopped: taken over at once, not after the lifetime. One
-	// taken since is somebody's, whatever the asker says.
-	_, err = database.Exec(`UPDATE ingestion_dispatch_claims SET claimed_at = $1 WHERE tenant_id = $2`, now.Add(-time.Minute), tenant)
-	require.NoError(t, err)
-	asker := claim
-	startedBefore, startedAfter := now.Add(-2*time.Minute), now.Add(-30*time.Second)
-	asker.LeftBefore = &startedBefore
-	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, asker), apiError.DispatchUnderWay, "claimed after the asker started")
-	asker.LeftBefore = &startedAfter
-	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, asker), "left by a process that stopped")
-	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, asker), apiError.DispatchUnderWay, "the new claim is the asker's")
-	require.NoError(t, repository.FinishExecutionDispatch(ctx, claim, false))
+	// The first process comes back late: it can neither give back nor
+	// complete the claim, which is the second's now.
+	require.EqualError(t, repository.FinishExecutionDispatch(ctx, claim, false), apiError.MissingRecord)
+	require.Equal(t, 1, unsent(), "the successor's claim was removed by the process it replaced")
+	require.EqualError(t, viewerMayStart(), apiError.DuplicateRecord, "a viewer run would start beside the successor's dispatch")
+	require.EqualError(t, repository.FinishExecutionDispatch(ctx, claim, true), apiError.MissingRecord)
+	require.Equal(t, 1, unsent(), "the successor's claim was completed by the process it replaced")
+	require.NoError(t, second.FinishExecutionDispatch(ctx, successor, false))
+	require.Zero(t, unsent())
 
 	// A completed claim is never taken over, however old: the execution was
 	// sent, and a second sending would run the model twice.
@@ -174,20 +213,21 @@ func TestDispatchClaimAgainstPostgreSQL(t *testing.T) {
 		now.Add(-DispatchClaimLifetime-time.Hour), tenant)
 	require.NoError(t, err)
 	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, claim), apiError.DuplicateRecord, "sent: not claimed again")
+	require.EqualError(t, second.ClaimExecutionForDispatch(ctx, successor), apiError.DuplicateRecord, "nor by another process")
 	var dispatched int
 	require.NoError(t, database.Get(&dispatched, `SELECT COUNT(*) FROM ingestion_dispatch_claims WHERE tenant_id = $1 AND dispatched_at IS NOT NULL`, tenant))
 	require.Equal(t, 1, dispatched, "the completed claim is as it was")
 
 	// Claims of runs that ended long ago are removed as new ones are written.
-	_, err = database.Exec(`INSERT INTO ingestion_dispatch_claims (tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name, claimed_at, dispatched_at)
-		VALUES ($1, $2, 'claim-run-old', 'claim-cand', 'ModelA', $3, $3)`, tenant, study, now.AddDate(0, 0, -dispatchClaimRetentionDays-1))
+	_, err = database.Exec(`INSERT INTO ingestion_dispatch_claims (tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name, claimed_at, dispatched_at, claim_token)
+		VALUES ($1, $2, 'claim-run-old', 'claim-cand', 'ModelA', $3, $3, 'old')`, tenant, study, now.AddDate(0, 0, -dispatchClaimRetentionDays-1))
 	require.NoError(t, err)
 	endRun("claim-run-auto")
 	addRun("claim-run-auto-2", "AUTO", "[]", 2)
-	second := claim
-	second.ProcessingRunID = "claim-run-auto-2"
-	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, second))
-	require.NoError(t, repository.FinishExecutionDispatch(ctx, second, true))
+	next := claim
+	next.ProcessingRunID = "claim-run-auto-2"
+	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, next))
+	require.NoError(t, repository.FinishExecutionDispatch(ctx, next, true))
 	var old int
 	require.NoError(t, database.Get(&old, `SELECT COUNT(*) FROM ingestion_dispatch_claims WHERE processing_run_id = 'claim-run-old'`))
 	require.Zero(t, old)
