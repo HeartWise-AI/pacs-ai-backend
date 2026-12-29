@@ -1017,11 +1017,15 @@ Notes:
   built image (RTX 3090, driver 570.124, MHI, 2026-11-15): 1.5 GiB after loading; 8.6 GiB during a 7-run study and
   13.1 GiB during a 12-run study (the 12 longest runs of a 37-run study, 98 to 225 frames); 13.6 and 14.8 GiB were
   seen after three different 7-run studies in one process, with v15 and with v13 weights (the allocator keeps
-  memory between studies of different shapes). Declared peak stays **11 GB** (`resources.peakMemoryMiB` 11000):
+  memory between studies of different shapes). The declared peak was **11 GB** up to 2.2.14
+  (`resources.peakMemoryMiB` 11000; for 2.3.0 see the next point):
   the PACS-AI gateway reserves the declared peak times `MODEL_GPU_MEMORY_RESERVATION_PERCENT` (150% on MHI, so
   16.5 GB), which covers the process totals above. Declaring the process total itself (16000) made the gateway refuse
   every prediction on a 24 GB card ("model peak exceeds schedulable GPU budget": 24000 MiB reserved against 20468
   schedulable), which is what happened on the first deployment of 2.0.0 on 2026-11-15.
+- **Peak memory of 2.3.0: 12500 MiB declared.** The second mask decoder keeps one more set of full-view masks. Three predictions of 12 runs
+  each (development server, memory allocated by PyTorch): 11,437 to 11,758 MiB with v26 against 9,626 to 10,051 MiB with v19. At 150% the
+  gateway reserves 18,750 MiB, below the 20,468 schedulable on the 24 GB card. Not measured on the MHI card before the merge.
 - **PyTorch build.** `requirements.txt` pins `torch 2.11.0+cu128` and `torchvision 0.26.0+cu128` (CUDA 12.8) since
   2.0.0; 1.1.2 to 1.4.1 pinned `2.14.1+cu130` (CUDA 13.0), which was run on an RTX PRO 5000 Blackwell with driver
   615.71 but needs a driver newer than the 570 series. The CUDA 12.8 build contains kernels up to Blackwell (sm_120)
