@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import final_reading as fr
+import coronary_report
 from coronary_report import SEGMENT_NAMES, SEGMENT_NAMES_FR, schema_svg
 import logic
 from logic import FINAL_READING_RULES, CustomPredictionService
@@ -30,10 +31,10 @@ FLAGGED = [
     ("mid_lcx", 47, "mild to moderate", "légère à modérée"),
     ("mid_lcx", 66, "moderate", "modérée"),
 ]
-LEGEND = {"en": "Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold",
-          "fr": "Contour en tirets : sténose affichée sous 70 % (tronc commun 45 %) avec P(significative) au-dessus de son seuil",
-          None: "Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold · "
-                "Contour en tirets : sténose affichée sous 70 % (tronc commun 45 %) avec P(significative) au-dessus de son seuil"}
+LEGEND = {"en": "Dashed outline: stenosis flagged but shown below 70% (left main 45%)",
+          "fr": "Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %)",
+          None: "Dashed outline: stenosis flagged but shown below 70% (left main 45%) · "
+                "Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %)"}
 # Where the word may stay: the name of a model output, and a vessel without any lesion to report.
 ALLOWED = ("P(significant)", "P(significative)", "output significant", "sortie significant", "no significant disease",
            "no significant stenosis", "pas de maladie significative", "sans sténose significative")
@@ -78,10 +79,10 @@ def test_the_hover_texts_and_the_detail_row(g, pct, en, french, lang):
                        r'<span class="possible-note">([^<]*)</span>', html, re.S)
     if lang == "fr":
         assert label.startswith(f"{name} : sténose affichée {pct} % ({upper(words)}) ; estimation du modèle")
-        assert f" (sténose affichée sous {limit} % ; probabilité ≥" in label
+        assert f" (sténose signalée, affichée sous {limit} % ; probabilité ≥" in label
     else:
         assert label.startswith(f"{name}: shown {pct}% ({upper(words)}); model estimate")
-        assert f" (stenosis shown below {limit}%; chance ≥" in label
+        assert f" (stenosis flagged, shown below {limit}%; chance ≥" in label
     assert row.startswith("Estimation du modèle" if lang == "fr" else "Model estimate")  # like the row of any lesion
     assert clean(detail.group(1)).startswith(f"{upper(words)} ; estimation" if lang == "fr" else f"{upper(words)}; model estimate")
     note = clean(detail.group(2))
@@ -184,6 +185,23 @@ def test_the_left_main_label_without_a_percentage_is_clear_of_the_next_one_under
     assert len(label_boxes(svg)) == 2 and overlapping(label_boxes(svg)) == []
 
 
+@pytest.mark.parametrize("left_dominant", [False, True])
+@pytest.mark.parametrize("lang", [None, "en", "fr"])
+def test_the_schema_labels_of_flagged_segments_without_a_percentage_name_the_stenosis_and_stay_apart(lang, left_dominant):
+    """All 17, then each one among occluded segments (the longest other labels), then among mild ones."""
+    bare = {"display_pct": None, "stenosis_pct": 5.0, "display_state": "possible", "prob_significant": 0.5, "prob_threshold": 0.1, "significant": True}
+    names = [g for g in SEGMENT_NAMES if g != "lvp"]
+    said = "sténose signalée" if lang == "fr" else "stenosis flagged"
+    for case in [dict.fromkeys(names, bare), *({**dict.fromkeys(names, {**bare, "display_pct": pct, "display_state": state,
+                                                                        "display_category": category}), g: bare}
+                                               for g in names for pct, state, category in ((100, "severe", "occluded"), (20, "possible", "mild")))]:
+        svg = schema_svg(case, {}, left_dominant=left_dominant, states={g: x["display_state"] for g, x in case.items()},
+                         band_of=dict.fromkeys(case, "yellow"), lang=lang, flag_words=True)
+        assert len(re.findall(rf'class="t1">[^<]+ · {said}</text>', svg)) == sum(v is bare for v in case.values())
+        assert len(label_boxes(svg)) == 17 and overlapping(label_boxes(svg)) == [], [g for g, v in case.items() if v is bare]
+        assert all(x >= 0 and x + w <= coronary_report.VIEW_W and y >= 0 and y + h <= coronary_report.VIEW_H for x, y, w, h in label_boxes(svg))
+
+
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
 def test_an_occluded_left_main_label_is_clear_of_the_next_one(lang):
     boxes = label_boxes(page(study({"left_main": (100, "severe")}), lang))
@@ -219,7 +237,7 @@ def test_the_model_facts_describe_the_drawing_and_use_the_words_of_the_report():
     current, fallback = displayed.split("The drawing as of 2.2.14: ")[1].split(" Without a final reading ")
     assert "From 2.2.3 " not in current and "blue" not in current
     for words in ("red: severe, shown >= 70% (left main >= 45%), critical >= 90% or occluded",
-                  "yellow with a dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold",
+                  "yellow with a dashed outline: stenosis flagged but shown below 70% (left main 45%)",
                   "'Mild to moderate' / 'Légère à modérée'"):
         assert words in current, words
     assert "'Severe' (blue) when shown >= 70% (left main >= 50%)" in fallback and "left main 45%" not in fallback
@@ -238,7 +256,7 @@ def test_a_result_without_a_final_reading_is_drawn_as_the_model_facts_say():
 @pytest.mark.parametrize("g, pct, en, french", FLAGGED)
 def test_the_diagnosis(g, pct, en, french):
     text = SERVICE.diagnosis_text(flagged(g, pct))
-    assert f" No severe segment. P(significant) above its threshold, stenosis shown below 70% (left main 45%): {SEGMENT_NAMES[g]} ({en}, {pct}%, chance ≥" in text
+    assert f" No severe segment. Stenosis flagged but shown below 70% (left main 45%): {SEGMENT_NAMES[g]} ({en}, {pct}%, chance ≥" in text
     assert "ossible significant" not in text
 
 

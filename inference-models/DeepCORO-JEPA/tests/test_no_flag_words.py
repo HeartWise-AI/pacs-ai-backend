@@ -160,7 +160,7 @@ def test_only_the_heading_changes_in_the_diagnosis_after_the_reading(case):
     after = lambda text: re.search(r" (?:No severe segment\.|Severe \(≥70%).*", text).group(0)
     old = after(json.loads(STORED_2_2_13.read_text(encoding="utf-8"))[case]["diagnosis"])
     assert after(CASES[case]["diagnosis"]) == old.replace(" Flagged by the model, to verify (shown below 70%, left main 45%): ",
-                                                          " P(significant) above its threshold, stenosis shown below 70% (left main 45%): ")
+                                                          " Stenosis flagged but shown below 70% (left main 45%): ")
 
 
 def as_stored(html: str, rules: str) -> str:

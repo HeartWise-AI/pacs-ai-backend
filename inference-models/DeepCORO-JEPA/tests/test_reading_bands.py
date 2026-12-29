@@ -164,7 +164,7 @@ def test_a_flagged_lesion_follows_its_percentage_and_its_stored_state(g, pct, en
     assert en in reading["en"] and fr_text in reading["fr"] and "to severe" not in reading["en"]
     assert next(x for x in reading["lines"] if en in x["en"])["band"] == "yellow"
     diagnosis = SERVICE.diagnosis_text(preds)
-    assert f" No severe segment. P(significant) above its threshold, stenosis shown below 70% (left main 45%): {SEGMENT_NAMES[g]} ({en.split(' ~')[0].removeprefix(fr.NAME_EN[g] + ' ')}, {pct}%" in diagnosis
+    assert f" No severe segment. Stenosis flagged but shown below 70% (left main 45%): {SEGMENT_NAMES[g]} ({en.split(' ~')[0].removeprefix(fr.NAME_EN[g] + ' ')}, {pct}%" in diagnosis
 
 
 def test_a_flagged_lesion_keeps_its_finding_tags_and_shares_the_phrase_of_an_equal_branch():
@@ -241,7 +241,7 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
         assert got["colour"].split()[0] == band and f"band-{band}" in got["label_colour"] and vessel["band"] == band, (where, got)
         assert ("possible" in got["colour"]) == ("possible" in got["label_colour"]) == flagged, (where, got)
         assert ">Signalée<" not in got["chips"] and ">Flagged<" not in got["chips"], (where, got)
-        assert ((f" (sténose affichée sous {start} %" if code else f" (stenosis shown below {start}%") in got["tip"]) == flagged, (where, got)
+        assert ((f" (sténose signalée, affichée sous {start} %" if code else f" (stenosis flagged, shown below {start}%") in got["tip"]) == flagged, (where, got)
         assert ("; severe)" in got["tip"] or " ; sévère)" in got["tip"]) == (band == "red"), (where, got)
         if g == "left_main":  # the calibrated probability is that of a stenosis of 50% or more: its label does not follow the new limit
             assert ("probabilité ≥50 % :" if code else "chance ≥50%:") in html and "≥45 % :" not in html and "chance ≥45%" not in html, where
@@ -260,7 +260,7 @@ def test_every_surface_agrees_at_every_percentage(g, flagged, lang):
                 assert vessel[lang] == ("atteinte légère, sans sténose significative" if code else "mild disease, no significant stenosis"), where
         headline = SERVICE.diagnosis_text(preds)
         assert ("No severe segment" not in headline) == (band == "red"), where
-        assert ("P(significant) above its threshold, stenosis shown below 70% (left main 45%)" in headline) == flagged and "to verify" not in headline and "Possible significant" not in headline, where
+        assert ("Stenosis flagged but shown below 70% (left main 45%)" in headline) == flagged and "to verify" not in headline and "Possible significant" not in headline, where
 
 
 def test_the_words_of_the_rules_before_are_gone_from_the_report():
@@ -364,9 +364,9 @@ def test_the_left_main_of_an_earlier_result_keeps_its_words(rules):
 
 
 @pytest.mark.parametrize("lang, texts", [
-    ("en", ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold",
+    ("en", ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "Dashed outline: stenosis flagged but shown below 70% (left main 45%)",
             "the left main reads severe at 45–89%", "reported stenosis ≥70% (left main ≥50%)")),
-    ("fr", ("Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occluse", "Contour en tirets : sténose affichée sous 70 % (tronc commun 45 %) avec P(significative) au-dessus de son seuil",
+    ("fr", ("Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occluse", "Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %)",
             "le tronc commun se lit sévère à 45–89 %", "sténose rapportée ≥70 % (tronc commun ≥50 %)"))])
 def test_the_legend_and_the_method_give_the_limit_of_the_left_main(lang, texts):
     body = " ".join(unescape(SERVICE.report_html(study({"left_main": (44, "possible")}), lang)).replace("\u00a0", " ").split())

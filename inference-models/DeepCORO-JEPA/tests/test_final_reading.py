@@ -205,7 +205,7 @@ def test_the_compact_report():
     assert labels and not any("chance" in x.split("</title>")[1] or ">P " in x for x in labels)
     assert "chance ≥70%" in html  # still in the hover text and the collapsed section
     head = html.split("<details")[0]
-    assert "P(significant)" not in head.split("<svg")[0] and "Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold" in head and "Possible significant lesion" not in head
+    assert "P(significant)" not in head.split("<svg")[0] and "Dashed outline: stenosis flagged but shown below 70% (left main 45%)" in head and "Possible significant lesion" not in head
     assert "Mid RCA" in head and "Severe · Sévère" in head and "Mild · Légère" in head and ">Flagged</span>" not in head
     assert SERVICE.diagnosis_text(preds).startswith("Final reading: Left main: no significant disease.")
     assert SERVICE.recommendations(preds)["en"].startswith("Research model, not for clinical decisions.")

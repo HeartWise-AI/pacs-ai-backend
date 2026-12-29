@@ -147,8 +147,8 @@ signalés sous 30 % sont résumés comme atteinte légère.""")
 def legend_words(lang: str | None) -> dict:
     """The words of the colours from rules fr7, (EN, FR). Yellow covers
     three bands, so its label is not the name of one."""
-    possible = ("Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold",
-                "Contour en tirets : sténose affichée sous 70 % (tronc commun 45 %) avec P(significative) au-dessus de son seuil")
+    possible = ("Dashed outline: stenosis flagged but shown below 70% (left main 45%)",
+                "Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %)")
     return {"yellow": ("Not severe: 1–69% (left main 1–44%)", "Non sévère : 1–69 % (tronc commun 1–44 %)"),
             "red": ("Severe ≥70% (left main ≥45%), critical ≥90% or occluded", "Sévère, critique ou occluse" if lang is None else
                     "Sévère ≥70 % (tronc commun ≥45 %), critique ≥90 % ou occluse"),

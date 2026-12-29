@@ -417,7 +417,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
         flagged = flag if v["significant"] else f"non {flag}"
         call = (f" ({'signalé' if is_flagged(v) else 'non signalé'})" if states is None else
                 (f" ({chance[1]})" if chance[1] else "") if bare else
-                (f" (sténose affichée sous {state_from(v, g)} %" if named else
+                (f" (sténose signalée, affichée sous {state_from(v, g)} %" if named else
                  f" (signalé, affiché sous {state_from(v, g)} % : lésion significative possible")
                 + (f" ; {chance[1]}" if chance[1] else "") + ")" if state == "possible" else
                 f" ({flagged} ; {'sévère' if state == 'severe' else 'non sévère'})")
@@ -436,7 +436,7 @@ def segment_tip(g: str, v: dict, cuts: dict, states: dict | None, no_flow: str |
                 + (f" ; sans flux antérograde sur le schéma ({no_flow})" if no_flow else ""))
     call = (f" ({'flagged' if is_flagged(v) else 'not flagged'})" if states is None else
             (f" ({chance[0]})" if chance[0] else "") if bare else
-            (f" (stenosis shown below {state_from(v, g)}%" if named else
+            (f" (stenosis flagged, shown below {state_from(v, g)}%" if named else
              f" (flagged but shown below {state_from(v, g)}%: possible significant lesion") + (f"; {chance[0]}" if chance[0] else "") + ")"
             if state == "possible" else
             f" ({'flagged' if v['significant'] else 'not flagged'}; {'severe' if state == 'severe' else 'not severe'})")
@@ -525,7 +525,7 @@ def schema_svg(segs: dict, cuts: dict, left_dominant: bool = False, not_imaged: 
         tags = lesion_tags(v, lang)
         state = (states or {}).get(g)
         line1 = (f"{brief[g]} {percent(lang, '100')} ({say(lang, 'occluded', 'occluse' if flag_words else 'occlus')})" if names_occlusion(v) else
-                 brief[g] + ((" · " + say(lang, "flagged", "signalée") if flag_words else " · possible") if state == "possible" else "") if pct is None else
+                 brief[g] + ((" · " + say(lang, "stenosis flagged", "sténose signalée") if flag_words else " · possible") if state == "possible" else "") if pct is None else
                  f"{brief[g]} {pct_label(v, g) if pct_label else percent(lang, str(pct))}"
                  if not fr.reads_normal(v) else f"{brief[g]} normal")
         line2 = (dec(lang, f"P {shown(v['prob_significant'], v['prob_threshold'], 3)} > {v['prob_threshold']:.3f}")

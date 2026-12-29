@@ -54,19 +54,19 @@ main 45%) reads like any other lesion, by the word of its % and its %. The words
 | Place | 2.2.13 | 2.2.14 |
 |---|---|---|
 | Final reading | mid LCx mild to moderate ~40% (flagged by the model, to verify) · Cx moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier) | mid LCx mild to moderate ~40% · Cx moyenne légère à modérée ~40 % |
-| Schema legend | Flagged by the model, to verify: shown below 70% (left main 45%) · Signalée par le modèle, à vérifier : … | Dashed outline: stenosis shown below 70% (left main 45%) with P(significant) above its threshold · Contour en tirets : sténose affichée sous 70 % (tronc commun 45 %) avec P(significative) au-dessus de son seuil |
-| Hover text of a schema label | shown 47%, mild to moderate (flagged by the model, to verify); … (flagged, shown below 70%; chance ≥70%: 22%) | shown 47% (Mild to moderate); … (stenosis shown below 70%; chance ≥70%: 22%) · … (sténose affichée sous 70 % ; probabilité ≥70 % : 22 %) |
+| Schema legend | Flagged by the model, to verify: shown below 70% (left main 45%) · Signalée par le modèle, à vérifier : … | Dashed outline: stenosis flagged but shown below 70% (left main 45%) · Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %) |
+| Hover text of a schema label | shown 47%, mild to moderate (flagged by the model, to verify); … (flagged, shown below 70%; chance ≥70%: 22%) | shown 47% (Mild to moderate); … (stenosis flagged, shown below 70%; chance ≥70%: 22%) · … (sténose signalée, affichée sous 70 % ; probabilité ≥70 % : 22 %) |
 | Hover text of a table row; "Flagged" · "Signalée" chip | starts with the word and the flag; chip | starts with the model estimate, like the other rows; no chip |
 | Segment detail | Mild to moderate (flagged by the model, to verify) · chance ≥70%: 22% | Mild to moderate · chance ≥70%: 22% |
 | Method details | keeps the word of its % and reads "flagged by the model, to verify" | keeps the word of its % · garde le mot de son % |
-| Diagnosis | Flagged by the model, to verify (shown below 70%, left main 45%): Mid LCx (mild to moderate, 47%, …) | P(significant) above its threshold, stenosis shown below 70% (left main 45%): Mid LCx (mild to moderate, 47%, …) |
+| Diagnosis | Flagged by the model, to verify (shown below 70%, left main 45%): Mid LCx (mild to moderate, 47%, …) | Stenosis flagged but shown below 70% (left main 45%): Mid LCx (mild to moderate, 47%, …) |
 
 - **Kept:** the stored fields (`significant`, `prob_significant`, `display_state` `possible`, `display_severity`, percentages, thresholds), the
   colours and the dashed outline. Such a lesion is still named below 30%. `tests/test_no_flag_words.py` compares every field that is not a
   text with what 2.2.13 wrote for the same outputs, and looks for the words in every text and page.
 - Branches with the same word, % and findings share a phrase, flagged or not: "D1, D2 mild to moderate ~40%". With the ramus
   the French is masculine plural: "OM1, ramus légers à modérés ~40 %" (feminine up to fr8).
-- The diagnosis, in English only, lists the segments whose P(significant) is above its threshold, not every segment below 70%.
+- The diagnosis, in English only, lists the flagged segments, not every segment below 70%.
 - **Stored results:** one stored by 2.2.11, 2.2.12 or 2.2.13 (fr7, fr8) is checked against its own text, which is not changed, and its
   page is drawn with the words of fr9; the method details say "fr9; stored as fr8". Its stored diagnosis and reading, and what
   api-pacs, the chat or a saved PDF print from them, keep the old words. Earlier results render byte for byte as before.

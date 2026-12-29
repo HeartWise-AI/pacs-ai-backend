@@ -178,9 +178,9 @@ def legend(lang: str | None, rules: str) -> str:
     grey = ("Stenosis not flagged (not a normal finding)", "Sténose non signalée" + (" (pas un résultat normal)" if lang else ""))
     if rules not in fr.FLAG_WORDS_RULES:
         return band_legend(lang, grey=grey, red=("Severe: flagged and ≥70%", "Sévère" if lang is None else "Sévère : signalé et ≥70 %"))
-    return band_legend(lang, grey=grey, yellow=("Not severe: 1–69%", "Non sévère : 1–69 %"),
-                       possible=("Dashed outline: stenosis shown below 70%, or without a %, with P(significant) above its threshold",
-                                 "Contour en tirets : sténose affichée sous 70 %, ou sans %, avec P(significative) au-dessus de son seuil"),
+    return band_legend(lang, grey=grey, yellow=("Not severe: 5–69%", "Non sévère : 5–69 %"),
+                       possible=("Dashed outline: stenosis flagged, shown below 70% or without a %",
+                                 "Contour en tirets : sténose signalée, affichée sous 70 % ou sans %"),
                        red=("Severe: flagged and shown ≥70%; critical ≥90%; occluded 100%", "Sévère, critique ou occluse"
                             if lang is None else "Sévère : signalée et affichée ≥70 % ; critique ≥90 % ; occluse 100 %"))
 

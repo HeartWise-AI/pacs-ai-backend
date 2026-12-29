@@ -766,7 +766,7 @@ class CustomPredictionService(BasePredictionService):
                                        f"{WORDS[phrase_key(segs[g], g)][0]}, {pct(g)}")
                 text += (f" Flagged by the model, to verify (shown below 70%, left main {left_main}%): "
                          if reading["rules"] in FLAG_TAG_RULES else
-                         f" P(significant) above its threshold, stenosis shown below 70% (left main {left_main}%): ")
+                         f" Stenosis flagged but shown below 70% (left main {left_main}%): ")
             else:
                 shown_pct = pct
                 text += f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "

@@ -111,11 +111,13 @@ request of another shape is answered 422 `INVALID_REQUEST`, an exception anywher
   thresholds, probabilities, flags, shown percentages, states, severities and colours; the JSON result is that of 1.2.3 except `final_reading.rules`.
   - A flagged lesion with a % reads like any other, "mid LAD mild to moderate ~45%" · "IVA moyenne légère à modérée ~45 %", without "(flagged by the
     model, to verify)" · "(signalée par le modèle, à vérifier)", in the reading, the hover texts, the table (no "Flagged" chip) and the segment detail.
-  - Legend: "Dashed outline: stenosis shown below 70%, or without a %, with P(significant) above its threshold"
-    · "Contour en tirets : sténose affichée sous 70 %, ou sans %, avec P(significative) au-dessus de son seuil". Method details: "Yellow, dashed outline: …".
+  - Legend: "Dashed outline: stenosis flagged, shown below 70% or without a %"
+    · "Contour en tirets : sténose signalée, affichée sous 70 % ou sans %". Method details: "Yellow, dashed outline: …".
   - A flagged segment without a % reads "ramus: stenosis flagged" · "ramus : sténose signalée", for several branches "D1, D2: stenoses flagged" ·
     "D1, D2 : sténoses signalées", in place of "ramus flagged by the model, to verify" · "ramus signalé par le modèle, à vérifier". Hover texts, the
-    segment table and detail say "Stenosis flagged" · "Sténose signalée"; the short label of the schema stays "Ramus · flagged" · "Ramus · signalée".
+    segment table and detail say "Stenosis flagged" · "Sténose signalée"; the label of the schema reads "Ramus · stenosis
+    flagged" · "Ramus · sténose signalée".
+  - Legend of the yellow band: from 5%, the first % this model shows (it said 1%).
   - A result stored by 1.2.2 or 1.2.3 is redrawn with these words (method details: "fr9; stored as fr8"); earlier ones render as before.
   - Several branches with the ramus are masculine plural in French.
   - Deploy order: first the viewer, study-service and the chat that read the rules fr9, then this container. A 1.2.3 container answers 422

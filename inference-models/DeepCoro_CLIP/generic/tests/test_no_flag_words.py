@@ -90,9 +90,20 @@ def test_a_flagged_segment_without_a_percentage_reads_stenosis_flagged_everywher
     for g in bare:
         name = re.escape(names[g])
         assert re.search(rf"<title>{name}{colon} {said} ?; ", text), g
+        assert re.search(rf'<title>{name}{colon} [^<]*</title><rect[^>]*/><text[^>]*class="t1">[^<]+ · {said}</text>', text), g
         assert re.search(rf'<tr title="{label} ?; [^"]*"><td>{name}<.*?possible">{label}</span>', text), g
         assert re.search(rf'<span class="sname">{name}<.*?title="{label} ?; .*?possible-note">{label}</span>', text), g
     assert f"{(fr.NAME_FR if lang == 'fr' else fr.NAME_EN)['left_main']}{colon} {said}." in text
+
+
+@pytest.mark.parametrize("lang, call, legend", [
+    ("en", "(stenosis flagged, shown below 70%)", "Not severe: 5–69%"), ("fr", "(sténose signalée, affichée sous 70 %)", "Non sévère : 5–69 %")])
+def test_the_hover_text_says_what_is_flagged_and_the_yellow_band_starts_at_the_first_percentage_shown(lang, call, legend):
+    text = unescape(CustomPredictionService.report_html(CASES["diseased"], lang)).replace("\u00a0", " ")
+    assert text.count(call) == 1  # the mid LAD, the only flagged segment with a % below 70%
+    assert f'<i class="sw band-yellow"></i>{legend}</span>' in text
+    segs = report_html.segments_of(stored(prox_lad_stenosis=4.0, mid_lad_stenosis=5.0)["predictions"], CLASS_MAPPING)
+    assert (segs["prox_lad"]["display_pct"], segs["mid_lad"]["display_pct"]) == (None, 5)
 
 
 def test_several_branches_are_plural():
