@@ -608,7 +608,11 @@ func TestLatestResultsKeepThePhaseStoredAtDispatch(t *testing.T) {
 			require.Len(t, all, 1)
 			require.Equal(t, "post_pci", all[0].RunPhase)
 			require.Nil(t, all[0].PhasePlan, "no plan that says another phase")
-			require.Equal(t, "execution-1", *all[0].ExecutionID)
+			// Read through its job: the execution report is refused for it.
+			require.Nil(t, all[0].ExecutionID)
+			require.Equal(t, "run-1", *all[0].RunID)
+			require.Equal(t, "job-1", all[0].StudyServiceJobID)
+			require.Nil(t, all[0].Runs[0].ExecutionID)
 			// Its runs are those of its phase: the diagnostic job-0 is not one.
 			require.Len(t, all[0].Runs, 1)
 			require.Equal(t, "job-1", all[0].Runs[0].StudyServiceJobID)

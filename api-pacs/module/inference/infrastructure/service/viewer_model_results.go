@@ -382,14 +382,19 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 			item.RunID = &run.ID
 			trigger := run.RunTrigger
 			item.Trigger = &trigger
-			if execution != nil {
-				id := execution.ID
-				item.ExecutionID = &id
-			} else if phase != types.DefaultRunPhase {
+			switch {
+			case phase != types.DefaultRunPhase && execution == nil:
 				// A run of another phase without an execution here is
 				// addressed by its job alone, not by a run that is not its
 				// own.
 				item.RunID, item.Trigger = nil, nil
+			case phase != types.DefaultRunPhase:
+				// The execution report is the diagnostic one's alone: a run
+				// of another phase keeps its run (who started it, and how)
+				// and is read through its job, like one without execution.
+			case execution != nil:
+				id := execution.ID
+				item.ExecutionID = &id
 			}
 		}
 		return item
