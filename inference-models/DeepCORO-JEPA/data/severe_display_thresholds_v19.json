@@ -1,0 +1,286 @@
+{
+  "version": "ppv50-1",
+  "model_version": "v19",
+  "description": "Per-segment 'severe display' thresholds of DeepCORO-JEPA v19 (display only). Under display calibration cal2 a segment is shown at or above the anchor (70%, left main 50%) only when prob_significant is above its severe threshold; null: never. Separate from prob_threshold and the significant flag, which are unchanged.",
+  "rule": "Option 'PPV >= 50% where reachable': per segment, the lowest threshold such that at least half of the validation segments above it had a report stenosis >= 70% (left main >= 50%), with at least 10 such segments; null where no threshold reaches it (D2, distal LCx, OM1, ramus), and null for those even if a later fit reaches it until re-approved.",
+  "approved": "2026-11-29, principal investigator (option 'PPV >= 50% where reachable' of the option table)",
+  "provenance": {
+    "source": "/mnt/data1/models/DeepCORO_JEPA/v19/exports/v19e2_val_segment_predictions_with_probs.parquet",
+    "split": "validation only (v19 epoch 2 export v19e2; no test data)",
+    "label": "report stenosis >= 70% (left main >= 50%); segments with a reference, posterior LV branch excluded",
+    "method": "threshold fitted on all validation segments of the segment; the metrics are cross-fitted on a patient split (two folds by SHA-256 of the anonymised patient id: fit on one fold, scored on the other)",
+    "script": "jepacal/analyze.py (coordinator analysis, 2026-11-29)"
+  },
+  "segments": {
+    "prox_rca": {
+      "severe_threshold": 0.1630859365,
+      "significant_threshold": 0.1714,
+      "n": 4647,
+      "prevalence": 0.1614,
+      "cross_fitted": {
+        "displays_ge_anchor": 1320,
+        "ppv": 0.498,
+        "sensitivity": 0.877,
+        "specificity": 0.83
+      },
+      "significant_flag_validation": {
+        "flags": 1296,
+        "ppv": 0.508,
+        "sensitivity": 0.879
+      }
+    },
+    "mid_rca": {
+      "severe_threshold": 0.1904296865,
+      "significant_threshold": 0.1382,
+      "n": 4647,
+      "prevalence": 0.144,
+      "cross_fitted": {
+        "displays_ge_anchor": 1057,
+        "ppv": 0.492,
+        "sensitivity": 0.777,
+        "specificity": 0.865
+      },
+      "significant_flag_validation": {
+        "flags": 1252,
+        "ppv": 0.451,
+        "sensitivity": 0.845
+      }
+    },
+    "dist_rca": {
+      "severe_threshold": 0.179687499,
+      "significant_threshold": 0.0393,
+      "n": 4647,
+      "prevalence": 0.0613,
+      "cross_fitted": {
+        "displays_ge_anchor": 332,
+        "ppv": 0.488,
+        "sensitivity": 0.568,
+        "specificity": 0.961
+      },
+      "significant_flag_validation": {
+        "flags": 989,
+        "ppv": 0.246,
+        "sensitivity": 0.853
+      }
+    },
+    "pda": {
+      "severe_threshold": 0.285156249,
+      "significant_threshold": 0.0349,
+      "n": 4647,
+      "prevalence": 0.0577,
+      "cross_fitted": {
+        "displays_ge_anchor": 174,
+        "ppv": 0.511,
+        "sensitivity": 0.332,
+        "specificity": 0.981
+      },
+      "significant_flag_validation": {
+        "flags": 1195,
+        "ppv": 0.174,
+        "sensitivity": 0.776
+      }
+    },
+    "posterolateral": {
+      "severe_threshold": 0.365234374,
+      "significant_threshold": 0.025,
+      "n": 4647,
+      "prevalence": 0.0329,
+      "cross_fitted": {
+        "displays_ge_anchor": 68,
+        "ppv": 0.5,
+        "sensitivity": 0.222,
+        "specificity": 0.992
+      },
+      "significant_flag_validation": {
+        "flags": 980,
+        "ppv": 0.12,
+        "sensitivity": 0.771
+      }
+    },
+    "left_main": {
+      "severe_threshold": 0.1845703115,
+      "significant_threshold": 0.0624,
+      "n": 4647,
+      "prevalence": 0.0699,
+      "cross_fitted": {
+        "displays_ge_anchor": 454,
+        "ppv": 0.493,
+        "sensitivity": 0.689,
+        "specificity": 0.947
+      },
+      "significant_flag_validation": {
+        "flags": 922,
+        "ppv": 0.315,
+        "sensitivity": 0.892
+      }
+    },
+    "prox_lad": {
+      "severe_threshold": 0.2021484365,
+      "significant_threshold": 0.1343,
+      "n": 4647,
+      "prevalence": 0.1577,
+      "cross_fitted": {
+        "displays_ge_anchor": 1036,
+        "ppv": 0.502,
+        "sensitivity": 0.709,
+        "specificity": 0.868
+      },
+      "significant_flag_validation": {
+        "flags": 1339,
+        "ppv": 0.45,
+        "sensitivity": 0.821
+      }
+    },
+    "mid_lad": {
+      "severe_threshold": 0.1982421865,
+      "significant_threshold": 0.2026,
+      "n": 4647,
+      "prevalence": 0.2079,
+      "cross_fitted": {
+        "displays_ge_anchor": 1590,
+        "ppv": 0.494,
+        "sensitivity": 0.814,
+        "specificity": 0.782
+      },
+      "significant_flag_validation": {
+        "flags": 1537,
+        "ppv": 0.506,
+        "sensitivity": 0.804
+      }
+    },
+    "dist_lad": {
+      "severe_threshold": 0.449218749,
+      "significant_threshold": 0.0411,
+      "n": 4647,
+      "prevalence": 0.0364,
+      "cross_fitted": {
+        "displays_ge_anchor": 97,
+        "ppv": 0.454,
+        "sensitivity": 0.26,
+        "specificity": 0.988
+      },
+      "significant_flag_validation": {
+        "flags": 735,
+        "ppv": 0.174,
+        "sensitivity": 0.757
+      }
+    },
+    "D1": {
+      "severe_threshold": 0.423828124,
+      "significant_threshold": 0.1106,
+      "n": 4647,
+      "prevalence": 0.1156,
+      "cross_fitted": {
+        "displays_ge_anchor": 208,
+        "ppv": 0.49,
+        "sensitivity": 0.19,
+        "specificity": 0.974
+      },
+      "significant_flag_validation": {
+        "flags": 1570,
+        "ppv": 0.265,
+        "sensitivity": 0.775
+      }
+    },
+    "D2": {
+      "severe_threshold": null,
+      "significant_threshold": 0.0786,
+      "n": 4647,
+      "prevalence": 0.0626,
+      "cross_fitted": null,
+      "significant_flag_validation": {
+        "flags": 1671,
+        "ppv": 0.121,
+        "sensitivity": 0.698
+      }
+    },
+    "prox_lcx": {
+      "severe_threshold": 0.306640624,
+      "significant_threshold": 0.1238,
+      "n": 4647,
+      "prevalence": 0.1177,
+      "cross_fitted": {
+        "displays_ge_anchor": 708,
+        "ppv": 0.496,
+        "sensitivity": 0.642,
+        "specificity": 0.913
+      },
+      "significant_flag_validation": {
+        "flags": 1202,
+        "ppv": 0.381,
+        "sensitivity": 0.837
+      }
+    },
+    "mid_lcx": {
+      "severe_threshold": 0.326171874,
+      "significant_threshold": 0.045,
+      "n": 4647,
+      "prevalence": 0.0732,
+      "cross_fitted": {
+        "displays_ge_anchor": 195,
+        "ppv": 0.482,
+        "sensitivity": 0.276,
+        "specificity": 0.977
+      },
+      "significant_flag_validation": {
+        "flags": 1231,
+        "ppv": 0.224,
+        "sensitivity": 0.812
+      }
+    },
+    "dist_lcx": {
+      "severe_threshold": null,
+      "significant_threshold": 0.0187,
+      "n": 4647,
+      "prevalence": 0.02,
+      "cross_fitted": null,
+      "significant_flag_validation": {
+        "flags": 1255,
+        "ppv": 0.058,
+        "sensitivity": 0.785
+      }
+    },
+    "om1": {
+      "severe_threshold": null,
+      "significant_threshold": 0.0579,
+      "n": 4647,
+      "prevalence": 0.0566,
+      "cross_fitted": null,
+      "significant_flag_validation": {
+        "flags": 1415,
+        "ppv": 0.146,
+        "sensitivity": 0.783
+      }
+    },
+    "om2": {
+      "severe_threshold": 0.566406249,
+      "significant_threshold": 0.0522,
+      "n": 4647,
+      "prevalence": 0.0708,
+      "cross_fitted": {
+        "displays_ge_anchor": 173,
+        "ppv": 0.399,
+        "sensitivity": 0.21,
+        "specificity": 0.976
+      },
+      "significant_flag_validation": {
+        "flags": 1458,
+        "ppv": 0.171,
+        "sensitivity": 0.757
+      }
+    },
+    "bx": {
+      "severe_threshold": null,
+      "significant_threshold": 0.0282,
+      "n": 4647,
+      "prevalence": 0.0383,
+      "cross_fitted": null,
+      "significant_flag_validation": {
+        "flags": 1577,
+        "ppv": 0.088,
+        "sensitivity": 0.775
+      }
+    }
+  },
+  "threshold_note": "Thresholds are the validation probability of the last segment kept minus 1e-9 (a segment is shown severe when prob_significant > severe_threshold), as fitted."
+}

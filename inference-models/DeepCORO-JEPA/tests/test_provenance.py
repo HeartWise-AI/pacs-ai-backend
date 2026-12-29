@@ -1,4 +1,4 @@
-"""DeepCORO-JEPA 2.2.0 (model v19.2) artifact identity and build verification."""
+"""DeepCORO-JEPA 2.3.0 (model v26) artifact identity and build verification."""
 
 import hashlib
 import json
@@ -19,15 +19,15 @@ def test_runtime_configuration_and_manifest_identify_the_same_checkpoint():
     manifest = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
     provenance = manifest["provenance"]
 
-    assert manifest["version"] == "2.2.14"
+    assert manifest["version"] == "2.3.0"
     assert config["ModelStateDict"]["model_path"] == provenance["weightsPath"]
     assert provenance == {
         "sourceRepository": "HeartWise-AI/pacs-ai-backend",
         "sourceRevision": None,
         "modelRepository": "heartwise/DeepCORO_JEPA",
-        "modelRevision": "6e192ebdee3b968ad29cb45332fd7eabac7689ba",  # heartwise/DeepCORO_JEPA branch v19, tag v19.2
+        "modelRevision": "d06e888bfeb5d7279c10bc587c46865ea69420a4",  # heartwise/DeepCORO_JEPA branch v26, tag v26.1
         "weightsPath": "model.safetensors",
-        "weightsSha256": "8af2e27adb0978b5e610d21dc838d1fc34f23b22f740d9f06e47205010767eed",
+        "weightsSha256": "8e7ffaf685fe638f8280c6d88e6f6bbbc04b5e8d6a6354d02057bd49bce82a05",
     }
 
 
@@ -62,12 +62,12 @@ def test_official_dockerfile_consumes_release_metadata_and_fetches_the_structure
     config = json.loads((ROOT / "models/config.json").read_text(encoding="utf-8"))
     assert config["Thresholds"] == {"path": "thresholds.json", "pressure_operating_point": "balanced",
                                     "lesion_operating_point": "specificity_99",
-                                    "lesion_threshold_overrides": {"thrombus": 0.4},
-                                    "occluded_operating_point": "display_pi_050_epicardial",
+                                    "lesion_threshold_overrides": {"thrombus": 0.25},
+                                    "occluded_operating_point": "display_pi_045_epicardial",
                                     "occluded_segments": ["left_main", "prox_lad", "mid_lad", "dist_lad", "prox_lcx",
                                                           "mid_lcx", "dist_lcx", "prox_rca", "mid_rca", "dist_rca",
                                                           "pda", "posterolateral"],
-                                    "stent_annotation_threshold": 0.0891}
+                                    "stent_annotation_threshold": 0.0753}
 
 
 def test_requirements_pin_one_cuda_build_that_runs_on_blackwell():

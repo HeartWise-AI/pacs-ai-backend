@@ -28,7 +28,8 @@ The encoder runs **at most twice per study**:
 
 | Container version | Model | Hugging Face revision | Training run (Weights & Biases, `mhi_ai/deepcoro-segmentation`) |
 |---|---|---|---|
-| **2.2.14** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| **2.3.0** (this one) | **v26** | `heartwise/DeepCORO_JEPA@d06e888` (branch `v26`, tag `v26.1`) | release run [`r3nr35vg`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/r3nr35vg) (an average of trained models) |
+| 2.2.14 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.4 to 2.2.13 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.3 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.2 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
@@ -47,6 +48,34 @@ The encoder runs **at most twice per study**:
 
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
+
+**What 2.3.0 changes against 2.2.14:** it serves **model v26** (weights SHA-256 `8e7ffaf6…2a05`, release dossier `DeepCoro_Integrated/v26/`
+on the model NAS) instead of v19. The request, the keys of the result, the rules of the report and the final reading (fr9) are unchanged.
+
+- **Model.** The equal-weight average of three trained models (v16, v17, v19.2): one set of weights, at most two encoder passes. It carries two
+  mask decoders on the same encoder (`model_config.json` `mask_decoder_views: true`). `mask_decoder` (trained on 9,590 images) places the crops and
+  weights them; `mask_decoder_views` (that of the averaged model) weights the full views and gives the mask sizes the occluded head was trained with.
+  Weights without `mask_decoder_views.*` load and run as before; the loader refuses weights and `model_config.json` that disagree.
+- **Test** (2,148 studies, 2,048 patients, read once, pre-registered rule met; v26 against v19 on the same studies): macro AUROC 0.911 against 0.900
+  (+0.010 [0.006, 0.015]); mean r 0.560 against 0.548 (+0.012 [0.003, 0.021]); LAD FFR/iFR AUROC 0.682 against 0.666 (+0.016 [−0.017, 0.050]);
+  CTO AUPRC 0.177 against 0.165 and thrombus 0.385 against 0.374 (not significant); calcification 0.207 against 0.194 (+0.013 [0.002, 0.026]).
+- **Thresholds**, all fitted on the 4,647 validation studies: FFR/iFR 0.5111 / 0.622, calcification 0.3415, CTO 0.1588,
+  dominance 0.0996, possible stent 0.0753; significant flag per segment in `thresholds.json` of the Hugging Face revision.
+- **100% (occluded)** from P(occluded) > **0.45** (0.50 with v19) and **thrombus** from **0.25** (0.40 with v19), chosen by the principal investigator
+  on validation (2026-12-29). Occluded: sensitivity 0.31, PPV 0.50, a false display in 5.7% of studies (v19: 0.27, 0.61, 3.2%). Thrombus:
+  sensitivity 0.26, PPV 0.24, a false flag in 3.0% of studies (v19: 0.21, 0.25, 2.4%).
+- **Display.** cal2 refitted (11 / 23 / 36 / 49); severe display thresholds `ppv50-2` (prox_rca 0.131, mid_rca 0.229, dist_rca 0.220, pda 0.309, posterolateral 0.412, left_main 0.119, prox_lad 0.178, mid_lad 0.185, dist_lad 0.428, D1 0.590, prox_lcx 0.202, mid_lcx 0.307, om2 0.590; still none for D2, distal LCx, OM1 and
+  ramus); chance calibration `cir2`. The v19 files are kept as `data/*_v19.json`: a stored v19 result is drawn with its own mapping, chances, figures and texts.
+- **Parity.** `models/deepcoro_model` with the released `model.safetensors` gives the outputs of the research code exactly (largest difference 0.0,
+  112 outputs) on all 4,647 validation studies, from the training AVI files.
+- **Example.** `docs/examples/` holds invented network outputs passed through this container's `postprocess`, thresholds, display,
+  diagnosis and report code: no patient, no study. The 2.2.14 example is kept in `tests/fixtures/` as a stored v19 result and is drawn
+  byte for byte as 2.2.14 drew it.
+- **DICOM path.** 10 validation studies written as DICOM from the training AVI files (so compressed twice) went through `load_model` and
+  JSON- and HTML-mode predict of this code with the released files: two encoder passes, reports drawn, largest difference 0.05 on a
+  probability and 3.6 points on a stenosis estimate, 4 of 170 stenosis calls changed; peak GPU memory 11.3 GB (9 runs).
+- **Not done before the merge:** no image was built, so no original DICOM went through the built image.
+- The outputs change, so 2.3.0 does not declare `provenance.sameOutputsAs`.
 
 **What 2.2.14 changes against 2.2.13:** words only (owner's decision, 2026-12-28). A lesion the model flags but shows below 70% (left
 main 45%) reads like any other lesion, by the word of its % and its %. The words that followed it are gone (final reading rules fr9):
@@ -988,11 +1017,15 @@ Notes:
   built image (RTX 3090, driver 570.124, MHI, 2026-11-15): 1.5 GiB after loading; 8.6 GiB during a 7-run study and
   13.1 GiB during a 12-run study (the 12 longest runs of a 37-run study, 98 to 225 frames); 13.6 and 14.8 GiB were
   seen after three different 7-run studies in one process, with v15 and with v13 weights (the allocator keeps
-  memory between studies of different shapes). Declared peak stays **11 GB** (`resources.peakMemoryMiB` 11000):
+  memory between studies of different shapes). The declared peak was **11 GB** up to 2.2.14
+  (`resources.peakMemoryMiB` 11000; for 2.3.0 see the next point):
   the PACS-AI gateway reserves the declared peak times `MODEL_GPU_MEMORY_RESERVATION_PERCENT` (150% on MHI, so
   16.5 GB), which covers the process totals above. Declaring the process total itself (16000) made the gateway refuse
   every prediction on a 24 GB card ("model peak exceeds schedulable GPU budget": 24000 MiB reserved against 20468
   schedulable), which is what happened on the first deployment of 2.0.0 on 2026-11-15.
+- **Peak memory of 2.3.0: 12500 MiB declared.** The second mask decoder keeps one more set of full-view masks. Three predictions of 12 runs
+  each (development server, memory allocated by PyTorch): 11,437 to 11,758 MiB with v26 against 9,626 to 10,051 MiB with v19. At 150% the
+  gateway reserves 18,750 MiB, below the 20,468 schedulable on the 24 GB card. Not measured on the MHI card before the merge.
 - **PyTorch build.** `requirements.txt` pins `torch 2.11.0+cu128` and `torchvision 0.26.0+cu128` (CUDA 12.8) since
   2.0.0; 1.1.2 to 1.4.1 pinned `2.14.1+cu130` (CUDA 13.0), which was run on an RTX PRO 5000 Blackwell with driver
   615.71 but needs a driver newer than the 570 series. The CUDA 12.8 build contains kernels up to Blackwell (sm_120)

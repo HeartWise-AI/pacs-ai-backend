@@ -32,7 +32,7 @@ def test_openapi_describes_registered_model():
         "supportedOutputModes"
     ]
     assert "200" in document["paths"]["/inference/predict"]["post"]["responses"]
-    assert document["info"]["version"] == info["version"] == "2.2.14"
+    assert document["info"]["version"] == info["version"] == "2.3.0"
     rendered = document["paths"]["/inference/render-report"]["post"]["responses"]["200"]["content"]["application/json"]["example"]
     assert rendered["data"]["modelVersion"] == info["version"]
 
@@ -55,7 +55,7 @@ def test_predict_examples_are_the_documented_container_response():
     fixed = ", ".join(f"{k}: fixed {v:.2f}" for k, v in config["lesion_threshold_overrides"].items())
     assert predictions["lesion_thresholds"]["operating_point"] == f'{config["lesion_operating_point"]} ({fixed})'
     assert len(predictions["lesion_thresholds"]["operating_point"]) <= 64
-    assert predictions["lesion_thresholds"]["thrombus"] == config["lesion_threshold_overrides"]["thrombus"] == 0.4
+    assert predictions["lesion_thresholds"]["thrombus"] == config["lesion_threshold_overrides"]["thrombus"] == 0.25
     # every yes/no value can be recomputed from the returned probability and threshold
     physiology = predictions["lad_physiology"]
     for k in ("ffr", "ifr"):
@@ -106,7 +106,7 @@ def test_a_v15_result_stored_by_2_1_0_is_drawn_with_the_v15_mapping_and_a_qualif
     assert response["data"]["modelRecommendations"] == CustomPredictionService.recommendations(predictions)
 
 
-def test_predict_example_is_a_v19_result_with_the_v19_2_thresholds_and_display_rules():
+def test_predict_example_is_a_v26_result_with_the_v26_thresholds_and_display_rules():
     import display_calibration
     from logic import CustomPredictionService
     from report_input import predictions_of
@@ -114,7 +114,56 @@ def test_predict_example_is_a_v19_result_with_the_v19_2_thresholds_and_display_r
     response = json.loads((MODEL_ROOT / "docs/examples/predict_response_json.json").read_text(encoding="utf-8"))
     predictions = response["data"]["predictions"]
     facts = json.loads((MODEL_ROOT / "data/model_facts.json").read_text(encoding="utf-8"))["en"]["Summary"]
-    assert predictions["model_version"] == facts["Model_version"] == "v19"
+    assert predictions["model_version"] == facts["Model_version"] == "v26"
+    v26 = json.loads((MODEL_ROOT / "tests/fixtures/v26_1_thresholds_excerpt.json").read_text(encoding="utf-8"))
+    assert {g: v["prob_threshold"] for g, v in predictions["segments"].items()} == v26["prob_significant"]
+    assert predictions["lesion_thresholds"] == {"operating_point": "specificity_99 (thrombus: fixed 0.25)",
+                                                "calcif": 0.3415, "thrombus": 0.25, "cto": 0.1588}
+    assert predictions["occluded_threshold"]["threshold"] == 0.45 and predictions["stent_annotation"] == {"threshold": 0.0753}
+    physiology = predictions["lad_physiology"]
+    assert (physiology["ffr_abnormal_threshold"], physiology["ifr_abnormal_threshold"]) == (0.5111, 0.622)
+    assert physiology["region"] == ["prox_lad", "mid_lad"]
+    assert predictions["model_dominance"]["dominance_left_threshold"] == 0.0996
+    occluded = [g for g, v in predictions["segments"].items() if v.get("occluded")]
+    assert occluded and all(g in predictions["occluded_threshold"]["segments"] for g in occluded)
+    for key, segment in predictions["segments"].items():
+        if key == "lvp":
+            continue
+        assert segment["occluded"] == (key in predictions["occluded_threshold"]["segments"]
+                                       and segment["occluded_prob"] > predictions["occluded_threshold"]["threshold"])
+        assert segment["possible_stent"] == (segment["stent_prob"] > 0.0753)
+        assert segment["display_pct"] == display_calibration.display_pct(segment, "v26", key, anchor=True)
+        assert segment["display_category"] == display_calibration.display_category(segment, "v26", key, anchor=True)
+    # 2.2.2: >= 70% only above the segment's severe display threshold
+    assert (predictions["display_calibration"], predictions["severe_display_thresholds"]) == ("cal2", "ppv50-2")
+    # 2.2.3: severe / possible significant lesion / not flagged, with the calibrated chance >= 70%
+    assert predictions["severe_chance_calibration"] == "cir2"
+    for key, segment in predictions["segments"].items():
+        if key == "lvp":
+            assert "display_state" not in segment and "p_severe_calibrated" not in segment
+            continue
+        assert segment["display_state"] == display_calibration.display_state(segment, key, "v26")
+        assert segment["p_severe_calibrated"] == display_calibration.p_severe_calibrated(segment, key, "v26")
+    assert {v["display_state"] for k, v in predictions["segments"].items() if k != "lvp"} == {"severe", "possible", "not_flagged"}
+    stored = predictions_of(response["data"])
+    report = (MODEL_ROOT / "docs/examples/predict_report.html").read_text(encoding="utf-8")
+    assert CustomPredictionService.report_html(stored) == report.rstrip("\n")
+    assert "DeepCORO-JEPA v26-cal2</h1>" in report and "100% (occluded)" in report
+    service = CustomPredictionService.__new__(CustomPredictionService)
+    assert response["data"]["diagnosis"] == service.diagnosis_text(predictions)
+    service = CustomPredictionService.__new__(CustomPredictionService)
+    assert response["data"]["diagnosis"] == service.diagnosis_text(predictions)
+    assert response["data"]["modelRecommendations"] == CustomPredictionService.recommendations(predictions)
+
+
+def test_a_v19_result_stored_by_2_2_14_keeps_its_thresholds_display_and_report():
+    import display_calibration
+    from logic import CustomPredictionService
+    from report_input import predictions_of
+
+    response = json.loads((MODEL_ROOT / "tests/fixtures/stored_v19_2.2.14_response.json").read_text(encoding="utf-8"))
+    predictions = response["data"]["predictions"]
+    assert predictions["model_version"] == "v19"
     v19 = json.loads((MODEL_ROOT / "tests/fixtures/v19_2_thresholds_excerpt.json").read_text(encoding="utf-8"))
     assert {g: v["prob_threshold"] for g, v in predictions["segments"].items()} == v19["prob_significant"]
     assert predictions["lesion_thresholds"] == {"operating_point": "specificity_99 (thrombus: fixed 0.40)",
@@ -146,7 +195,7 @@ def test_predict_example_is_a_v19_result_with_the_v19_2_thresholds_and_display_r
         assert segment["p_severe_calibrated"] == display_calibration.p_severe_calibrated(segment, key, "v19")
     assert {v["display_state"] for k, v in predictions["segments"].items() if k != "lvp"} == {"severe", "possible", "not_flagged"}
     stored = predictions_of(response["data"])
-    report = (MODEL_ROOT / "docs/examples/predict_report.html").read_text(encoding="utf-8")
+    report = (MODEL_ROOT / "tests/fixtures/stored_v19_2.2.14_report.html").read_text(encoding="utf-8")
     assert CustomPredictionService.report_html(stored) == report.rstrip("\n")
     assert "DeepCORO-JEPA v19-cal2</h1>" in report and "100% (occluded)" in report
     service = CustomPredictionService.__new__(CustomPredictionService)
