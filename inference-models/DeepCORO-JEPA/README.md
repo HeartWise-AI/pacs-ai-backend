@@ -71,8 +71,10 @@ on the model NAS) instead of v19. The request, the keys of the result, the rules
 - **Example.** `docs/examples/` holds invented network outputs passed through this container's `postprocess`, thresholds, display,
   diagnosis and report code: no patient, no study. The 2.2.14 example is kept in `tests/fixtures/` as a stored v19 result and is drawn
   byte for byte as 2.2.14 drew it.
-- **Not done before the merge:** no image was built and no DICOM went through the built image. The parity above used the training AVI
-  files; the DICOM path is the one of 2.2.14, unchanged.
+- **DICOM path.** 10 validation studies written as DICOM from the training AVI files (so compressed twice) went through `load_model` and
+  JSON- and HTML-mode predict of this code with the released files: two encoder passes, reports drawn, largest difference 0.05 on a
+  probability and 3.6 points on a stenosis estimate, 4 of 170 stenosis calls changed; peak GPU memory 11.3 GB (9 runs).
+- **Not done before the merge:** no image was built, so no original DICOM went through the built image.
 - The outputs change, so 2.3.0 does not declare `provenance.sameOutputsAs`.
 
 **What 2.2.14 changes against 2.2.13:** words only (owner's decision, 2026-12-28). A lesion the model flags but shows below 70% (left
