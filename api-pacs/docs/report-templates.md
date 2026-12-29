@@ -87,6 +87,10 @@ An item of type `ai` is a line that the chat model writes from results of the ex
 fields in a template. The request is stored with the template, so only the owner of a template sets it (`report_templates.use`
 for one's own, `report_templates.share` to give it to the workspace); nobody edits a built-in template, and none has an AI field.
 
+An AI field joins a template as a field of its own. The Conclusion of `.coro` stays computed (`diseased_vessel_count`,
+`syntax_band`, no model) and is the default; an author adds an AI field for what the computed fields do not give. It reads
+what the resolver reads: the diagnostic phase only. Templates have no post-PCI section; reading post-PCI results is a follow-up.
+
 `render` never calls the model: it returns the line empty, with `state: "ai_field"` and `aiField`, the id. The viewer then calls
 `POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate` with `{studyInstanceUID, language}`. A client cannot send the
 request, the inputs or results: an unknown field is refused. The answer has `state`:

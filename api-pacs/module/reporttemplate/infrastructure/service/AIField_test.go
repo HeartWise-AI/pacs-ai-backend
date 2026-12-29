@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -323,4 +324,58 @@ func TestTheChatBackendIsCalledWithTheServiceTokenAndNothingOfTheUser(t *testing
 	}
 	_, err = (&ChatFieldWriter{}).Write(context.Background(), request)
 	require.Error(t, err)
+}
+
+func TestAChatBackendThatIsTooSlowLeavesTheFieldEmptyAndIsLogged(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+		_, _ = io.WriteString(w, `{"status":"written","text":"Maladie de 3 vaisseaux.","promptVersion":"1"}`)
+	}))
+	defer server.Close()
+	defer close(release)
+
+	// The time limit of the client.
+	fixture, _ := aiFixture(t)
+	fixture.Fields = &ChatFieldWriter{BaseURL: server.URL, Client: &http.Client{Timeout: 50 * time.Millisecond}}
+	started := time.Now()
+	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+	require.NoError(t, err)
+	require.Less(t, time.Since(started), 5*time.Second)
+	require.Equal(t, AIFieldUnavailable, result.State)
+	require.Empty(t, result.Text)
+	require.Empty(t, result.Sources)
+	require.Equal(t, "Rédaction par IA indisponible. Réessayez, ou écrivez le champ.", result.Reason.FR)
+	require.Len(t, fixture.log.events, 1)
+	require.Equal(t, "unavailable", fixture.log.events[0].AIFieldOutcome)
+
+	// The request of the user ends first.
+	fixture, _ = aiFixture(t)
+	fixture.Fields = &ChatFieldWriter{BaseURL: server.URL, Client: &http.Client{Timeout: time.Minute}}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err = fixture.Fields.Write(ctx, FieldRequest{Language: "fr", Request: "Conclusion"})
+	require.Error(t, err)
+}
+
+// The repository filters on the workspace in SQL (its integration test reads a template of t1
+// as t2 and finds nothing); here: the workspace of the session is the one every read uses.
+func TestAnAIFieldIsReadForTheWorkspaceOfTheSessionOnly(t *testing.T) {
+	fixture, _ := aiFixture(t)
+	other := member("u1")
+	other.TenantID = "t2"
+	fixture.store.readFor, fixture.stub.headers = nil, nil
+	_, err := fixture.GenerateAIField(context.Background(), other, storedID, "conclusion", study, "fr")
+	require.NoError(t, err)
+	require.NotEmpty(t, fixture.store.readFor)
+	for _, tenant := range fixture.store.readFor {
+		require.Equal(t, "t2", tenant)
+	}
+	require.NotEmpty(t, fixture.stub.headers)
+	for _, header := range fixture.stub.headers {
+		require.Equal(t, "t2", header.Get("X-Tenant-ID"))
+	}
 }

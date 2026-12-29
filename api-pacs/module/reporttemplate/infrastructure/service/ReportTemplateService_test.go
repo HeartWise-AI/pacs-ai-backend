@@ -102,6 +102,8 @@ func (stub results) RecordedModelAccess(_ context.Context, _ string, allow func(
 
 // memory keeps rows; the SQL is tested against PostgreSQL in the repository.
 type memory struct {
+	// The workspace of each read: the SQL of the real repository filters on it.
+	readFor  []string
 	rows     map[string]repository.Row
 	expected int
 	audits   int
@@ -120,7 +122,8 @@ func (store *memory) List(_ context.Context, _, userID string) ([]repository.Row
 	}
 	return rows, nil
 }
-func (store *memory) Get(_ context.Context, _, userID, id string) (repository.Row, error) {
+func (store *memory) Get(_ context.Context, tenantID, userID, id string) (repository.Row, error) {
+	store.readFor = append(store.readFor, tenantID)
 	row, ok := store.rows[id]
 	if !ok || (row.OwnerID != userID && !row.Shared) {
 		return repository.Row{}, errors.New(apiError.MissingRecord)

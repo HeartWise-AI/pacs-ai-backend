@@ -151,3 +151,29 @@ func TestTheRequestOfAnAIFieldIsNeverTakenFromTheClient(t *testing.T) {
 		require.Nil(t, stub.asked, extra)
 	}
 }
+
+func TestAnAIFieldForAnExamTheUserCannotOpenIsNotFound(t *testing.T) {
+	access := accessEntity.ForRole(iamEntity.UserRole, nil)
+	path := "/report-templates/00000000-0000-4000-8000-000000000001/ai-fields/conclusion/generate"
+	for name, tc := range map[string]struct {
+		err    string
+		status int
+	}{
+		"exam or template not visible": {apiError.MissingRecord, http.StatusNotFound},
+		"no permission":                {apiError.ForbiddenAccess, http.StatusForbidden},
+		"no session":                   {apiError.UnauthorizedAccess, http.StatusUnauthorized},
+		"registry down":                {apiError.ReportElementsUnavailable, http.StatusServiceUnavailable},
+	} {
+		recorder, body := call(&templates{err: errors.New(tc.err)}, &access, path, `{"studyInstanceUID":"1.2.3","language":"fr"}`)
+		require.Equal(t, tc.status, recorder.Code, name)
+		require.Equal(t, tc.err, body["errorCode"], name)
+		require.NotContains(t, recorder.Body.String(), "FEVG", name)
+	}
+	// A role without the permission of the templates reaches the service as such: it refuses
+	// (TestAnAIFieldIsOnlyForAnExamAndModelsTheUserMaySee), after the guard of the router.
+	none := accessEntity.ForRole("UNKNOWN", nil)
+	stub := &templates{}
+	call(stub, &none, path, `{"studyInstanceUID":"1.2.3","language":"fr"}`)
+	require.False(t, stub.actor.CanUse)
+	require.Equal(t, "t1", stub.actor.TenantID)
+}
