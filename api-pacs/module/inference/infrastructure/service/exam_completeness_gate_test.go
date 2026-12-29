@@ -1331,3 +1331,21 @@ func TestWithTheGateOffAStoredImageCountsAsRetrieved(t *testing.T) {
 	fixture.requireModelsStarted()
 	require.Empty(t, fixture.orthanc.queries, "the gate's facts are not read with the gate off")
 }
+
+// Fifth review, major 4. The move of a series the PACS announces with more
+// images than it sends fails after its attempts. The candidate fails, no
+// model is started, and its error says what is missing, in counts, instead
+// of the move's error alone.
+func TestAFailedMoveOfAShortSeriesSaysWhatIsMissing(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, shortExam)
+	fixture.service.OrthancQueryServiceInterface = &manualRetrievalOrthancQuery{jobs: []orthancAPITypes.GetJobResponse{{
+		ID: "move-1", State: string(orthancAPITypes.JobFailure), ErrorDetails: "Failure Reported (0xc000)",
+	}}}
+
+	fixture.workerPass()
+
+	stored := fixture.stored()
+	require.Equal(t, entity.InferenceIngestionCandidateStatusFailed, stored.Status)
+	require.Contains(t, trimmedPointerValue(stored.LastRetrievalError), "Series incomplete on the PACS: announced 10 images, stored 9")
+	fixture.requireNoModelStarted()
+}

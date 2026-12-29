@@ -3017,7 +3017,45 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 	)
 }
 
+// errExecutionNoLongerPending: the execution was not sent because it is no
+// longer waiting to be (cancelled, closed). Not a failure, and not a sending:
+// the claim of the execution is given back, not completed.
+var errExecutionNoLongerPending = errors.New("execution is no longer pending")
+
 func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyServiceWithExecutionID(
+	ctx context.Context,
+	job entity.InferenceIngestionJob,
+	candidate entity.InferenceIngestionCandidate,
+	processingRunID string,
+	requestID string,
+	processingExecutionID string,
+	dispatchIntent types.DispatchStudyIntent,
+	selection ...dispatchSelection,
+) error {
+	_, err := service.sendCandidateToStudyService(ctx, job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
+	return err
+}
+
+// sendCandidateToStudyService is the dispatch; sent is false when nothing
+// was sent, with an error or because the execution is no longer pending.
+func (service *InferenceCommandService) sendCandidateToStudyService(
+	ctx context.Context,
+	job entity.InferenceIngestionJob,
+	candidate entity.InferenceIngestionCandidate,
+	processingRunID string,
+	requestID string,
+	processingExecutionID string,
+	dispatchIntent types.DispatchStudyIntent,
+	selection ...dispatchSelection,
+) (bool, error) {
+	err := service.dispatchCandidateToStudyService(ctx, job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
+	if errors.Is(err, errExecutionNoLongerPending) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (service *InferenceCommandService) dispatchCandidateToStudyService(
 	ctx context.Context,
 	job entity.InferenceIngestionJob,
 	candidate entity.InferenceIngestionCandidate,
@@ -3046,7 +3084,7 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 		return err
 	}
 	if !shouldDispatch {
-		return nil
+		return errExecutionNoLongerPending
 	}
 
 	resolvedJob, readinessErr := service.resolveCurrentIngestionModel(ctx, job)
@@ -3133,7 +3171,7 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 			if !stillPending {
 				log.Printf("[Ingestion dispatch] not sent, the execution is no longer pending candidate_id=%s ingestion_job_id=%s request_id=%s attempt=%d",
 					candidate.ID, job.ID, requestID, attemptIndex+1)
-				return nil
+				return errExecutionNoLongerPending
 			}
 		}
 
@@ -3820,11 +3858,21 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 		}
 
 		if hasOrthancFailure(jobs) {
+			failure := orthancFailureDescription(jobs)
+			if examCompleteGateEnabled() {
+				// A series the PACS announces with more images than it sends
+				// fails its move: the candidate says so, in counts, with the
+				// move's own error (fifth review, major 4).
+				decision, facts, gateErr := service.examCompleteness(ctx, candidateExamQuery(job, studyInstanceUID))
+				if gateErr == nil && !decision.Complete && decision.Reason == examImagesMissing && facts.IncompleteAnnounced > 0 {
+					failure = stringPointer(examIncompleteDescription(string(decision.Reason), facts) + " (" + trimmedPointerValue(failure) + ")")
+				}
+			}
 			return candidateRetrievalResult{
 				Outcome:                   candidateRetrievalOutcomeFailure,
 				OrthancJobIDs:             orthancJobIDs,
 				LastRetrievalState:        stringPointer(string(candidateRetrievalOutcomeFailure)),
-				LastRetrievalError:        orthancFailureDescription(jobs),
+				LastRetrievalError:        failure,
 				LastRetrievalErrorDetails: marshalOrthancJobs(failedOrthancJobs(jobs)),
 			}, nil
 		}

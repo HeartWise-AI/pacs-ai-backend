@@ -32,8 +32,7 @@ func ExamCompleteGateEnabled() bool {
 // Nothing else makes a short series complete. A PACS that gives no list, an
 // error, a timeout: the series is not complete, and that is never read as
 // "no more images". The move of such a series fails after its attempts, and
-// the exam is not complete; a model that needs only some series
-// (minimum_series) can still run on the complete ones.
+// the exam is not complete.
 type shortSeriesState int
 
 const (
@@ -154,21 +153,6 @@ func (c *instanceListCache) forget() {
 	c.failures = map[string]instanceList{}
 	c.asked = 0
 	c.mu.Unlock()
-}
-
-// highestAnnounced is the highest image count the answers give for a series;
-// false when none gives one.
-func highestAnnounced(remote []types.QueryModalitySeriesAnswersResponse, seriesInstanceUID string) (int, bool) {
-	highest, known := 0, false
-	for _, series := range remote {
-		if strings.TrimSpace(series.SeriesInstanceUID) != seriesInstanceUID {
-			continue
-		}
-		if images, ok := parseDICOMInt(series.NumberOfSeriesRelatedInstances); ok && images >= 0 && (!known || images > highest) {
-			highest, known = images, true
-		}
-	}
-	return highest, known
 }
 
 // announcedStudy is what the modalities asked say of a study.

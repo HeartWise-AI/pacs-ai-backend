@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -261,4 +262,34 @@ func TestReprocessStudiesRecordsBatchOriginEvenForOneStudy(t *testing.T) {
 		require.Equal(t, "reprocess-batch", input.RunOrigin, input.StudyInstanceUID)
 	}
 	require.Empty(t, service.inputs[3].RunOrigin, "the per-study button logs reprocess")
+}
+
+// Fifth review, minor: an error the service wrapped is answered with its
+// code, and one without a code as a server error; the error's own text
+// (which may name internals) is never the code.
+func TestReprocessStudyNeverAnswersAnErrorTextAsTheCode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		code   string
+	}{
+		"a wrapped code":        {fmt.Errorf("cannot verify local study before manual reprocess: %w", errors.New(apiError.DatabaseError)), http.StatusInternalServerError, apiError.DatabaseError},
+		"an error with no code": {errors.New("dial tcp 10.0.0.1:8042: connection refused"), http.StatusInternalServerError, apiError.ServerError},
+		"a wrapped conflict":    {fmt.Errorf("plan: %w", errors.New(apiError.DuplicateRecord)), http.StatusConflict, apiError.DuplicateRecord},
+	} {
+		t.Run(name, func(t *testing.T) {
+			controller := InferenceCommandController{InferenceCommandServiceInterface: &manualProcessingRunService{err: tc.err}}
+			recorder := httptest.NewRecorder()
+
+			controller.ReprocessStudy(recorder, processingRunRequest("1.2.3"))
+
+			require.Equal(t, tc.status, recorder.Code)
+			var response struct {
+				ErrorCode string `json:"errorCode"`
+			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &response))
+			require.Equal(t, tc.code, response.ErrorCode)
+			require.NotContains(t, recorder.Body.String(), "dial tcp")
+		})
+	}
 }

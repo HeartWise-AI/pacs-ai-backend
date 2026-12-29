@@ -1064,3 +1064,30 @@ func TestDispatchSucceedsOnceStudyServiceIsBackAfterNetworkErrors(t *testing.T) 
 	require.Len(t, runRepository.transitions, 1, "the execution is not failed while study-service restarts")
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runRepository.transitions[0].Status)
 }
+
+// Fifth review, blocker 2 (3). An execution that was cancelled between its
+// claim and its sending is not sent; that is no error, and no sending: the
+// claim is given back, never completed as if the model had been started.
+func TestAnExecutionCancelledBeforeItIsSentIsNotCountedAsSent(t *testing.T) {
+	processingRunID := "run-1"
+	runRepository := &processingRunCallbackRunRepository{
+		selectedExecution: entity.InferenceIngestionProcessingJob{
+			ID: "execution-1", ProcessingRunID: &processingRunID, Status: entity.InferenceIngestionProcessingJobStatusCancelled,
+		},
+	}
+	dispatcher := &guardedProcessingDispatcher{}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface:       &guardedDispatchCommandRepository{},
+		InferenceProcessingRunRepositoryInterface: runRepository,
+		ProcessingDispatcherInterface:             dispatcher,
+	}
+	configureReadyInferenceContainer(service)
+	job := entity.InferenceIngestionJob{ID: "ingestion-1", ContainerID: "container-1", ModelName: "model-one"}
+	candidate := entity.InferenceIngestionCandidate{ID: "candidate-1", TenantID: "tenant-a"}
+
+	sent, err := service.runStudyServiceDispatch(job, candidate, processingRunID, "request-1", "", "")
+
+	require.NoError(t, err)
+	require.False(t, sent, "nothing was sent")
+	require.Zero(t, dispatcher.dispatchCalls)
+}

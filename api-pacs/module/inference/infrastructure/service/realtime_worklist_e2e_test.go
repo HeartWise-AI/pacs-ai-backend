@@ -215,13 +215,6 @@ func (state *realtimeWorklistE2EState) ClaimExecutionForDispatch(_ context.Conte
 	if _, held := state.claims[key]; held {
 		return errors.New(apiError.DuplicateRecord)
 	}
-	if data.Early {
-		for _, other := range state.claims {
-			if other.Early && other.CandidateID == data.CandidateID && other.ModelName == data.ModelName {
-				return errors.New(apiError.DuplicateRecord)
-			}
-		}
-	}
 	state.claims[key] = data
 	state.claimed = append(state.claimed, data.ModelName)
 	return nil
@@ -243,21 +236,6 @@ func (state *realtimeWorklistE2EState) ViewerRunActiveForModel(_ context.Context
 	state.claimMu.Lock()
 	defer state.claimMu.Unlock()
 	return state.viewerRunsModelBeforePlan && state.viewerRunsModel[modelName], nil
-}
-
-func (state *realtimeWorklistE2EState) SelectEarlyDispatchClaim(_ context.Context, _, candidateID, modelName string) (repositoryTypes.ExecutionDispatchClaim, error) {
-	state.claimMu.Lock()
-	defer state.claimMu.Unlock()
-	for _, claim := range state.claims {
-		if claim.Early && claim.CandidateID == candidateID && claim.ModelName == modelName {
-			stored := repositoryTypes.ExecutionDispatchClaim{ProcessingRunID: claim.ProcessingRunID, Stage: "early"}
-			if claim.Partial != nil {
-				stored.CompleteSeries, stored.AnnouncedSeries, stored.MinimumSeries = &claim.Partial.CompleteSeries, &claim.Partial.AnnouncedSeries, &claim.Partial.MinimumSeries
-			}
-			return stored, nil
-		}
-	}
-	return repositoryTypes.ExecutionDispatchClaim{}, errors.New(apiError.MissingRecord)
 }
 
 func (state *realtimeWorklistE2EState) MarkCandidateRetrievalQueued(id string) error {

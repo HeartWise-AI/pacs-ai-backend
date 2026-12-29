@@ -8,11 +8,8 @@
 -- sending failed, and may be taken over once it is older than the claim
 -- lifetime (a process that stopped between the claim and the sending).
 --
--- stage: 'final' on a complete exam; 'early' on an exam that is not complete
--- yet, for a model that needs only some series (model facts,
--- input_requirements.minimum_series). An early claim records what the model
--- ran on, counts only: complete_series of announced_series, and the minimum.
--- One early execution at most per candidate and model.
+-- A completed claim is never taken over: the execution was sent. Claims of
+-- runs that ended long ago are removed as new ones are written.
 --
 -- A new table: no existing table changes, so a build that does not know it
 -- keeps reading the others. Written only with EXAM_COMPLETE_GATE_ENABLED on.
@@ -28,17 +25,10 @@ CREATE TABLE IF NOT EXISTS ingestion_dispatch_claims (
     processing_run_id  text        NOT NULL,
     candidate_id       text        NOT NULL,
     model_name         text        NOT NULL,
-    stage              text        NOT NULL DEFAULT 'final' CHECK (stage IN ('early', 'final')),
     claimed_at         timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     dispatched_at      timestamptz,
-    complete_series    integer,
-    announced_series   integer,
-    minimum_series     integer,
     PRIMARY KEY (processing_run_id, candidate_id, model_name)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ingestion_dispatch_claims_one_early
-    ON ingestion_dispatch_claims (tenant_id, candidate_id, model_name)
-    WHERE stage = 'early';
 CREATE INDEX IF NOT EXISTS ingestion_dispatch_claims_study
     ON ingestion_dispatch_claims (tenant_id, study_instance_uid, model_name);
 COMMIT;

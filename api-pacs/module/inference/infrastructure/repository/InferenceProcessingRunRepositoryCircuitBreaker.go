@@ -89,12 +89,6 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ViewerRunActiv
 	})
 }
 
-func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectEarlyDispatchClaim(ctx context.Context, tenantID, candidateID, modelName string) (types.ExecutionDispatchClaim, error) {
-	return withProcessingRunCircuit("select_early_dispatch_claim", func() (types.ExecutionDispatchClaim, error) {
-		return repository.InferenceProcessingRunRepositoryInterface.SelectEarlyDispatchClaim(ctx, tenantID, candidateID, modelName)
-	})
-}
-
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error) {
 	return withProcessingRunCircuit("open_skip_retry_run", func() (types.OpenSkipRetryRunResult, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.OpenSkipRetryRun(ctx, data)

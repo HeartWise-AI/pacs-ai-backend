@@ -151,26 +151,31 @@ func TestDispatchClaimAgainstPostgreSQL(t *testing.T) {
 	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, claim), apiError.DuplicateRecord)
 	require.NoError(t, repository.FinishExecutionDispatch(ctx, claim, false))
 
-	// One early run per candidate and model, whatever the run.
-	_, err = repository.SelectEarlyDispatchClaim(ctx, tenant, "claim-cand", "ModelA")
-	require.EqualError(t, err, apiError.MissingRecord)
-	early := claim
-	early.Early, early.Partial = true, &types.PartialExamRecord{CompleteSeries: 2, AnnouncedSeries: 5, MinimumSeries: 2}
-	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, early))
-	require.NoError(t, repository.FinishExecutionDispatch(ctx, early, true))
-	stored, err := repository.SelectEarlyDispatchClaim(ctx, tenant, "claim-cand", "ModelA")
+	// A completed claim is never taken over, however old: the execution was
+	// sent, and a second sending would run the model twice.
+	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, claim))
+	require.NoError(t, repository.FinishExecutionDispatch(ctx, claim, true))
+	_, err = database.Exec(`UPDATE ingestion_dispatch_claims SET claimed_at = $1 WHERE tenant_id = $2`,
+		now.Add(-DispatchClaimLifetime-time.Hour), tenant)
 	require.NoError(t, err)
-	require.Equal(t, "claim-run-auto", stored.ProcessingRunID)
-	require.NotNil(t, stored.DispatchedAt)
-	require.Equal(t, []int{2, 5, 2}, []int{*stored.CompleteSeries, *stored.AnnouncedSeries, *stored.MinimumSeries})
+	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, claim), apiError.DuplicateRecord, "sent: not claimed again")
+	var dispatched int
+	require.NoError(t, database.Get(&dispatched, `SELECT COUNT(*) FROM ingestion_dispatch_claims WHERE tenant_id = $1 AND dispatched_at IS NOT NULL`, tenant))
+	require.Equal(t, 1, dispatched, "the completed claim is as it was")
+
+	// Claims of runs that ended long ago are removed as new ones are written.
+	_, err = database.Exec(`INSERT INTO ingestion_dispatch_claims (tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name, claimed_at, dispatched_at)
+		VALUES ($1, $2, 'claim-run-old', 'claim-cand', 'ModelA', $3, $3)`, tenant, study, now.AddDate(0, 0, -dispatchClaimRetentionDays-1))
+	require.NoError(t, err)
 	endRun("claim-run-auto")
 	addRun("claim-run-auto-2", "AUTO", "[]", 2)
-	second := early
+	second := claim
 	second.ProcessingRunID = "claim-run-auto-2"
-	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, second), apiError.DuplicateRecord, "a second early run")
-	second.Early, second.Partial = false, nil
-	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, second), "the final run on the complete exam")
+	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, second))
 	require.NoError(t, repository.FinishExecutionDispatch(ctx, second, true))
+	var old int
+	require.NoError(t, database.Get(&old, `SELECT COUNT(*) FROM ingestion_dispatch_claims WHERE processing_run_id = 'claim-run-old'`))
+	require.Zero(t, old)
 
 	// While a viewer run of the model is active, nothing is claimed.
 	active, err := repository.ViewerRunActiveForModel(ctx, tenant, study, "ModelA")

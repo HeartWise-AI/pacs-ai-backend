@@ -294,8 +294,8 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 		run.ID, execution.ID, candidate.ID, job.ID, execution.ModelName, formatEasternTime(pendingSince))
 	go func() {
 		defer liveStudyServiceDispatches.end(key)
-		err := service.runStudyServiceDispatch(job, candidate, run.ID, strings.TrimSpace(candidate.ID), "", "")
-		service.finishDispatchClaim(key, err == nil)
+		sent, err := service.runStudyServiceDispatch(job, candidate, run.ID, strings.TrimSpace(candidate.ID), "", "")
+		service.finishDispatchClaim(key, sent)
 		if err != nil && isPermanentRedispatchError(err) {
 			service.failUndispatchableExecution(run, candidate, job, execution, err)
 		}
@@ -362,13 +362,15 @@ func (service *InferenceCommandService) launchStudyServiceDispatch(
 ) {
 	go func() {
 		defer liveStudyServiceDispatches.end(key)
-		err := service.runStudyServiceDispatch(job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
-		service.finishDispatchClaim(key, err == nil)
+		sent, _ := service.runStudyServiceDispatch(job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
+		service.finishDispatchClaim(key, sent)
 	}()
 }
 
 // runStudyServiceDispatch waits for a dispatch slot, dispatches, and returns
-// the final error after logging it.
+// whether the execution was sent, and the final error after logging it. An
+// execution that is no longer pending (cancelled meanwhile) is not sent and
+// is no error: its claim is given back, never completed.
 func (service *InferenceCommandService) runStudyServiceDispatch(
 	job entity.InferenceIngestionJob,
 	candidate entity.InferenceIngestionCandidate,
@@ -377,7 +379,7 @@ func (service *InferenceCommandService) runStudyServiceDispatch(
 	processingExecutionID string,
 	dispatchIntent types.DispatchStudyIntent,
 	selection ...dispatchSelection,
-) error {
+) (bool, error) {
 	if limiter := service.StudyServiceDispatchSemaphore; limiter != nil {
 		limiter <- struct{}{}
 		defer func() {
@@ -385,7 +387,7 @@ func (service *InferenceCommandService) runStudyServiceDispatch(
 		}()
 	}
 
-	err := service.dispatchRetrievedCandidateToStudyServiceWithExecutionID(
+	sent, err := service.sendCandidateToStudyService(
 		context.Background(), job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent,
 		selection...,
 	)
@@ -397,5 +399,5 @@ func (service *InferenceCommandService) runStudyServiceDispatch(
 			err,
 		)
 	}
-	return err
+	return sent, err
 }

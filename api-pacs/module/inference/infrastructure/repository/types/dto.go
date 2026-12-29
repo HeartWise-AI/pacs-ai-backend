@@ -92,31 +92,6 @@ func ExecutionProcedurePhase(declared string) string {
 // about to be sent.
 type ClaimExecutionForDispatch struct {
 	TenantID, StudyInstanceUID, ProcessingRunID, CandidateID, ModelName string
-	// Early: the exam is not complete; the model runs on the series that
-	// are (Partial says which, in counts). False: the exam is complete.
-	Early   bool
-	Partial *PartialExamRecord
-}
-
-// PartialExamRecord is what an early run ran on, counts only.
-type PartialExamRecord struct {
-	// CompleteSeries the model can take were wholly stored, of
-	// AnnouncedSeries it can take that the PACS announced; MinimumSeries is
-	// what the model needs.
-	CompleteSeries  int `db:"complete_series" json:"completeSeries"`
-	AnnouncedSeries int `db:"announced_series" json:"announcedSeries"`
-	MinimumSeries   int `db:"minimum_series" json:"minimumSeries"`
-}
-
-// ExecutionDispatchClaim is the stored claim of one execution.
-type ExecutionDispatchClaim struct {
-	ProcessingRunID string     `db:"processing_run_id"`
-	Stage           string     `db:"stage"`
-	ClaimedAt       time.Time  `db:"claimed_at"`
-	DispatchedAt    *time.Time `db:"dispatched_at"`
-	CompleteSeries  *int       `db:"complete_series"`
-	AnnouncedSeries *int       `db:"announced_series"`
-	MinimumSeries   *int       `db:"minimum_series"`
 }
 
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.

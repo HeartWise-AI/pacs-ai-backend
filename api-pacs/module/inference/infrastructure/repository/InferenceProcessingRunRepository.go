@@ -706,6 +706,10 @@ const DispatchClaimLifetime = 10 * time.Minute
 
 var dispatchClaimLifetimeSeconds = int(DispatchClaimLifetime / time.Second)
 
+// dispatchClaimRetentionDays is how long a claim is kept: well past the
+// time an automatic run may stay open.
+const dispatchClaimRetentionDays = 60
+
 // ClaimExecutionForDispatch: see the interface. The claim is one statement:
 // the row is inserted, or an expired one is taken over, or nothing changes
 // and the execution is someone else's.
@@ -740,36 +744,28 @@ func (repository *InferenceProcessingRunRepository) ClaimExecutionForDispatch(ct
 	if active > 0 {
 		return errors.New(apiError.RunAlreadyActive)
 	}
-	stage := "final"
-	var completeSeries, announcedSeries, minimumSeries *int
-	if data.Early {
-		stage = "early"
-		// One early run per candidate and model, whatever the run.
-		var others int
-		if err = tx.GetContext(ctx, &others, `
-			SELECT COUNT(*) FROM ingestion_dispatch_claims
-			WHERE tenant_id = $1 AND candidate_id = $2 AND model_name = $3 AND stage = 'early'
-			  AND processing_run_id <> $4
-		`, data.TenantID, data.CandidateID, data.ModelName, data.ProcessingRunID); err != nil {
-			return processingRunError(err)
-		}
-		if others > 0 {
-			return errors.New(apiError.DuplicateRecord)
-		}
-		if data.Partial != nil {
-			completeSeries, announcedSeries, minimumSeries = &data.Partial.CompleteSeries, &data.Partial.AnnouncedSeries, &data.Partial.MinimumSeries
-		}
+	// Claims of runs that ended long ago hold nothing: removed here, a few at
+	// a time, so the table stays as small as the work under way.
+	if _, err = tx.ExecContext(ctx, `
+		DELETE FROM ingestion_dispatch_claims
+		WHERE (processing_run_id, candidate_id, model_name) IN (
+			SELECT processing_run_id, candidate_id, model_name FROM ingestion_dispatch_claims
+			WHERE claimed_at < CURRENT_TIMESTAMP - make_interval(days => $1)
+			LIMIT 200)
+	`, dispatchClaimRetentionDays); err != nil {
+		return processingRunError(err)
 	}
+	// A claim that was completed (the execution was sent) is never taken
+	// over, however old: only one nobody finished, after its lifetime.
 	claimed, err := tx.ExecContext(ctx, `
 		INSERT INTO ingestion_dispatch_claims (
-			tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name, stage,
-			claimed_at, complete_series, announced_series, minimum_series
-		) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, $7, $8, $9)
+			tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name, claimed_at
+		) VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
 		ON CONFLICT (processing_run_id, candidate_id, model_name) DO UPDATE
-		SET claimed_at = CURRENT_TIMESTAMP, dispatched_at = NULL
-		WHERE ingestion_dispatch_claims.claimed_at < CURRENT_TIMESTAMP - make_interval(secs => $10)
-	`, data.TenantID, data.StudyInstanceUID, data.ProcessingRunID, data.CandidateID, data.ModelName, stage,
-		completeSeries, announcedSeries, minimumSeries, dispatchClaimLifetimeSeconds)
+		SET claimed_at = CURRENT_TIMESTAMP
+		WHERE ingestion_dispatch_claims.dispatched_at IS NULL
+		  AND ingestion_dispatch_claims.claimed_at < CURRENT_TIMESTAMP - make_interval(secs => $6)
+	`, data.TenantID, data.StudyInstanceUID, data.ProcessingRunID, data.CandidateID, data.ModelName, dispatchClaimLifetimeSeconds)
 	if err != nil {
 		return processingRunError(err)
 	}
@@ -826,25 +822,6 @@ func (repository *InferenceProcessingRunRepository) ViewerRunActiveForModel(ctx 
 		return false, processingRunError(err)
 	}
 	return active > 0, nil
-}
-
-// SelectEarlyDispatchClaim: see the interface.
-func (repository *InferenceProcessingRunRepository) SelectEarlyDispatchClaim(ctx context.Context, tenantID, candidateID, modelName string) (types.ExecutionDispatchClaim, error) {
-	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
-	if err != nil {
-		return types.ExecutionDispatchClaim{}, processingRunError(err)
-	}
-	defer tx.Rollback()
-	var claim types.ExecutionDispatchClaim
-	err = tx.GetContext(ctx, &claim, `
-		SELECT processing_run_id, stage, claimed_at, dispatched_at, complete_series, announced_series, minimum_series
-		FROM ingestion_dispatch_claims
-		WHERE tenant_id = $1 AND candidate_id = $2 AND model_name = $3 AND stage = 'early'
-	`, tenantID, candidateID, modelName)
-	if errors.Is(err, sql.ErrNoRows) {
-		return types.ExecutionDispatchClaim{}, errors.New(apiError.MissingRecord)
-	}
-	return claim, processingRunError(err)
 }
 
 // diagnosticRunsOnly leaves out the run of another procedure phase than the
