@@ -606,7 +606,8 @@
                 "additionalProperties": false,
                 "required": [
                   "studyInstanceUID",
-                  "language"
+                  "language",
+                  "basis"
                 ],
                 "properties": {
                   "studyInstanceUID": {
@@ -618,6 +619,14 @@
                       "fr",
                       "en"
                     ]
+                  },
+                  "basis": {
+                    "type": "string",
+                    "description": "aiBasis of the sentence in the rendered report"
+                  },
+                  "answers": {
+                    "type": "object",
+                    "description": "The answers the report was rendered with"
                   }
                 }
               }
@@ -648,12 +657,25 @@
                         "written",
                         "refused",
                         "missing_inputs",
+                        "out_of_date",
                         "unavailable",
                         "limited"
                       ]
                     },
                     "text": {
                       "type": "string"
+                    },
+                    "basis": {
+                      "type": "string"
+                    },
+                    "templateVersion": {
+                      "type": "integer"
+                    },
+                    "notIncluded": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
                     },
                     "reason": {
                       "type": "object",

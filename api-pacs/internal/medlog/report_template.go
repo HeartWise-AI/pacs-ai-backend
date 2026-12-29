@@ -25,6 +25,8 @@ const (
 	TemplateDeleted  = "deleted"
 	TemplateShared   = "shared"
 	TemplateUnshared = "unshared"
+	// TemplateAIPromptChanged: the AI fields of a shared template were changed.
+	TemplateAIPromptChanged = "ai_prompt_changed"
 	// TemplateAIField is one request to the chat model for an AI field of a report.
 	TemplateAIField = "ai_field"
 )
@@ -68,7 +70,7 @@ func (r *Recorder) LogReportTemplateIn(ctx context.Context, exec sqlx.ExecerCont
 	}
 	local := map[string]any{"x-template_id": templateID, "x-template_version": event.Version}
 	switch event.Action {
-	case TemplateCreated, TemplateUpdated, TemplateDeleted, TemplateShared, TemplateUnshared:
+	case TemplateCreated, TemplateUpdated, TemplateDeleted, TemplateShared, TemplateUnshared, TemplateAIPromptChanged:
 	case TemplateAIField:
 		switch event.AIFieldOutcome {
 		case "written", "refused", "missing_inputs", "unavailable", "limited":

@@ -34,6 +34,17 @@ func TestReportTemplateEventsNameTheTemplateAndNoUser(t *testing.T) {
 	if encoded, _ := json.Marshal(document); strings.Contains(string(encoded), "user-a") {
 		t.Fatalf("the user is only named by pseudonym: %s", encoded)
 	}
+	// A change of what the model reads in a shared template is an event of its own.
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO medlog_outbox")).
+		WithArgs("t1", RunPrefixReportTemplate+testCohortID, sqlmock.AnyArg(), capture{&source}).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	changed := ReportTemplateEvent{UserID: "user-a", TemplateID: testCohortID, Action: TemplateAIPromptChanged, Version: 4}
+	if err := recorder.LogReportTemplateIn(context.Background(), recorder.DB, "t1", changed, testNow); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(source.(string), `"ai_prompt_changed"`) {
+		t.Fatalf("source = %s", source)
+	}
 	for _, bad := range []ReportTemplateEvent{{UserID: "a", TemplateID: "x", Action: "read"}, {UserID: "a", Action: TemplateShared}} {
 		if recorder.LogReportTemplateIn(context.Background(), recorder.DB, "t1", bad, testNow) == nil {
 			t.Fatalf("%+v must be refused", bad)

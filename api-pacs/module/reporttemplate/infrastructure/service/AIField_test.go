@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -28,42 +29,107 @@ type writer struct {
 	answer   func(FieldRequest) FieldAnswer
 	err      error
 	hold     chan struct{}
+	panics   bool
+	mu       sync.Mutex
 }
 
+// composed answers one sentence of the facts with these numbers (all the facts sent when
+// none is given), joined by the link, as the chat backend does: the structure and the
+// text it wrote from it.
 func composed(link string, numbers ...string) func(FieldRequest) FieldAnswer {
 	return func(request FieldRequest) FieldAnswer {
 		phrases := map[string]string{}
 		for _, fact := range request.Facts {
-			phrases[fact.ID] = asFact(fact.Phrase)
+			phrases[fact.ID] = fact.Phrase
 		}
-		parts := []string{}
-		for _, number := range numbers {
-			parts = append(parts, phrases[number])
+		chosen := numbers
+		if len(chosen) == 0 {
+			for _, fact := range request.Facts {
+				chosen = append(chosen, fact.ID)
+			}
 		}
-		return FieldAnswer{Status: AIFieldWritten, Text: strings.Join(parts, link) + ".", Facts: numbers, PromptVersion: "2",
-			Model: "fake-model-1", InputTokens: 800, OutputTokens: 60}
+		sentence := []entity.AIPart{}
+		for index, number := range chosen {
+			if index > 0 {
+				sentence = append(sentence, entity.AIPart{"text": link})
+			}
+			sentence = append(sentence, entity.AIPart{"fact": number})
+		}
+		return structured(request, sentence)
 	}
+}
+
+// apart answers every fact that was sent, each in its own sentence.
+func apart(request FieldRequest) FieldAnswer {
+	sentences := [][]entity.AIPart{}
+	for _, fact := range request.Facts {
+		sentences = append(sentences, []entity.AIPart{{"fact": fact.ID}})
+	}
+	return structured(request, sentences...)
+}
+
+// structured is the answer of the chat backend for these sentences. Its text is written
+// with the same rules; a structure they refuse has the text of its facts side by side.
+func structured(request FieldRequest, sentences ...[]entity.AIPart) FieldAnswer {
+	phrases := map[string]string{}
+	for _, fact := range request.Facts {
+		phrases[fact.ID] = fact.Phrase
+	}
+	text, used, broken := entity.ComposeAIField(sentences, phrases, request.Language, nil)
+	if broken != "" {
+		for _, sentence := range sentences {
+			for _, part := range sentence {
+				text += entity.AIPhrase(phrases[part["fact"]]) + part["text"]
+				if part["fact"] != "" {
+					used = append(used, part["fact"])
+				}
+			}
+		}
+		text += "."
+	}
+	return FieldAnswer{Status: AIFieldWritten, Text: text, Facts: used, Sentences: sentences, PromptVersion: "3",
+		Model: "fake-model-1", InputTokens: 800, OutputTokens: 60}
 }
 
 func refusal(reason string, detail ...string) func(FieldRequest) FieldAnswer {
 	return func(FieldRequest) FieldAnswer {
-		return FieldAnswer{Status: AIFieldRefused, Reason: reason, Detail: detail, PromptVersion: "2", Model: "fake-model-1", InputTokens: 800, OutputTokens: 40}
+		return FieldAnswer{Status: AIFieldRefused, Reason: reason, Detail: detail, PromptVersion: "3", Model: "fake-model-1", InputTokens: 800, OutputTokens: 40}
 	}
 }
 
 func (stub *writer) Write(ctx context.Context, caller FieldCaller, request FieldRequest) (FieldAnswer, error) {
+	stub.mu.Lock()
 	stub.requests, stub.callers = append(stub.requests, request), append(stub.callers, caller)
-	if stub.hold != nil {
+	answer, hold, err := stub.answer, stub.hold, stub.err
+	stub.mu.Unlock()
+	if stub.panics {
+		panic("the writer broke")
+	}
+	if hold != nil {
 		select {
-		case <-stub.hold:
+		case <-hold:
 		case <-ctx.Done():
 			return FieldAnswer{}, ctx.Err()
 		}
 	}
-	if stub.err != nil {
-		return FieldAnswer{}, stub.err
+	if err != nil {
+		return FieldAnswer{}, err
 	}
-	return stub.answer(request), nil
+	return answer(request), nil
+}
+
+// asked is how many requests reached the chat backend.
+func (stub *writer) asked() int {
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	return len(stub.requests)
+}
+
+// GenerateAIField asks for a field without naming the basis of a report: what a test of
+// the field itself needs. The tests of the basis call the service with a request as the
+// viewer sends it.
+func (f fixture) GenerateAIField(ctx context.Context, actor Actor, id, fieldID, studyInstanceUID, language string) (AIFieldResult, error) {
+	return f.ReportTemplateService.generateAIField(ctx, actor, id, fieldID, AIFieldAsk{StudyInstanceUID: studyInstanceUID, Language: language}, false)
 }
 
 const fieldPrompt = "Conclusion : nombre de vaisseaux atteints, sévérité, catégorie SYNTAX"
@@ -78,7 +144,7 @@ const (
 func aiFixture(t *testing.T, inputs ...string) (fixture, *writer) {
 	t.Helper()
 	t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", "true")
-	fixture, chat := newFixture(t), &writer{answer: composed(" avec ", "F1", "F2")}
+	fixture, chat := newFixture(t), &writer{answer: apart}
 	fixture.Fields = chat
 	if inputs == nil {
 		inputs = []string{"diseased_vessel_count", "syntax_band", "deepcoro-jepa.vessel.lad"}
@@ -86,6 +152,22 @@ func aiFixture(t *testing.T, inputs ...string) (fixture, *writer) {
 	wanted := draft(".conclu", "deepcoro-jepa.vessel.lad")
 	wanted.Content.Sections[0].Content = append(wanted.Content.Sections[0].Content, entity.Item{Type: entity.ItemAI,
 		AI: &entity.AIField{ID: "conclusion", Label: entity.Text{FR: "Conclusion", EN: "Conclusion"}, Prompt: fieldPrompt, Inputs: inputs}})
+	_, err := fixture.Create(context.Background(), member("u1"), wanted)
+	require.NoError(t, err)
+	fixture.log.events, fixture.log.tenants, fixture.stub.resolved = nil, nil, nil
+	return fixture, chat
+}
+
+// aiFixtureChoosing stores a template of u1 that writes these elements, with one AI field
+// that names no input: it reads what the report writes, and the model chooses among it.
+func aiFixtureChoosing(t *testing.T, elements ...string) (fixture, *writer) {
+	t.Helper()
+	t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", "true")
+	fixture, chat := newFixture(t), &writer{answer: apart}
+	fixture.Fields = chat
+	wanted := draft(".conclu", elements...)
+	wanted.Content.Sections[0].Content = append(wanted.Content.Sections[0].Content, entity.Item{Type: entity.ItemAI,
+		AI: &entity.AIField{ID: "conclusion", Label: entity.Text{FR: "Conclusion", EN: "Conclusion"}, Prompt: fieldPrompt}})
 	_, err := fixture.Create(context.Background(), member("u1"), wanted)
 	require.NoError(t, err)
 	fixture.log.events, fixture.log.tenants, fixture.stub.resolved = nil, nil, nil
@@ -101,20 +183,21 @@ func TestTheModelReadsTheRequestAndTheLinesOfTheReportAndNothingElse(t *testing.
 	require.Nil(t, result.Reason)
 	require.Empty(t, result.Missing)
 
-	require.Equal(t, []any{"diseased_vessel_count", "syntax_band", "deepcoro-jepa.vessel.lad"}, fixture.stub.resolved[0]["elements"])
+	// The report is read as Render reads it; the model gets the elements of the field only.
+	require.Equal(t, []any{"deepcoro-jepa.vessel.lad", "diseased_vessel_count", "syntax_band"}, fixture.stub.resolved[0]["elements"])
 	require.Len(t, chat.requests, 1)
 	sent := chat.requests[0]
 	require.Equal(t, "fr", sent.Language)
 	require.Equal(t, fieldPrompt, sent.Request)
 	require.Len(t, sent.Facts, 3)
-	require.Equal(t, FieldFact{ID: "F1", Phrase: vesselsFR}, sent.Facts[0])
+	require.Equal(t, FieldFact{ID: "F1", Phrase: vesselsFR, Required: true}, sent.Facts[0], "a field that names its inputs states each of them")
 	require.True(t, strings.HasPrefix(sent.Facts[1].Phrase, "Score SYNTAX estimé (gauche + droite) : élevé (≥ 33)"), sent.Facts[1].Phrase)
 	require.True(t, strings.HasPrefix(sent.Facts[2].Phrase, "IVA : "), sent.Facts[2].Phrase)
 	require.Contains(t, sent.Facts[2].Phrase, "sévère ~80 %")
-	// The text is the facts, word for word, and the linking word of the model.
-	require.Equal(t, vesselsFR+" avec "+asFact(sent.Facts[1].Phrase)+".", result.Text)
-	// Only the facts in the text are its sources.
-	require.Len(t, result.Sources, 2)
+	// The text is the facts, word for word, in the order of the model.
+	require.Equal(t, vesselsFR+". "+entity.AIPhrase(sent.Facts[1].Phrase)+". "+entity.AIPhrase(sent.Facts[2].Phrase)+".", result.Text)
+	require.Empty(t, result.NotIncluded)
+	require.Len(t, result.Sources, 3)
 	require.Equal(t, entity.SourceRule, result.Sources[0].Kind)
 	require.Equal(t, "DeepCORO-SYNTAX", result.Sources[1].ModelName)
 
@@ -137,10 +220,10 @@ func TestTheModelReadsTheRequestAndTheLinesOfTheReportAndNothingElse(t *testing.
 	require.True(t, strings.HasPrefix(chat.requests[1].Facts[2].Phrase, "LAD: "))
 
 	require.Equal(t, []medlog.ReportTemplateEvent{
-		{UserID: "u1", TemplateID: storedID, Action: medlog.TemplateAIField, Version: 1, AIFieldOutcome: "written", AIFieldInputs: 3, AIFieldUsed: 2,
-			AIFieldLanguage: "fr", AIFieldRules: "2", AIFieldModel: "fake-model-1", AIFieldTokensIn: 800, AIFieldTokensOut: 60},
-		{UserID: "u1", TemplateID: storedID, Action: medlog.TemplateAIField, Version: 1, AIFieldOutcome: "written", AIFieldInputs: 3, AIFieldUsed: 2,
-			AIFieldLanguage: "en", AIFieldRules: "2", AIFieldModel: "fake-model-1", AIFieldTokensIn: 800, AIFieldTokensOut: 60},
+		{UserID: "u1", TemplateID: storedID, Action: medlog.TemplateAIField, Version: 1, AIFieldOutcome: "written", AIFieldInputs: 3, AIFieldUsed: 3,
+			AIFieldLanguage: "fr", AIFieldRules: "3", AIFieldModel: "fake-model-1", AIFieldTokensIn: 800, AIFieldTokensOut: 60},
+		{UserID: "u1", TemplateID: storedID, Action: medlog.TemplateAIField, Version: 1, AIFieldOutcome: "written", AIFieldInputs: 3, AIFieldUsed: 3,
+			AIFieldLanguage: "en", AIFieldRules: "3", AIFieldModel: "fake-model-1", AIFieldTokensIn: 800, AIFieldTokensOut: 60},
 	}, fixture.log.events)
 	require.Equal(t, []string{"t1", "t1"}, fixture.log.tenants)
 }
@@ -161,7 +244,7 @@ func TestAValueIsOnlyInsideItsLineAndAMissingResultIsNamedToTheUserNotToTheModel
 	chat.answer = composed("", "F1")
 	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 	require.NoError(t, err)
-	require.Equal(t, []FieldFact{{ID: "F1", Phrase: "Score SYNTAX estimé : 46,1 points"}}, chat.requests[0].Facts,
+	require.Equal(t, []FieldFact{{ID: "F1", Phrase: "Score SYNTAX estimé : 46,1 points", Required: true}}, chat.requests[0].Facts,
 		"an element the field does not read is never sent, and a missing result is not a fact")
 	require.Equal(t, AIFieldWritten, result.State)
 	require.Equal(t, "Score SYNTAX estimé : 46,1 points.", result.Text)
@@ -188,7 +271,7 @@ func TestWithoutAnyResultTheModelIsNotAskedAndTheFieldSaysWhatIsMissing(t *testi
 }
 
 func TestTheCautionsAndThePredictedMarkOfAFactTravelWithTheText(t *testing.T) {
-	fixture, chat := aiFixture(t, "lvef", "syntax_band")
+	fixture, chat := aiFixtureChoosing(t, "lvef", "syntax_band")
 	fixture.stub.answer = `{"studyInstanceUID":"1.2.3","elements":[
 		{"id":"lvef","label":{"fr":"Physiologie de l'IVA","en":"LAD physiology"},"state":"assessed","concept":"coronary_lad_physiology",
 		 "sentence":{"fr":"FFR prédite de l'IVA : 0,76.","en":"Predicted LAD FFR: 0.76."},"origin":"model",
@@ -203,6 +286,10 @@ func TestTheCautionsAndThePredictedMarkOfAFactTravelWithTheText(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "FFR prédite de l'IVA : 0,76.", result.Text, "the value is the report's: no digit of it can change")
 	require.True(t, result.Predicted)
+	// What the model read and left out is named to the user.
+	require.Len(t, result.NotIncluded, 1)
+	require.Equal(t, "syntax_band", result.NotIncluded[0].Element)
+	require.Equal(t, "Estimated SYNTAX score", result.NotIncluded[0].Label.EN)
 	require.Equal(t, []entity.Text{{FR: "Prédiction à partir des images : ne remplace pas une mesure invasive.", EN: "Predicted from the images: does not replace an invasive measurement."}}, result.Cautions)
 
 	// A fact that is not in the text does not lend its caution, and a refused field has none.
@@ -263,7 +350,7 @@ func TestFreeTextIsNamedToTheUserAndNeverLoggedOrShownAsTheField(t *testing.T) {
 	require.Equal(t, AIFieldRefused, result.State)
 	require.Empty(t, result.Text)
 	require.Equal(t, "Texte refusé : texte libre non autorisé : « recommend », « urgent cabg », « pas ».", result.Reason.FR)
-	require.Equal(t, "Text refused: free text is not allowed: « recommend », « urgent cabg », « pas ».", result.Reason.EN)
+	require.Equal(t, `Text refused: free text is not allowed: "recommend", "urgent cabg", "pas".`, result.Reason.EN)
 	logged, err := json.Marshal(fixture.log.events)
 	require.NoError(t, err)
 	for _, never := range []string{"recommend", "cabg", "pas"} {
@@ -275,44 +362,91 @@ func TestFreeTextIsNamedToTheUserAndNeverLoggedOrShownAsTheField(t *testing.T) {
 	require.Equal(t, "Texte refusé : texte libre non autorisé.", result.Reason.FR)
 }
 
-func TestATextThatIsNotMadeOfTheFactsSentIsNotShown(t *testing.T) {
-	for name, answer := range map[string]FieldAnswer{
-		"a digit changed":      {Status: AIFieldWritten, Text: "Maladie coronarienne de 2 vaisseaux avec atteinte du tronc commun.", Facts: []string{"F1"}},
-		"a fact never sent":    {Status: AIFieldWritten, Text: vesselsFR + ".", Facts: []string{"F9"}},
-		"a fact named twice":   {Status: AIFieldWritten, Text: vesselsFR + " et " + vesselsFR + ".", Facts: []string{"F1", "F1"}},
-		"facts out of order":   {Status: AIFieldWritten, Text: vesselsFR + ".", Facts: []string{"F2", "F1"}},
-		"a negation before it": {Status: AIFieldWritten, Text: "Pas de " + strings.ToLower(vesselsFR) + ".", Facts: []string{"F1"}},
+// The second review: the first check looked for the facts in the text and at nothing
+// before, between or after them. Each of these answers of a chat backend that let its own
+// rules slip was shown; none is now, whatever text the chat backend wrote.
+func TestWhatTheChatBackendAnswersIsCheckedAgainHereAndTheTextIsWrittenHere(t *testing.T) {
+	part := func(kind, value string) entity.AIPart { return entity.AIPart{kind: value} }
+	for name, sentences := range map[string][][]entity.AIPart{
+		"a negation before a fact":      {{part("text", "Pas de "), part("fact", "F1")}, {part("fact", "F2")}, {part("fact", "F3")}},
+		"a negation between two facts":  {{part("fact", "F1"), part("text", " sans "), part("fact", "F3")}, {part("fact", "F2")}},
+		"advice after the last fact":    {{part("fact", "F1"), part("text", ". Recommander un pontage")}, {part("fact", "F2")}, {part("fact", "F3")}},
+		"a digit after a fact":          {{part("fact", "F1"), part("text", "0 et "), part("fact", "F3")}, {part("fact", "F2")}},
+		"markup":                        {{part("text", "<b>Conclusion</b> : "), part("fact", "F1")}, {part("fact", "F2")}, {part("fact", "F3")}},
+		"a direction mark":              {{part("text", "Conclusion\u202e : "), part("fact", "F1")}, {part("fact", "F2")}, {part("fact", "F3")}},
+		"a zero-width space":            {{part("fact", "F1"), part("text", " e\u200bt "), part("fact", "F3")}, {part("fact", "F2")}},
+		"a fact never sent":             {{part("fact", "F1")}, {part("fact", "F2")}, {part("fact", "F3")}, {part("fact", "F9")}},
+		"a fact twice":                  {{part("fact", "F1")}, {part("fact", "F2")}, {part("fact", "F3")}, {part("fact", "F1")}},
+		"a negative fact with another":  {{part("fact", "F1"), part("text", " et "), part("fact", "F2")}, {part("fact", "F3")}},
+		"a fact of the field left out":  {{part("fact", "F1")}, {part("fact", "F3")}},
+		"only the reassuring fact kept": {{part("fact", "F3")}},
+		"an opener in a later sentence": {{part("fact", "F1")}, {part("text", "Au total : "), part("fact", "F2")}, {part("fact", "F3")}},
 	} {
 		fixture, chat := aiFixture(t)
-		given := answer
-		chat.answer = func(FieldRequest) FieldAnswer { return given }
+		given := sentences
+		chat.answer = func(request FieldRequest) FieldAnswer { return structured(request, given...) }
 		result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 		require.NoError(t, err)
 		require.Equal(t, AIFieldUnavailable, result.State, name)
 		require.Empty(t, result.Text, name)
-		require.Equal(t, "text_not_from_facts", fixture.log.events[0].AIFieldReason)
+		require.Empty(t, result.Sources, name)
+		require.Equal(t, "text_not_from_facts", fixture.log.events[0].AIFieldReason, name)
+		require.Zero(t, fixture.log.events[0].AIFieldUsed, name)
 	}
-}
 
-func TestAFactThatOpensASentenceMayHaveItsCapital(t *testing.T) {
-	fixture, chat := aiFixture(t, "syntax_band")
-	fixture.stub.answer = `{"studyInstanceUID":"1.2.3","elements":[{"id":"syntax_band","state":"assessed",
-		"sentence":{"fr":"score SYNTAX estimé élevé.","en":"high estimated SYNTAX score."},"origin":"rule"}]}`
-	chat.answer = func(FieldRequest) FieldAnswer {
-		return FieldAnswer{Status: AIFieldWritten, Text: "Score SYNTAX estimé élevé.", Facts: []string{"F1"}}
+	// A text of the chat backend that is not the text of its own structure is not shown either:
+	// a digit changed, a capital given to a fact, a word added.
+	for name, tamper := range map[string]func(string) string{
+		"a digit changed":       func(text string) string { return strings.Replace(text, "3 vaisseaux", "2 vaisseaux", 1) },
+		"a word added":          func(text string) string { return "Pas de " + text },
+		"a capital in a fact":   func(text string) string { return strings.Replace(text, "avec atteinte", "Avec atteinte", 1) },
+		"a sentence added":      func(text string) string { return text + " Recommander un pontage." },
+		"a space that is not 1": func(text string) string { return strings.Replace(text, ". ", ".  ", 1) },
+	} {
+		fixture, chat := aiFixture(t)
+		change := tamper
+		chat.answer = func(request FieldRequest) FieldAnswer {
+			answer := apart(request)
+			answer.Text = change(answer.Text)
+			return answer
+		}
+		result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+		require.NoError(t, err)
+		require.Equal(t, AIFieldUnavailable, result.State, name)
+		require.Empty(t, result.Text, name)
+	}
+
+	// The text that is shown is written here, from the facts that were sent.
+	fixture, chat := aiFixture(t)
+	chat.answer = func(request FieldRequest) FieldAnswer {
+		return structured(request, []entity.AIPart{part("text", "conclusion:"), part("fact", "F1")}, []entity.AIPart{part("fact", "F3")}, []entity.AIPart{part("fact", "F2")})
 	}
 	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 	require.NoError(t, err)
-	require.Equal(t, "score SYNTAX estimé élevé", chat.requests[0].Facts[0].Phrase)
 	require.Equal(t, AIFieldWritten, result.State)
-	require.Equal(t, "Score SYNTAX estimé élevé.", result.Text)
-	// Any other change of the fact is not the fact.
-	chat.answer = func(FieldRequest) FieldAnswer {
-		return FieldAnswer{Status: AIFieldWritten, Text: "Score SYNTAX estimé Élevé.", Facts: []string{"F1"}}
+	require.True(t, strings.HasPrefix(result.Text, "Conclusion : "+vesselsFR+". IVA : "), result.Text)
+	require.Equal(t, 3, fixture.log.events[0].AIFieldUsed)
+}
+
+func TestAFactKeepsItsFirstLetter(t *testing.T) {
+	fixture, chat := aiFixture(t, "syntax_band")
+	fixture.stub.answer = `{"studyInstanceUID":"1.2.3","elements":[{"id":"syntax_band","state":"assessed",
+		"sentence":{"fr":"aVR : sus-décalage présent.","en":"aVR: ST elevation present."},"origin":"rule"}]}`
+	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+	require.NoError(t, err)
+	require.Equal(t, "aVR : sus-décalage présent", chat.requests[0].Facts[0].Phrase)
+	require.Equal(t, AIFieldWritten, result.State)
+	require.Equal(t, "aVR : sus-décalage présent.", result.Text)
+	// A chat backend that gives it a capital is not believed.
+	chat.answer = func(request FieldRequest) FieldAnswer {
+		answer := apart(request)
+		answer.Text = "AVR : sus-décalage présent."
+		return answer
 	}
 	result, err = fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 	require.NoError(t, err)
 	require.Equal(t, AIFieldUnavailable, result.State)
+	require.Empty(t, result.Text)
 }
 
 func TestAModelThatDoesNotAnswerOrAUseThatCannotBeLoggedLeavesTheFieldEmpty(t *testing.T) {
@@ -332,7 +466,7 @@ func TestAModelThatDoesNotAnswerOrAUseThatCannotBeLoggedLeavesTheFieldEmpty(t *t
 		fixture, chat = aiFixture(t)
 		code := reason
 		chat.answer = func(FieldRequest) FieldAnswer {
-			return FieldAnswer{Status: AIFieldUnavailable, Reason: code, PromptVersion: "2", Model: "fake-model-1"}
+			return FieldAnswer{Status: AIFieldUnavailable, Reason: code, PromptVersion: "3", Model: "fake-model-1"}
 		}
 		result, err = fixture.GenerateAIField(ctx, member("u1"), storedID, "conclusion", study, "en")
 		require.NoError(t, err)
@@ -358,12 +492,13 @@ func TestAModelThatDoesNotAnswerOrAUseThatCannotBeLoggedLeavesTheFieldEmpty(t *t
 	require.Empty(t, result.Sources)
 	require.Empty(t, result.Cautions)
 
-	fixture, _ = aiFixture(t)
+	fixture, chat = aiFixture(t)
 	fixture.Audit = nil
 	result, err = fixture.GenerateAIField(ctx, member("u1"), storedID, "conclusion", study, "fr")
 	require.NoError(t, err)
 	require.Equal(t, AIFieldUnavailable, result.State)
 	require.Empty(t, result.Text)
+	require.Empty(t, chat.requests, "a use that cannot be logged is not made: the model reads nothing")
 }
 
 func TestAUseIsLoggedWhenTheRequestOfTheUserEndsWhileTheModelWrites(t *testing.T) {
@@ -376,7 +511,7 @@ func TestAUseIsLoggedWhenTheRequestOfTheUserEndsWhileTheModelWrites(t *testing.T
 		require.NoError(t, err)
 		done <- result
 	}()
-	require.Eventually(t, func() bool { return len(chat.requests) == 1 }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return chat.asked() == 1 }, 2*time.Second, 5*time.Millisecond)
 	cancel() // the browser left
 	result := <-done
 	require.Equal(t, AIFieldUnavailable, result.State)
@@ -407,7 +542,7 @@ func TestAUserHasTwoFieldsInFlightAndTheChatBackendsLimitsAreStates(t *testing.T
 			_, _ = fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 		}()
 	}
-	require.Eventually(t, func() bool { return len(chat.requests) == MaxAIFieldsInFlight }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return chat.asked() == MaxAIFieldsInFlight }, 2*time.Second, 5*time.Millisecond)
 	_, err := fixture.Share(context.Background(), member("u1"), storedID, true)
 	require.NoError(t, err)
 	fixture.log.events = nil
@@ -424,7 +559,7 @@ func TestAUserHasTwoFieldsInFlightAndTheChatBackendsLimitsAreStates(t *testing.T
 		_, _ = fixture.GenerateAIField(context.Background(), member("u2"), storedID, "conclusion", study, "fr")
 		close(done)
 	}()
-	require.Eventually(t, func() bool { return len(chat.requests) == MaxAIFieldsInFlight+1 }, 2*time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return chat.asked() == MaxAIFieldsInFlight+1 }, 2*time.Second, 5*time.Millisecond)
 	close(chat.hold)
 	running.Wait()
 	<-done
@@ -541,8 +676,9 @@ func TestAFieldWithoutInputsReadsTheVisibleSectionsOnly(t *testing.T) {
 	fixture.stub.resolved = nil
 	_, err = fixture.GenerateAIField(ctx, member("u1"), storedID, "conclusion", study, "fr")
 	require.NoError(t, err)
-	require.Equal(t, []any{"deepcoro-jepa.vessel.lad"}, fixture.stub.resolved[0]["elements"], "the element of the hidden section is not read")
-	require.Len(t, chat.requests[0].Facts, 1)
+	require.Len(t, chat.requests[0].Facts, 1, "the element of the hidden section is not read")
+	require.True(t, strings.HasPrefix(chat.requests[0].Facts[0].Phrase, "IVA : "))
+	require.False(t, chat.requests[0].Facts[0].Required, "a field that reads the whole report chooses")
 	// A field of a hidden section is not part of the report.
 	_, err = fixture.GenerateAIField(ctx, member("u1"), storedID, "unseen", study, "fr")
 	require.EqualError(t, err, apiError.MissingRecord)
@@ -636,7 +772,7 @@ func TestTheChatBackendIsCalledWithTheServiceTokenForAUserOfAWorkspace(t *testin
 	var header http.Header
 	var body map[string]any
 	status := http.StatusOK
-	answer := `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"promptVersion":"2","model":"claude-fable-5-2","inputTokens":812,"outputTokens":64}`
+	answer := `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[[{"fact":"F1"}]],"promptVersion":"3","model":"claude-fable-5-2","inputTokens":812,"outputTokens":64}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		header = r.Header.Clone()
 		require.Equal(t, "/template-ai-fields/generate", r.URL.Path)
@@ -647,15 +783,16 @@ func TestTheChatBackendIsCalledWithTheServiceTokenForAUserOfAWorkspace(t *testin
 	defer server.Close()
 	chat := &ChatFieldWriter{BaseURL: server.URL + "/", Client: &http.Client{Transport: tokenTransport{server.Client().Transport}}}
 	caller := FieldCaller{TenantID: "t1", UserID: "u1"}
-	request := FieldRequest{Language: "fr", Request: "Conclusion", Facts: []FieldFact{{ID: "F1", Phrase: "FEVG : ~35 %"}}}
+	request := FieldRequest{Language: "fr", Request: "Conclusion", Facts: []FieldFact{{ID: "F1", Phrase: "FEVG : ~35 %", Required: true}, {ID: "F2", Phrase: "Dominance : droite"}}}
 	written, err := chat.Write(context.Background(), caller, request)
 	require.NoError(t, err)
-	require.Equal(t, FieldAnswer{Status: "written", Text: "FEVG : ~35 %.", Facts: []string{"F1"}, PromptVersion: "2", Model: "claude-fable-5-2", InputTokens: 812, OutputTokens: 64}, written)
+	require.Equal(t, FieldAnswer{Status: "written", Text: "FEVG : ~35 %.", Facts: []string{"F1"}, Sentences: [][]entity.AIPart{{{"fact": "F1"}}}, PromptVersion: "3", Model: "claude-fable-5-2", InputTokens: 812, OutputTokens: 64}, written)
 	require.Equal(t, "synthetic-token", header.Get("X-Service-Token"))
 	require.Equal(t, "u1", header.Get("X-Pacs-User-Id"))
 	require.Equal(t, "t1", header.Get("X-Pacs-Tenant-Id"))
 	require.Empty(t, header.Get("Authorization"))
-	require.Equal(t, map[string]any{"language": "fr", "request": "Conclusion", "facts": []any{map[string]any{"id": "F1", "phrase": "FEVG : ~35 %"}}}, body)
+	require.Equal(t, map[string]any{"language": "fr", "request": "Conclusion", "facts": []any{map[string]any{"id": "F1", "phrase": "FEVG : ~35 %", "required": true},
+		map[string]any{"id": "F2", "phrase": "Dominance : droite"}}}, body)
 
 	// Answers of the chat backend that are states.
 	for _, state := range []struct {
@@ -663,9 +800,9 @@ func TestTheChatBackendIsCalledWithTheServiceTokenForAUserOfAWorkspace(t *testin
 		answer string
 		want   FieldAnswer
 	}{
-		{http.StatusOK, `{"status":"refused","reason":"free_text_not_allowed","detail":["recommend"],"text":"Recommend CABG.","facts":["F1"],"promptVersion":"2","model":"m","inputTokens":1,"outputTokens":2}`,
-			FieldAnswer{Status: "refused", Reason: "free_text_not_allowed", Detail: []string{"recommend"}, PromptVersion: "2", Model: "m", InputTokens: 1, OutputTokens: 2}},
-		{http.StatusOK, `{"status":"unavailable","reason":"timeout","promptVersion":"2","model":"m"}`, FieldAnswer{Status: "unavailable", Reason: "timeout", PromptVersion: "2", Model: "m"}},
+		{http.StatusOK, `{"status":"refused","reason":"free_text_not_allowed","detail":["recommend"],"text":"Recommend CABG.","facts":["F1"],"promptVersion":"3","model":"m","inputTokens":1,"outputTokens":2}`,
+			FieldAnswer{Status: "refused", Reason: "free_text_not_allowed", Detail: []string{"recommend"}, PromptVersion: "3", Model: "m", InputTokens: 1, OutputTokens: 2}},
+		{http.StatusOK, `{"status":"unavailable","reason":"timeout","promptVersion":"3","model":"m"}`, FieldAnswer{Status: "unavailable", Reason: "timeout", PromptVersion: "3", Model: "m"}},
 		{http.StatusTooManyRequests, `{"detail":{"error":"limited","code":"workspace_daily","retryAfter":40000}}`, FieldAnswer{Status: "limited", Reason: "workspace_daily"}},
 		{http.StatusUnprocessableEntity, `{"detail":{"error":"identifier","types":["mrn"]}}`, FieldAnswer{Status: "refused", Reason: "identifier"}},
 	} {
@@ -684,15 +821,19 @@ func TestTheChatBackendIsCalledWithTheServiceTokenForAUserOfAWorkspace(t *testin
 		{http.StatusOK, `{"status":"done","text":"x"}`},
 		{http.StatusOK, `{"status":"written","text":"` + strings.Repeat("x", fieldAnswerMaxBytes) + `"}`},
 		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":[]}`},
-		{http.StatusOK, `{"status":"written","text":"  ","facts":["F1"]}`},
-		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"reason":"no_answer"}`},
+		{http.StatusOK, `{"status":"written","text":"  ","facts":["F1"],"sentences":[[{"fact":"F1"}]]}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[[{"fact":"F1"}]],"reason":"no_answer"}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"]}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[]}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[["F1"]]}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[[{"fact":1}]]}`},
 		{http.StatusOK, `{"status":"refused"}`},
 		{http.StatusOK, `{"status":"refused","reason":"the model wrote: recommend CABG"}`},
-		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"promptVersion":"version two, see notes"}`},
-		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"promptVersion":"` + strings.Repeat("9", 40000) + `"}`},
-		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"model":"a model\nwith a line"}`},
-		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"inputTokens":-1}`},
-		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"outputTokens":99999999999}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[[{"fact":"F1"}]],"promptVersion":"version two, see notes"}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[[{"fact":"F1"}]],"promptVersion":"` + strings.Repeat("9", 40000) + `"}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[[{"fact":"F1"}]],"model":"a model\nwith a line"}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[[{"fact":"F1"}]],"inputTokens":-1}`},
+		{http.StatusOK, `{"status":"written","text":"FEVG : ~35 %.","facts":["F1"],"sentences":[[{"fact":"F1"}]],"outputTokens":99999999999}`},
 		{http.StatusTooManyRequests, `{"detail":{"error":"limited","code":"not a code"}}`},
 		{http.StatusUnprocessableEntity, `{"detail":{"error":"invalid_request","fields":["facts"]}}`},
 	} {
@@ -719,7 +860,7 @@ func TestAChatBackendThatIsTooSlowLeavesTheFieldEmptyAndIsLogged(t *testing.T) {
 		case <-release:
 		case <-r.Context().Done():
 		}
-		_, _ = io.WriteString(w, `{"status":"written","text":"Maladie de 3 vaisseaux.","facts":["F1"],"promptVersion":"2"}`)
+		_, _ = io.WriteString(w, `{"status":"written","text":"Maladie de 3 vaisseaux.","facts":["F1"],"sentences":[[{"fact":"F1"}]],"promptVersion":"3"}`)
 	}))
 	defer server.Close()
 	defer close(release)
@@ -748,4 +889,231 @@ func TestAChatBackendThatIsTooSlowLeavesTheFieldEmptyAndIsLogged(t *testing.T) {
 	require.Equal(t, AIFieldUnavailable, result.State)
 	require.Len(t, fixture.log.events, 1)
 	require.Equal(t, "request_ended", fixture.log.events[0].AIFieldReason)
+}
+
+// aiBasisOf renders the report as the viewer does and returns the basis of the field in it.
+func aiBasisOf(t *testing.T, fixture fixture, actor Actor, answers map[string]entity.Answer) string {
+	t.Helper()
+	report, err := fixture.Render(context.Background(), actor, storedID, study, answers)
+	require.NoError(t, err)
+	for _, section := range report.Sections {
+		for _, sentence := range section.Sentences {
+			if sentence.AIField == "conclusion" {
+				require.Len(t, sentence.AIBasis, 32)
+				return sentence.AIBasis
+			}
+		}
+	}
+	return ""
+}
+
+// The second review: the field was written from whatever the exam held when the request
+// arrived, not from the report the user was looking at.
+func TestAFieldIsWrittenOnlyForTheReportTheUserIsLookingAt(t *testing.T) {
+	ctx := context.Background()
+	fixture, chat := aiFixture(t)
+	basis := aiBasisOf(t, fixture, member("u1"), nil)
+	fixture.log.events = nil
+	ask := AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: basis}
+	result, err := fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", ask)
+	require.NoError(t, err)
+	require.Equal(t, AIFieldWritten, result.State)
+	require.Equal(t, basis, result.Basis, "the text names what it is written from")
+	require.Equal(t, 1, result.TemplateVersion)
+	// The same report in English: the same basis.
+	ask.Language = "en"
+	result, err = fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", ask)
+	require.NoError(t, err)
+	require.Equal(t, AIFieldWritten, result.State)
+	require.Len(t, chat.requests, 2)
+	require.Len(t, fixture.log.events, 2)
+
+	// No basis, or the basis of another report: the model is not asked, nothing is logged as a use.
+	for _, stale := range []string{"", "0123456789abcdef0123456789abcdef", basis[:31], basis + " "} {
+		result, err = fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: stale})
+		require.NoError(t, err)
+		require.Equal(t, AIFieldOutOfDate, result.State, stale)
+		require.Empty(t, result.Text)
+		require.Equal(t, "The report has changed since it was displayed. Refresh the report, then generate this field.", result.Reason.EN)
+		require.Equal(t, basis, result.Basis)
+	}
+	require.Len(t, chat.requests, 2)
+	require.Len(t, fixture.log.events, 2)
+
+	// A new run of a model ended while the report was open: the report on screen is of the run before.
+	fixture.stub.newerRun = `null`
+	facts, err := os.ReadFile("../../domain/entity/testdata/three-vessels-left-main.json")
+	require.NoError(t, err)
+	for name, change := range map[string][2]string{
+		"another run":   {`"jobId": "`, `"jobId": "invented-later-`},
+		"another value": {"~80", "~90"},
+	} {
+		require.Contains(t, string(facts), change[0], name)
+		fixture.stub.answer = strings.ReplaceAll(string(facts), change[0], change[1])
+		result, err = fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: basis})
+		require.NoError(t, err)
+		require.Equal(t, AIFieldOutOfDate, result.State, name)
+		require.NotEqual(t, basis, result.Basis, name)
+		// The report rendered again names the new basis, and the field is written for it.
+		again := aiBasisOf(t, fixture, member("u1"), nil)
+		require.Equal(t, result.Basis, again, name)
+		result, err = fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: again})
+		require.NoError(t, err)
+		require.Equal(t, AIFieldWritten, result.State, name)
+	}
+	fixture.stub.answer = ""
+	require.Equal(t, basis, aiBasisOf(t, fixture, member("u1"), nil))
+
+	// Another version of the template: the request of the field may have changed.
+	template, err := fixture.Get(ctx, member("u1"), storedID)
+	require.NoError(t, err)
+	_, err = fixture.Update(ctx, member("u1"), storedID, Draft{Name: entity.Text{FR: "Autre nom"}, DotPhrase: template.DotPhrase, Content: *template.Content, Version: 1})
+	require.NoError(t, err)
+	asked := len(chat.requests)
+	result, err = fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: basis})
+	require.NoError(t, err)
+	require.Equal(t, AIFieldOutOfDate, result.State)
+	require.Equal(t, 2, result.TemplateVersion)
+	require.Len(t, chat.requests, asked)
+}
+
+func TestAFieldReadsTheSectionsTheAnswersOfTheReportKeep(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", "true")
+	fixture, chat := newFixture(t), &writer{answer: apart}
+	fixture.Fields = chat
+	wanted := draft(".conclu", "deepcoro-jepa.vessel.lad")
+	wanted.Content.Sections[0].Content = append(wanted.Content.Sections[0].Content, entity.Item{Type: entity.ItemAI,
+		AI: &entity.AIField{ID: "conclusion", Label: entity.Text{FR: "Conclusion", EN: "Conclusion"}, Prompt: fieldPrompt}})
+	wanted.Content.Questions = []entity.Question{{ID: "with_count", Label: entity.Text{FR: "Nombre de vaisseaux", EN: "Vessel count"},
+		Options: []entity.Option{{ID: "yes", Label: entity.Text{FR: "oui", EN: "yes"}}, {ID: "no", Label: entity.Text{FR: "non", EN: "no"}}}}}
+	wanted.Content.Sections = append(wanted.Content.Sections, entity.Section{ID: "count", Title: entity.Text{FR: "Étendue", EN: "Extent"},
+		ShowIf:  &entity.Condition{Question: "with_count", In: []string{"yes"}},
+		Content: []entity.Item{{Type: entity.ItemElement, Element: "diseased_vessel_count"}}})
+	_, err := fixture.Create(ctx, member("u1"), wanted)
+	require.NoError(t, err)
+
+	no, yes := map[string]entity.Answer{"with_count": {Option: "no"}}, map[string]entity.Answer{"with_count": {Option: "yes"}}
+	without, with := aiBasisOf(t, fixture, member("u1"), no), aiBasisOf(t, fixture, member("u1"), yes)
+	require.NotEqual(t, without, with, "another answer is another report")
+	result, err := fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: without, Answers: no})
+	require.NoError(t, err)
+	require.Equal(t, AIFieldWritten, result.State)
+	require.Len(t, chat.requests[0].Facts, 1, "the section the report leaves out is not read")
+	require.NotContains(t, result.Text, "vaisseaux")
+	result, err = fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: with, Answers: yes})
+	require.NoError(t, err)
+	require.Equal(t, AIFieldWritten, result.State)
+	require.Len(t, chat.requests[1].Facts, 2)
+	require.Contains(t, result.Text, vesselsFR)
+	// The basis of one report with the answers of the other is out of date, and answers that
+	// are not those of the template are refused.
+	result, err = fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: without, Answers: yes})
+	require.NoError(t, err)
+	require.Equal(t, AIFieldOutOfDate, result.State)
+	_, err = fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: study, Language: "fr", Basis: with,
+		Answers: map[string]entity.Answer{"with_count": {Option: "maybe"}}})
+	require.Error(t, err)
+	require.Len(t, chat.requests, 2)
+}
+
+// The second review: any owner could change the request of an AI field of a template the
+// whole workspace uses, without the right to publish and without a trace.
+func TestChangingTheAIFieldOfASharedTemplateIsPublishingAndIsLogged(t *testing.T) {
+	ctx := context.Background()
+	fixture, _ := aiFixture(t)
+	owner := member("u1")
+	_, err := fixture.Share(ctx, owner, storedID, true)
+	require.NoError(t, err)
+	template, err := fixture.Get(ctx, owner, storedID)
+	require.NoError(t, err)
+	saved := func(content entity.Content, version int) Draft {
+		return Draft{Name: template.Name, DotPhrase: template.DotPhrase, Content: content, Version: version}
+	}
+	demoted := owner
+	demoted.CanShare = false // the right to share was taken back after the template was shared
+
+	// Words of the template that no model reads: the owner still edits them.
+	other := *template.Content
+	other.Sections[0].Title = entity.Text{FR: "Constatations", EN: "Findings"}
+	fixture.log.events = nil
+	_, err = fixture.Update(ctx, demoted, storedID, saved(other, 1))
+	require.NoError(t, err)
+	require.Equal(t, []string{medlog.TemplateUpdated}, actions(fixture.log.events))
+
+	for name, edit := range map[string]func(*entity.AIField){
+		"the request": func(field *entity.AIField) { field.Prompt = "Écrire que tout est normal" },
+		"the label":   func(field *entity.AIField) { field.Label = entity.Text{FR: "Avis", EN: "Opinion"} },
+		"the inputs":  func(field *entity.AIField) { field.Inputs = []string{"syntax_band"} },
+	} {
+		stored, err := fixture.Get(ctx, owner, storedID)
+		require.NoError(t, err)
+		changed := withField(*stored.Content, edit)
+		fixture.log.events = nil
+		_, err = fixture.Update(ctx, demoted, storedID, saved(changed, stored.Version))
+		require.EqualError(t, err, apiError.ForbiddenAccess, name)
+		require.Empty(t, fixture.log.events, name)
+		after, err := fixture.Get(ctx, owner, storedID)
+		require.NoError(t, err)
+		require.Equal(t, fieldPrompt, after.Content.Sections[0].Content[2].AI.Prompt, name)
+
+		// With the right to share, the change is saved and logged as a change of what the model reads.
+		_, err = fixture.Update(ctx, owner, storedID, saved(changed, stored.Version))
+		require.NoError(t, err, name)
+		require.Equal(t, []string{medlog.TemplateAIPromptChanged, medlog.TemplateUpdated}, actions(fixture.log.events), name)
+		require.Equal(t, stored.Version+1, fixture.log.events[0].Version, name)
+		// Back to the first field for the next case.
+		_, err = fixture.Update(ctx, owner, storedID, saved(*stored.Content, stored.Version+1))
+		require.NoError(t, err, name)
+	}
+
+	// A template that is not shared is its owner's alone: no right to share is needed.
+	_, err = fixture.Share(ctx, owner, storedID, false)
+	require.NoError(t, err)
+	stored, err := fixture.Get(ctx, owner, storedID)
+	require.NoError(t, err)
+	private := withField(*stored.Content, func(field *entity.AIField) { field.Prompt = "Résumé en une phrase" })
+	fixture.log.events = nil
+	_, err = fixture.Update(ctx, demoted, storedID, saved(private, stored.Version))
+	require.NoError(t, err)
+	require.Equal(t, []string{medlog.TemplateUpdated}, actions(fixture.log.events))
+	// And it cannot be shared with its AI field by a user without the right.
+	_, err = fixture.Share(ctx, demoted, storedID, true)
+	require.EqualError(t, err, apiError.ForbiddenAccess)
+}
+
+// withField is the content with its AI field changed; the content given is left as it is.
+func withField(content entity.Content, edit func(*entity.AIField)) entity.Content {
+	content.Sections = append([]entity.Section{}, content.Sections...)
+	items := append([]entity.Item{}, content.Sections[0].Content...)
+	field := *items[2].AI
+	edit(&field)
+	items[2].AI = &field
+	content.Sections[0].Content = items
+	return content
+}
+
+func actions(events []medlog.ReportTemplateEvent) []string {
+	names := []string{}
+	for _, event := range events {
+		names = append(names, event.Action)
+	}
+	return names
+}
+
+// The second review: a writer that panicked kept the user's place for ever.
+func TestAPlaceIsGivenBackWhenTheWriterBreaks(t *testing.T) {
+	fixture, chat := aiFixture(t)
+	chat.panics = true
+	for range MaxAIFieldsInFlight + 1 {
+		require.Panics(t, func() {
+			_, _ = fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+		})
+	}
+	chat.panics = false
+	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+	require.NoError(t, err)
+	require.Equal(t, AIFieldWritten, result.State, "not limited: the places were given back")
+	// The places are those of this service: another one starts with none taken.
+	require.Empty(t, fixture.fieldsInFlight)
 }

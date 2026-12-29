@@ -8,6 +8,7 @@ import (
 	"log"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -92,6 +93,9 @@ type ReportTemplateService struct {
 	// Fields writes AI fields with the chat model; nil when the chat is not configured.
 	Fields FieldWriter
 	Now    func() time.Time
+
+	fieldsMu       sync.Mutex
+	fieldsInFlight map[string]int
 }
 
 func (service *ReportTemplateService) now() time.Time {
@@ -323,11 +327,46 @@ func (service *ReportTemplateService) Update(ctx context.Context, actor Actor, i
 		return entity.Template{}, err
 	}
 	row.ID = stored.ID
-	saved, err := service.Repository.Update(ctx, actor.TenantID, row, draft.Version, service.audit(actor, medlog.TemplateUpdated))
+	audit := service.audit(actor, medlog.TemplateUpdated)
+	if after, err := entity.DecodeContent(row.Content); err != nil {
+		return entity.Template{}, errors.New(apiError.DatabaseError)
+	} else if stored.Shared && !sameAIFields(before, after) {
+		// The request of an AI field of a shared template is read by the model for every
+		// member who uses the template: changing it is publishing, and is logged as such.
+		if !actor.CanShare {
+			return entity.Template{}, errors.New(apiError.ForbiddenAccess)
+		}
+		changed := service.audit(actor, medlog.TemplateAIPromptChanged)
+		audit = func(ctx context.Context, exec sqlx.ExecerContext, id string, version int) error {
+			if err := changed(ctx, exec, id, version); err != nil {
+				return err
+			}
+			return service.audit(actor, medlog.TemplateUpdated)(ctx, exec, id, version)
+		}
+	}
+	saved, err := service.Repository.Update(ctx, actor.TenantID, row, draft.Version, audit)
 	if err != nil {
 		return entity.Template{}, err
 	}
 	return view(actor, saved, true)
+}
+
+// sameAIFields reports whether two versions of a template hold the same AI fields:
+// the same requests, labels and inputs, in the sections that are part of a report.
+func sameAIFields(before, after entity.Content) bool {
+	fields := func(content entity.Content) string {
+		kept := []entity.AIField{}
+		for _, section := range content.Sections {
+			for _, item := range section.Content {
+				if item.Type == entity.ItemAI && item.AI != nil && !section.Hidden {
+					kept = append(kept, *item.AI)
+				}
+			}
+		}
+		encoded, _ := json.Marshal(kept)
+		return string(encoded)
+	}
+	return fields(before) == fields(after)
 }
 
 // Share shares the user's own template with the workspace, or stops sharing it.
@@ -590,11 +629,33 @@ func (service *ReportTemplateService) Render(ctx context.Context, actor Actor, i
 	if err := template.Content.CheckAnswers(answers); err != nil {
 		return entity.Report{}, err
 	}
+	facts, err := service.factsOf(ctx, actor, template, studyInstanceUID)
+	if err != nil {
+		return entity.Report{}, err
+	}
+	report := template.Content.Render(facts, answers)
+	report.Template = entity.ReportTemplateRef{ID: template.ID, Name: template.Name.Filled(), DotPhrase: template.DotPhrase, Version: template.Version}
+	report.StudyInstanceUID, report.RenderedAt = strings.TrimSpace(studyInstanceUID), service.now().UTC()
+	// What a text of each AI field is written from in this report: the request to write
+	// it names it, and a text written from another basis is out of date.
+	for _, section := range report.Sections {
+		for index := range section.Sentences {
+			if sentence := &section.Sentences[index]; sentence.State == entity.SentenceAIField {
+				_, _, _, sentence.AIBasis, _ = aiFieldOf(template, sentence.AIField, facts, answers)
+			}
+		}
+	}
+	return report, nil
+}
+
+// factsOf reads from study-service every element the template names, for one exam the
+// user may read, from the models the user may see.
+func (service *ReportTemplateService) factsOf(ctx context.Context, actor Actor, template entity.Template, studyInstanceUID string) ([]entity.Fact, error) {
 	facts := []entity.Fact{}
 	if ids := template.Content.ElementIDs(); len(ids) > 0 {
 		raw, err := service.Resolve(ctx, actor, studyInstanceUID, ids)
 		if err != nil {
-			return entity.Report{}, err
+			return nil, err
 		}
 		var resolved struct {
 			StudyInstanceUID string        `json:"studyInstanceUID"`
@@ -602,16 +663,13 @@ func (service *ReportTemplateService) Render(ctx context.Context, actor Actor, i
 		}
 		if err := json.Unmarshal(raw, &resolved); err != nil || resolved.StudyInstanceUID != strings.TrimSpace(studyInstanceUID) {
 			// Another study's values must never fill this report.
-			return entity.Report{}, errors.New(apiError.ReportElementsUnavailable)
+			return nil, errors.New(apiError.ReportElementsUnavailable)
 		}
 		facts = resolved.Elements
 	} else if service.Results == nil {
-		return entity.Report{}, errors.New(apiError.AccessUnavailable)
+		return nil, errors.New(apiError.AccessUnavailable)
 	} else if err := service.Results.RequireStudyVisible(ctx, actor.TenantID, studyInstanceUID); err != nil {
-		return entity.Report{}, err
+		return nil, err
 	}
-	report := template.Content.Render(facts, answers)
-	report.Template = entity.ReportTemplateRef{ID: template.ID, Name: template.Name.Filled(), DotPhrase: template.DotPhrase, Version: template.Version}
-	report.StudyInstanceUID, report.RenderedAt = strings.TrimSpace(studyInstanceUID), service.now().UTC()
-	return report, nil
+	return facts, nil
 }

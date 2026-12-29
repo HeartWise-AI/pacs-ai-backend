@@ -3,9 +3,9 @@ package entity
 import (
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -41,6 +41,32 @@ func AIFieldsEnabled() bool {
 	return err == nil && on
 }
 
+// What the request and the label of an AI field must not hold beside identifierPatterns:
+// they are stored, shown to every reader of a shared template and sent to the chat model
+// at each use. An address, a telephone number, a social insurance number, a postal code,
+// a name after a title or after "patient:", a date with the name of its month, a number
+// after the name of a record. They miss a name that stands alone.
+var aiIdentifierPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`),
+	regexp.MustCompile(`(?:\+?1[ .-]?)?\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b`),
+	regexp.MustCompile(`\b\d{3}[ -]\d{3}[ -]\d{3}\b`),
+	regexp.MustCompile(`(?i)\b[a-z]\d[a-z][ -]?\d[a-z]\d\b`),
+	regexp.MustCompile(`(?:\b(?i:mme|mlle|monsieur|madame|mrs|dr|dre|docteur|docteure|prof)\b\.?|\bM\.) +\p{Lu}[\p{L}'’-]+`),
+	regexp.MustCompile(`(?i:\b(?:patient|patiente|nom|name))\s*:\s*\p{Lu}`),
+	regexp.MustCompile(`(?i)\b\d{1,2}(?:er)? (?:janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre|january|february|march|april|may|june|july|august|september|october|november|december)\b`),
+	regexp.MustCompile(`(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}(?:st|nd|rd|th)?,? (?:19|20)\d{2}\b`),
+	regexp.MustCompile(`(?i)\b(?:dossier|mrn|nam|ramq|nas|sin|dob|ddn|accession|record|chart)\b[ #:n°o.]*\d{3,}`),
+}
+
+func aiHoldsIdentifier(text string) bool {
+	for _, pattern := range append(append([]*regexp.Regexp{}, identifierPatterns...), aiIdentifierPatterns...) {
+		if pattern.MatchString(text) {
+			return true
+		}
+	}
+	return false
+}
+
 // AIField is what the author of a template stores for one AI field.
 type AIField struct {
 	ID    string `json:"id"`
@@ -59,6 +85,14 @@ func (field *AIField) check(name string) error {
 	if err := checkText(name+".label", field.Label, MaxLabelLength, true); err != nil {
 		return err
 	}
+	for _, label := range []string{field.Label.FR, field.Label.EN} {
+		if AIUnprinted(label) {
+			return invalid(name+".label", ReasonFormat)
+		}
+		if aiHoldsIdentifier(label) {
+			return invalid(name+".label", ReasonIdentifier)
+		}
+	}
 	field.Prompt = strings.TrimSpace(field.Prompt)
 	if field.Prompt == "" {
 		return invalid(name+".prompt", ReasonRequired)
@@ -71,15 +105,11 @@ func (field *AIField) check(name string) error {
 	}
 	// Also what is not seen: a line separator, a zero-width or direction mark would
 	// split a record number in two for the patterns below.
-	for _, r := range field.Prompt + field.Label.FR + field.Label.EN {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
-			return invalid(name+".prompt", ReasonFormat)
-		}
+	if AIUnprinted(field.Prompt) {
+		return invalid(name+".prompt", ReasonFormat)
 	}
-	for _, pattern := range identifierPatterns {
-		if pattern.MatchString(field.Prompt) {
-			return invalid(name+".prompt", ReasonIdentifier)
-		}
+	if aiHoldsIdentifier(field.Prompt) {
+		return invalid(name+".prompt", ReasonIdentifier)
 	}
 	if err := checkCount(name+".inputs", len(field.Inputs), MaxAIInputs); err != nil {
 		return err
@@ -97,43 +127,64 @@ func (field *AIField) check(name string) error {
 	return nil
 }
 
-// AIField returns the AI field with this id, and the elements it reads: its inputs,
-// or every element the visible sections write, in order. A hidden section is not part
-// of the report: its field does not exist, and its elements are not read by a field
-// that names no input.
-func (content Content) AIField(id string) (AIField, []string, bool) {
-	written, seen := []string{}, map[string]bool{}
-	var found *AIField
+// AIField returns the AI field with this id as this report holds it, and the elements
+// it reads: its inputs, or every element the sections of this report write, in order.
+// A section that is hidden, or that its condition leaves out of this report (facts and
+// answers decide, exactly as Render does), is not part of the report: its field does not
+// exist, its elements are not read by a field that names no input, and an input the
+// template writes only there is not read either (skipped).
+func (content Content) AIField(id string, facts []Fact, answers map[string]Answer) (field AIField, reads, skipped []string, found bool) {
+	r := &renderer{facts: map[string]Fact{}, answers: answers, questions: map[string]Question{}}
+	for _, fact := range facts {
+		r.facts[fact.ID] = fact
+	}
+	for _, question := range content.Questions {
+		r.questions[question.ID] = question
+	}
+	written, shown, anywhere := []string{}, map[string]bool{}, map[string]bool{}
+	var stored *AIField
 	for _, section := range content.Sections {
-		if section.Hidden {
+		inReport := !section.Hidden && r.holds(section.ShowIf)
+		for _, item := range section.Content {
+			if item.Type == ItemElement && item.Element != "" {
+				anywhere[item.Element] = true
+				if inReport && !shown[item.Element] {
+					shown[item.Element] = true
+					written = append(written, item.Element)
+				}
+			}
+			if inReport && item.Type == ItemAI && item.AI != nil && item.AI.ID == id && stored == nil {
+				copied := *item.AI
+				stored = &copied
+			}
+		}
+	}
+	if stored == nil {
+		return AIField{}, nil, nil, false
+	}
+	if len(stored.Inputs) == 0 {
+		return *stored, written, []string{}, true
+	}
+	reads, skipped = []string{}, []string{}
+	for _, input := range stored.Inputs {
+		if anywhere[input] && !shown[input] {
+			skipped = append(skipped, input)
 			continue
 		}
-		for _, item := range section.Content {
-			if item.Type == ItemElement && item.Element != "" && !seen[item.Element] {
-				seen[item.Element] = true
-				written = append(written, item.Element)
-			}
-			if item.Type == ItemAI && item.AI != nil && item.AI.ID == id && found == nil {
-				field := *item.AI
-				found = &field
-			}
-		}
+		reads = append(reads, input)
 	}
-	if found == nil {
-		return AIField{}, nil, false
-	}
-	if len(found.Inputs) > 0 {
-		return *found, append([]string{}, found.Inputs...), true
-	}
-	return *found, written, true
+	return *stored, reads, skipped, true
 }
 
 // AIFact is one fact an AI field may use: the line a report element renders for this
 // exam, with what travels with that line in a report.
 type AIFact struct {
 	Element string
+	// Label names the element to the user.
+	Label Text
 	// Phrase is the line as the report prints it: its label, then its words. The
-	// lines of an element that renders several are joined by " ; ".
+	// lines of an element that renders several are joined by " ; " in French and
+	// "; " in English.
 	Phrase    Text
 	Source    Source
 	Cautions  []Text
@@ -167,22 +218,26 @@ func AIFacts(ids []string, facts []Fact) (written []AIFact, missing []Omitted) {
 			continue
 		}
 		sentence := report.Sections[0].Sentences[0]
-		phrase := Text{FR: onOneLine(sentence.Text.FR), EN: onOneLine(sentence.Text.EN)}
+		phrase := Text{FR: onOneLine(sentence.Text.FR, " ; "), EN: onOneLine(sentence.Text.EN, "; ")}
 		if sentence.Label != nil {
 			phrase = Text{FR: sentence.Label.FR + " : " + phrase.FR, EN: sentence.Label.EN + ": " + phrase.EN}
 		}
-		written = append(written, AIFact{Element: id, Phrase: phrase, Source: factSource(id, fact),
+		label := Text{FR: id, EN: id}
+		if fact.Label != nil {
+			label = fact.Label.Filled()
+		}
+		written = append(written, AIFact{Element: id, Label: label, Phrase: phrase, Source: factSource(id, fact),
 			Cautions: sentence.Cautions, Predicted: sentence.Predicted})
 	}
 	return written, missing
 }
 
-func onOneLine(text string) string {
+func onOneLine(text, between string) string {
 	lines := []string{}
 	for _, line := range strings.Split(text, "\n") {
 		if line = strings.Join(strings.Fields(line), " "); line != "" {
 			lines = append(lines, strings.TrimRight(line, " ;"))
 		}
 	}
-	return strings.Join(lines, " ; ")
+	return strings.Join(lines, between)
 }

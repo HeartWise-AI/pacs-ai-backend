@@ -364,12 +364,20 @@ func (content *Content) Validate() error {
 	}
 	// A field without inputs reads every element the visible sections write: the same
 	// limit as a field that names its inputs. Nothing is cut silently.
+	written := map[string]bool{}
+	for _, section := range content.Sections {
+		for _, item := range section.Content {
+			if item.Type == ItemElement && item.Element != "" && !section.Hidden {
+				written[item.Element] = true
+			}
+		}
+	}
 	for index, section := range content.Sections {
 		for place, item := range section.Content {
 			if item.AI == nil || len(item.AI.Inputs) > 0 || section.Hidden {
 				continue
 			}
-			if _, read, _ := content.AIField(item.AI.ID); len(read) > MaxAIInputs {
+			if len(written) > MaxAIInputs {
 				return invalid(fmt.Sprintf("sections[%d].content[%d].ai.inputs", index, place), ReasonTooMany)
 			}
 		}
@@ -461,7 +469,8 @@ func (content Content) ElementIDs() []string {
 	for _, section := range content.Sections {
 		for _, item := range section.Content {
 			add(item.Element)
-			if item.AI != nil && AIFieldsEnabled() {
+			// The field of a hidden section does not exist: its inputs are not read.
+			if item.AI != nil && AIFieldsEnabled() && !section.Hidden {
 				for _, input := range item.AI.Inputs {
 					add(input)
 				}

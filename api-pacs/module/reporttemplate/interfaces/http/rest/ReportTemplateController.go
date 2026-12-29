@@ -35,7 +35,7 @@ type Templates interface {
 	Library(ctx context.Context, actor service.Actor, modality string) (json.RawMessage, error)
 	Resolve(ctx context.Context, actor service.Actor, studyInstanceUID string, ids []string) (json.RawMessage, error)
 	Render(ctx context.Context, actor service.Actor, id, studyInstanceUID string, answers map[string]entity.Answer) (entity.Report, error)
-	GenerateAIField(ctx context.Context, actor service.Actor, id, fieldID, studyInstanceUID, language string) (service.AIFieldResult, error)
+	GenerateAIField(ctx context.Context, actor service.Actor, id, fieldID string, ask service.AIFieldAsk) (service.AIFieldResult, error)
 }
 
 // ReportTemplateController serves /v1/report-templates and the report elements.
@@ -111,9 +111,13 @@ type renderBody struct {
 
 // aiFieldBody names the exam and the language. The request of the field and the
 // elements it reads are those stored in the template: a client cannot send them.
+// aiFieldBody names the report the field is asked for: its exam, its answers and the
+// basis of the field in it (the aiBasis of its sentence).
 type aiFieldBody struct {
-	StudyInstanceUID string `json:"studyInstanceUID"`
-	Language         string `json:"language"`
+	StudyInstanceUID string                   `json:"studyInstanceUID"`
+	Language         string                   `json:"language"`
+	Basis            string                   `json:"basis"`
+	Answers          map[string]entity.Answer `json:"answers"`
 }
 
 // resolveBody has no models: the server decides which ones the user may see.
@@ -169,7 +173,7 @@ func (controller *ReportTemplateController) Handlers() Handlers {
 			func(r *http.Request, actor service.Actor, body any) (any, error) {
 				asked := body.(*aiFieldBody)
 				return templates.GenerateAIField(r.Context(), actor, templateID(r), strings.TrimSpace(chi.URLParam(r, "fieldId")),
-					asked.StudyInstanceUID, asked.Language)
+					service.AIFieldAsk{StudyInstanceUID: asked.StudyInstanceUID, Language: asked.Language, Basis: asked.Basis, Answers: asked.Answers})
 			}),
 		Library: handle(http.StatusOK, "Report elements.", nil, func(r *http.Request, actor service.Actor, _ any) (any, error) {
 			return templates.Library(r.Context(), actor, r.URL.Query().Get("modality"))

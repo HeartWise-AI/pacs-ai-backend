@@ -122,7 +122,10 @@ type Sentence struct {
 	Untranslated bool `json:"untranslated,omitempty"`
 	// AIField is the id of the AI field whose text goes here (State ai_field): the
 	// viewer asks for it; Render never writes it.
-	AIField  string   `json:"aiField,omitempty"`
+	AIField string `json:"aiField,omitempty"`
+	// AIBasis names what a text of that field is written from in this report (AIBasis):
+	// a text written from another basis is out of date.
+	AIBasis  string   `json:"aiBasis,omitempty"`
 	Source   Source   `json:"source"`
 	Sources  []Source `json:"sources"`
 	Cautions []Text   `json:"cautions,omitempty"`

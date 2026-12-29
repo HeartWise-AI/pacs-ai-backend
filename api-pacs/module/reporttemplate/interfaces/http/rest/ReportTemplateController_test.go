@@ -46,9 +46,9 @@ func (stub *templates) Render(_ context.Context, actor service.Actor, id, study 
 	return entity.Report{}, stub.err
 }
 
-func (stub *templates) GenerateAIField(_ context.Context, actor service.Actor, id, field, study, language string) (service.AIFieldResult, error) {
-	stub.actor, stub.asked = actor, []string{id, field, study, language}
-	return service.AIFieldResult{Field: field, Language: language, State: service.AIFieldWritten, Text: "FEVG ~35 %."}, stub.err
+func (stub *templates) GenerateAIField(_ context.Context, actor service.Actor, id, field string, ask service.AIFieldAsk) (service.AIFieldResult, error) {
+	stub.actor, stub.asked, stub.answer = actor, []string{id, field, ask.StudyInstanceUID, ask.Language, ask.Basis}, ask.Answers
+	return service.AIFieldResult{Field: field, Language: ask.Language, State: service.AIFieldWritten, Text: "FEVG ~35 %."}, stub.err
 }
 
 func call(stub *templates, access *accessEntity.Access, path, body string) (*httptest.ResponseRecorder, map[string]any) {
@@ -138,9 +138,11 @@ func TestTheRequestOfAnAIFieldIsNeverTakenFromTheClient(t *testing.T) {
 	access := accessEntity.ForRole(iamEntity.UserRole, nil)
 	path := "/report-templates/00000000-0000-4000-8000-000000000001/ai-fields/conclusion/generate"
 	stub := &templates{}
-	recorder, body := call(stub, &access, path, `{"studyInstanceUID":"1.2.3","language":"fr"}`)
+	recorder, body := call(stub, &access, path, `{"studyInstanceUID":"1.2.3","language":"fr","basis":"0123abcd","answers":{"q1":{"option":"yes"}}}`)
 	require.Equal(t, http.StatusOK, recorder.Code)
-	require.Equal(t, []string{"00000000-0000-4000-8000-000000000001", "conclusion", "1.2.3", "fr"}, stub.asked)
+	// The report the field is asked for travels with the request: its basis and its answers.
+	require.Equal(t, []string{"00000000-0000-4000-8000-000000000001", "conclusion", "1.2.3", "fr", "0123abcd"}, stub.asked)
+	require.Equal(t, map[string]entity.Answer{"q1": {Option: "yes"}}, stub.answer)
 	require.Equal(t, "u1", stub.actor.UserID)
 	require.Equal(t, "FEVG ~35 %.", body["data"].(map[string]any)["text"])
 	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
