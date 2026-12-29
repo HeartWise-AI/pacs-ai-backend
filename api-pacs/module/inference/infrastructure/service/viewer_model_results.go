@@ -282,7 +282,14 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		}
 		response.Label = &label
 	}
-	latest, found, err := service.StudyResultsProvider.GetLatestStudyResults(ctx, tenantID, studyInstanceUID, data.Modality, label)
+	// Only ?phases=all asks study-service for every phase; any other request
+	// is sent, and answered, as before procedure phases.
+	allPhases := strings.TrimSpace(data.Phases) == types.AllRunPhases
+	phase := ""
+	if allPhases {
+		phase = types.AllRunPhases
+	}
+	latest, found, err := service.StudyResultsProvider.GetLatestStudyResults(ctx, tenantID, studyInstanceUID, data.Modality, label, phase)
 	if err != nil {
 		log.Printf("[Viewer results] study-service latest-results failed tenant_id=%s err=%v", tenantID, err)
 		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
@@ -310,6 +317,13 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 			InputVideoCount:            nonNegativeIntPointer(result.InputVideoCount),
 			EligibleVideoCount:         nonNegativeIntPointer(result.EligibleVideoCount),
 			Labels:                     nonNilLabels(result.Labels),
+		}
+		phase, consistent := runPhaseOf(result)
+		if allPhases {
+			item.RunPhase = phase
+			if consistent {
+				item.PhasePlan = passThroughPhasePlan(result.PhasePlan)
+			}
 		}
 		if entry := directory.match(item.ModelName, trimmedPointerValue(result.ModelVersion)); entry != nil {
 			item.ModelID = nonEmptyStringPointer(entry.model.ID)
@@ -342,6 +356,12 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 					runExecutions[runID] = executions
 				}
 				item.ExecutionID = matchLatestResultExecution(directory, executions, result)
+				if item.ExecutionID == nil && phase != types.DefaultRunPhase {
+					// api-pacs has one execution per run and model, the
+					// diagnostic one: a run of another phase is addressed by
+					// its job alone, not by a run that is not its own.
+					item.RunID, item.Trigger = nil, nil
+				}
 			}
 		}
 		return item
@@ -353,9 +373,30 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 			(status != "" && !strings.EqualFold(status, studyServiceStatusCompleted)) {
 			continue
 		}
+		// Results are a list, one entry per study-service result: with every
+		// phase, the two results of a model stay two entries. Without, a
+		// result of another phase is never shown as the model's result, nor
+		// one whose phase and plan disagree.
+		phase, consistent := runPhaseOf(result)
+		if !allPhases && (phase != types.DefaultRunPhase || !consistent) {
+			continue
+		}
+		result.RunPhase = phase
 		item := join(result)
-		for _, listed := range boundedListedRuns(result.Runs, item.StudyServiceJobID, maximumViewerResultRuns) {
-			// A listed run is a completed run of the same model and modality.
+		// The runs of a result are those of its phase: one of another phase
+		// is left out before the list is cut, so it takes no run's place.
+		samePhase := make([]types.StudyServiceLatestResult, 0, len(result.Runs))
+		for _, listed := range result.Runs {
+			if strings.TrimSpace(listed.RunPhase) == "" && types.PhasePlanPhase(listed.PhasePlan) == "" {
+				listed.RunPhase = phase
+			}
+			if listedPhase, listedConsistent := runPhaseOf(listed); listedPhase == phase && (allPhases || listedConsistent) {
+				samePhase = append(samePhase, listed)
+			}
+		}
+		for _, listed := range boundedListedRuns(samePhase, item.StudyServiceJobID, maximumViewerResultRuns) {
+			// A listed run is a completed run of the same model, modality and
+			// phase.
 			listed.ModelName, listed.Modality, listed.Status = result.ModelName, result.Modality, result.Status
 			run := join(listed)
 			best := strings.TrimSpace(listed.JobID) == item.StudyServiceJobID
@@ -390,6 +431,23 @@ func boundedListedRuns(listed []types.StudyServiceLatestResult, bestJobID string
 		bestKept = bestKept || isBest
 	}
 	return kept
+}
+
+// runPhaseOf is the procedure phase of a study-service run and whether its
+// plan agrees (types.RunPhaseOf).
+func runPhaseOf(result types.StudyServiceLatestResult) (phase string, consistent bool) {
+	return types.RunPhaseOf(result.RunPhase, result.PhasePlan)
+}
+
+// passThroughPhasePlan forwards study-service's phase plan: a JSON object
+// as-is, and nothing (the field is omitted) when it is absent, null or not an
+// object.
+func passThroughPhasePlan(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil
+	}
+	return append(json.RawMessage(nil), trimmed...)
 }
 
 // nonNilLabels keeps the run's labels, as an empty list when it has none.
@@ -553,6 +611,7 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 		Status:            studyServiceStatusCompleted,
 		CompletedAt:       job.CompletedAt,
 		Result:            append(json.RawMessage(nil), job.ResultJSON...),
+		Diagnostic:        job.Diagnostic(),
 	}, nil
 }
 

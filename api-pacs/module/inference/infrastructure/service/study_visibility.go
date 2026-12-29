@@ -99,37 +99,48 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 
 	var study string
 	var err error
+	diagnostic := true
 	if runID == "" && executionID == "" {
-		study, err = service.studyOfStudyServiceJob(ctx, data.TenantID, jobID, data.ExecutionID != "")
+		study, diagnostic, err = service.studyOfStudyServiceJob(ctx, data.TenantID, jobID, data.ExecutionID != "")
 	} else {
 		study, err = service.InferenceProcessingRunRepositoryInterface.SelectReportStudy(ctx, data.TenantID, runID, executionID, jobID)
 	}
 	if err != nil {
 		return err
 	}
-	return requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, study)
+	if err := requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, study); err != nil {
+		return err
+	}
+	if !diagnostic {
+		// The run of another procedure phase (post-PCI) has no execution
+		// here, so no vote of its own: it is refused, never stored with the
+		// votes without a report. Said only to a user who can read the study.
+		return errors.New(apiError.FeedbackPhaseNotSupported)
+	}
+	return nil
 }
 
 // studyOfStudyServiceJob asks study-service, as reading the job's report does:
 // it knows the jobs api-pacs did not dispatch, and api-pacs has no index on
 // the job ID. With onlyForeign a job for one of api-pacs' own candidates is
 // missing: it is logged, and voted on, under its execution.
-func (service *InferenceCommandService) studyOfStudyServiceJob(ctx context.Context, tenantID, jobID string, onlyForeign bool) (string, error) {
+// diagnostic is false for a job of another procedure phase.
+func (service *InferenceCommandService) studyOfStudyServiceJob(ctx context.Context, tenantID, jobID string, onlyForeign bool) (study string, diagnostic bool, err error) {
 	if service.ProcessingDispatcherInterface == nil {
-		return "", errors.New(apiError.InferenceResultServiceUnavailable)
+		return "", false, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 	job, found, err := service.ProcessingDispatcherInterface.GetJobByID(ctx, tenantID, jobID)
 	if err != nil {
 		log.Printf("[Model feedback] study-service job lookup failed tenant_id=%s err=%v", tenantID, err)
-		return "", errors.New(apiError.InferenceResultServiceUnavailable)
+		return "", false, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 	if !found || strings.TrimSpace(job.JobID) != jobID || trimmedPointerValue(job.TenantID) != tenantID {
-		return "", errors.New(apiError.MissingRecord)
+		return "", false, errors.New(apiError.MissingRecord)
 	}
 	if onlyForeign && (trimmedPointerValue(job.CandidateID) != "" || trimmedPointerValue(job.ProcessingRunID) != "" || trimmedPointerValue(job.ProcessingExecutionID) != "") {
-		return "", errors.New(apiError.MissingRecord)
+		return "", false, errors.New(apiError.MissingRecord)
 	}
-	return job.StudyInstanceUID, nil
+	return job.StudyInstanceUID, job.Diagnostic(), nil
 }
 
 // privateFrom returns the user whose view of a list leaves out other users'

@@ -292,6 +292,9 @@ func (controller *InferenceCommandController) UpdateModelFeedback(w http.Respons
 		case apiError.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMsg = "Feedback type must be APPROVE or REJECT."
+		case apiError.FeedbackPhaseNotSupported:
+			httpCode = http.StatusUnprocessableEntity
+			errorMsg = "Feedback is only recorded on the diagnostic report of a model."
 		case errors.DatabaseError:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Error occurred while updating model feedback."

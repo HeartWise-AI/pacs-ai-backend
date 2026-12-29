@@ -75,6 +75,8 @@ type ViewerModelRunResponse struct {
 
 // GetStudyLatestModelResults returns the latest completed result per model for
 // one study in the authenticated tenant, joined with registrations and runs.
+// With ?phases=all it returns one result per model and procedure phase, each
+// with runPhase and phasePlan; without it, the diagnostic results only.
 func (controller *InferenceQueryController) GetStudyLatestModelResults(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	tenantID, ok := worklistTenantID(r)
@@ -87,6 +89,7 @@ func (controller *InferenceQueryController) GetStudyLatestModelResults(w http.Re
 		StudyInstanceUID: chi.URLParam(r, "studyInstanceUID"),
 		Modality:         r.URL.Query().Get("modality"),
 		Label:            r.URL.Query().Get("label"),
+		Phases:           r.URL.Query().Get("phases"),
 	})
 	if err != nil {
 		writeViewerResultsError(w, err.Error())
