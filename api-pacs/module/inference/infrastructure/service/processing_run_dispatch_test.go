@@ -119,6 +119,8 @@ func (api *guardedDispatchDockerInferenceAPI) GetModelInfo(_ context.Context, co
 func configureReadyInferenceContainer(service *InferenceCommandService) {
 	service.DockerSDKInterface = &guardedDispatchDockerSDK{}
 	service.DockerInferenceAPIInterface = &guardedDispatchDockerInferenceAPI{}
+	// The model has no fact about partial exams (partial_exam.go).
+	service.ModelFacts = func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) { return nil, nil }
 }
 
 func TestEnsureInferenceContainerReadyStartsStoppedContainerAndWaitsForReadiness(t *testing.T) {
@@ -215,6 +217,7 @@ func (dispatcher *guardedProcessingDispatcher) BuildDispatchStudyRequest(_ conte
 		ModelName:             data.IngestionJob.ModelName,
 		SeriesInstanceUIDs:    data.SeriesInstanceUIDs,
 		DeclaredRunPhase:      serviceTypes.DeclaredRunPhase{RunPhase: data.RunPhase},
+		PartialExam:           data.PartialExam,
 	}, nil
 }
 

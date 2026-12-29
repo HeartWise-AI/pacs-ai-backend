@@ -443,6 +443,16 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		}
 		response.Results = append(response.Results, item)
 	}
+	// A result of a run on a partial exam says so (partial_exam.go): such a
+	// run has one model, so the run names the result.
+	if marks := service.partialExamResults(ctx, tenantID, studyInstanceUID); len(marks) > 0 {
+		for index := range response.Results {
+			if runID := trimmedPointerValue(response.Results[index].RunID); runID != "" && len(marks[runID]) > 0 {
+				mark := marks[runID][0]
+				response.Results[index].PartialExam = &mark
+			}
+		}
+	}
 	return response, nil
 }
 

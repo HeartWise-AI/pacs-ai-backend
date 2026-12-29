@@ -173,3 +173,27 @@ func TestRunStudyModelAnswersPhasesUnavailable(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
 	require.Contains(t, recorder.Body.String(), `"errorCode":"PHASES_UNAVAILABLE"`)
 }
+
+// A run asked on an exam that is not complete, for a model that runs on a
+// partial exam: the refusal carries the two numbers the viewer words.
+func TestRunStudyModelSaysHowManySeriesAreNeededAndStored(t *testing.T) {
+	service := &viewerRunCommandService{err: &serviceTypes.NotEnoughSeriesStoredError{Needed: 4, Stored: 3}}
+	controller := InferenceCommandController{InferenceCommandServiceInterface: service}
+	recorder := httptest.NewRecorder()
+
+	controller.RunStudyModel(recorder, viewerRequest(http.MethodPost, "/run", `{"modality":"XA"}`, runPhaseRoute))
+
+	require.Equal(t, http.StatusConflict, recorder.Code)
+	var body struct {
+		Success   bool   `json:"success"`
+		ErrorCode string `json:"errorCode"`
+		Data      struct {
+			Needed int `json:"needed"`
+			Stored int `json:"stored"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	require.False(t, body.Success)
+	require.Equal(t, apiError.NotEnoughSeriesStored, body.ErrorCode)
+	require.Equal(t, []int{4, 3}, []int{body.Data.Needed, body.Data.Stored})
+}

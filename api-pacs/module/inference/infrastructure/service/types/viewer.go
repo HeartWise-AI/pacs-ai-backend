@@ -33,8 +33,12 @@ const (
 // StudyLatestModelResult joins one study-service latest result with the
 // tenant's model registrations and processing runs.
 type StudyLatestModelResult struct {
-	ModelName    string  `json:"modelName"`
-	ModelVersion *string `json:"modelVersion"`
+	// PartialExam: the result is that of a run on an exam that was not
+	// wholly stored, and no result of the model on the whole exam exists
+	// yet. Counts only.
+	PartialExam  *PartialExamResult `json:"partialExam,omitempty"`
+	ModelName    string             `json:"modelName"`
+	ModelVersion *string            `json:"modelVersion"`
 	// Modality is study-service's stored value (e.g. "angiogram"), unchanged.
 	Modality string `json:"modality"`
 	// ModelID is the tenant's Firestore model registration ID when one matches.

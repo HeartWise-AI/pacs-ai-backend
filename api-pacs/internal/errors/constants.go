@@ -149,6 +149,8 @@ const (
 	StudyNotCompleteLocally string = "STUDY_NOT_COMPLETE_LOCALLY"
 	// StudyCannotBeVerified rejects a run asked for a study that cannot be compared with its PACS now.
 	StudyCannotBeVerified string = "STUDY_CANNOT_BE_VERIFIED"
+	// NotEnoughSeriesStored rejects a run asked on an exam that is not complete, for a model that runs on a partial exam, when fewer series than it needs are wholly stored.
+	NotEnoughSeriesStored string = "NOT_ENOUGH_SERIES_STORED"
 	// StudyAlreadyExists refuses a DICOMweb upload into a study already in PACS-AI that is not the caller's own upload
 	StudyAlreadyExists string = "STUDY_ALREADY_EXISTS"
 	// InferenceModelUnavailable is returned when a registered model container cannot be made ready.

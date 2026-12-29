@@ -26,22 +26,43 @@ var renderReportClient = &http.Client{
 // adds to a stored result (cardio-agent study-service/src/services/input_qc.py).
 const inputQCSchemaPrefix = "pacs-ai-input-qc-"
 
+// partialExamSchemaPrefix starts the "schema" of the mark study-service adds
+// to the stored result of a run on a partial exam (cardio-agent
+// study-service/src/services/study_inference_pipeline.py).
+const partialExamSchemaPrefix = "pacs-ai-partial-exam-"
+
+// platformKeySchemas are the top-level keys study-service adds to a stored
+// result that no model wrote, each with the start of its "schema".
+var platformKeySchemas = map[string]string{
+	"qc":          inputQCSchemaPrefix,
+	"partialExam": partialExamSchemaPrefix,
+}
+
 // withoutInputQC returns the stored result as the model wrote it. study-service
-// adds a top-level "qc" summary to the result of every model with a QC policy;
-// models accept only their own keys and refuse the report otherwise. A "qc" of
-// any other kind belongs to the model and stays. The stored result is unchanged.
+// adds a top-level "qc" summary to the result of every model with a QC policy,
+// and a top-level "partialExam" mark to the result of a run on a partial exam;
+// models accept only their own keys and refuse the report otherwise. A key of
+// these names of any other kind belongs to the model and stays. The stored
+// result is unchanged.
 func withoutInputQC(result json.RawMessage) json.RawMessage {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(result, &fields) != nil {
 		return result
 	}
-	var qc struct {
-		Schema string `json:"schema"`
+	removed := false
+	for key, prefix := range platformKeySchemas {
+		var added struct {
+			Schema string `json:"schema"`
+		}
+		if json.Unmarshal(fields[key], &added) != nil || !strings.HasPrefix(added.Schema, prefix) {
+			continue
+		}
+		delete(fields, key)
+		removed = true
 	}
-	if json.Unmarshal(fields["qc"], &qc) != nil || !strings.HasPrefix(qc.Schema, inputQCSchemaPrefix) {
+	if !removed {
 		return result
 	}
-	delete(fields, "qc")
 	stripped, err := json.Marshal(fields)
 	if err != nil {
 		return result

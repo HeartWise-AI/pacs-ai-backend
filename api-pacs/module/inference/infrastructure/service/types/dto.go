@@ -8,6 +8,7 @@ import (
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
 
@@ -87,6 +88,28 @@ type CreateStudyProcessingRun struct {
 	UserID           *string
 	// RunOrigin is recorded in the AI usage log (reprocess-batch).
 	RunOrigin string
+	// OnlyCandidateID plans a new automatic run for this candidate alone:
+	// the run of one model on an exam that is not complete yet.
+	OnlyCandidateID string
+}
+
+// NotEnoughSeriesStoredError refuses a run on an exam that is not complete
+// for a model that may run on a partial exam: it says how many wholly
+// stored series the model needs and how many there are.
+type NotEnoughSeriesStoredError struct {
+	Needed int `json:"needed"`
+	Stored int `json:"stored"`
+}
+
+func (*NotEnoughSeriesStoredError) Error() string { return apiError.NotEnoughSeriesStored }
+
+// PartialExamDispatch is the part of POST /ingest/study for a run on an
+// exam that is not complete: the wholly stored series the model may read,
+// and how many of them must show one of the views it takes.
+type PartialExamDispatch struct {
+	SeriesInstanceUIDs   []string `json:"series_instance_uids"`
+	MinimumEligibleViews int      `json:"minimum_eligible_views"`
+	EligibleViews        []string `json:"eligible_views,omitempty"`
 }
 
 type CreateStudyProcessingRunResult struct {
@@ -130,6 +153,8 @@ type BuildStudyServiceDispatchRequestInput struct {
 	// RunPhase is the procedure phase the user declared for those series;
 	// empty lets study-service decide.
 	RunPhase string
+	// PartialExam: the run is on an exam that is not complete.
+	PartialExam *PartialExamDispatch
 }
 
 type DispatchStudyRequest struct {
@@ -152,6 +177,8 @@ type DispatchStudyRequest struct {
 	SeriesInstanceUIDs []string `json:"series_instance_uids,omitempty"`
 	// The phase the user declared for the picked series; not sent when empty.
 	DeclaredRunPhase
+	// PartialExam is sent for a run on an exam that is not complete.
+	PartialExam *PartialExamDispatch `json:"partial_exam,omitempty"`
 }
 
 type DispatchStudyResponse struct {

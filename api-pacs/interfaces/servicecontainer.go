@@ -618,6 +618,8 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 
 	service := &inferenceService.InferenceCommandService{
 		ModelDeploymentOperations: modelDeploymentOperations,
+		// Read and written only with PARTIAL_EXAM_ENABLED on (partial_exam.go).
+		PartialExamRuns: processingRunRepository,
 		InferenceCommandRepositoryInterface: &inferenceRepository.InferenceCommandRepositoryCircuitBreaker{
 			InferenceCommandRepositoryInterface: commandRepository,
 		},
@@ -932,6 +934,7 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
 		RunPhaseSuggestions:               studyResults,
+		PartialExamMarks:                  processingRunRepository,
 		TenantStudies:                     orthancVisibleStudyRepository(),
 		RunLabelProvider:                  studyResults,
 		MedLogRuns:                        medLogRuns(),
