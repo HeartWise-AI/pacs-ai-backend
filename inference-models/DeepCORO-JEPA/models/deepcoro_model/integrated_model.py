@@ -389,6 +389,8 @@ class IntegratedStudyModel(nn.Module):
             if getattr(encoder, "norm", None) is not None:
                 encoder.norm.requires_grad_(True)
         self.mask_decoder = TokenMaskDecoder(d, decoder_width)
+        self._view_logits = None
+        self.mask_decoder_views = None  # optional second mask decoder (merged model): weights the full views, mask_decoder keeps the crops
         self.q = nn.Parameter(torch.zeros(ng, d))
         self.mask_w = nn.Parameter(torch.ones(ng))
         self.head = nn.ModuleList([
@@ -461,6 +463,11 @@ class IntegratedStudyModel(nn.Module):
     def decode(self, tokens: Tensor, frames: Tensor) -> Tensor:
         return self.mask_decoder(tokens, frames,
                                  (frames.shape[1] // TUBELET, frames.shape[-2] // PATCH, frames.shape[-1] // PATCH))
+
+    def decode_views(self) -> Tensor | None:
+        """Mask logits of the optional second decoder for the clips just decoded (multilayer model only)."""
+        logits, self._view_logits = self._view_logits, None
+        return logits
 
     def warm_start_mil2(self, checkpoint: str | Path, old_groups: Sequence[str]):
         """Copy compatible heads and trained encoder blocks by segment name."""
@@ -639,6 +646,26 @@ class IntegratedStudyModel(nn.Module):
                                has_parent.float(), vis.to(s_mass.device)], dim=-1)
         return torch.stack(parents), has_parent, ~has_crop, scalars
 
+    def _crop_specs(self, labels: np.ndarray, clips: list[Tensor], min_pixels: int, crops_per_group: int,
+                    allowed_runs: list[Tensor] | None = None, sides: Tensor | None = None) -> list[CropSpec]:
+        """Tracked crops of every segment on the runs where its mask is found, largest masks first."""
+        specs = []
+        for gi, group in enumerate(self.groups):
+            candidates = []
+            # A group with no allowed run (its side not imaged) keeps its crops: the caller marks it not assessed.
+            mask_crops = allowed_runs is not None and bool(allowed_runs[gi].any())
+            for vi, raw in enumerate(clips):
+                if sides is not None and self.side_gating and not bool(side_allowed(group, sides[vi:vi+1])[0]):
+                    continue  # v18 A: pass-2 crops only on runs of the segment's side
+                if mask_crops and not bool(allowed_runs[gi][vi]):
+                    continue  # inference side masking: crops only on runs of the segment's side
+                m = np.isin(labels[vi], SEGMENT_CLASSES[group])
+                boxes = _tracked_boxes(m, tuple(raw.shape[-2:]), min_pixels)
+                if boxes is not None:
+                    candidates.append(CropSpec(vi, gi, torch.from_numpy(boxes).to(self.q.device), float(m.sum())))
+            specs.extend(sorted(candidates, key=lambda s: -s.mass)[:crops_per_group])
+        return specs
+
     def forward_study(self, clips: Sequence[Tensor], full_res: int = 224,
                       crop_res: int = 224, crops_per_group: int = 1,
                       max_full_views: int = 12, min_pixels: int = 200,
@@ -679,7 +706,11 @@ class IntegratedStudyModel(nn.Module):
         tokens = self.encode(full)  # ENCODER PASS 1
         mask_logits = self.decode(tokens, full)
         prob = mask_logits.float().softmax(2)
-        fractions = token_fractions(prob, (N_FRAMES // 2, full_res // PATCH, full_res // PATCH))
+        # With a second decoder, the full views and the occluded head's mask-size inputs read its masks; the crops, the
+        # weights inside the crops and mask_logits stay with mask_decoder. No extra encoder pass.
+        view_logits = self.decode_views()
+        fractions = token_fractions(prob if view_logits is None else view_logits.float().softmax(2),
+                                    (N_FRAMES // 2, full_res // PATCH, full_res // PATCH))
         labels = prob.argmax(2).detach().cpu().numpy()
         allowed_runs = None
         if inference_sides is not None and not v18:
@@ -689,21 +720,7 @@ class IntegratedStudyModel(nn.Module):
             allowed_runs = [inference_side_allowed(g, run_sides, inference_dominance_side) for g in self.groups]
             if all(bool(m.all()) for m in allowed_runs):
                 allowed_runs = None  # nothing to mask: the computation stays exactly the unmasked one
-        specs = []
-        for gi, group in enumerate(self.groups):
-            candidates = []
-            # A group with no allowed run (its side not imaged) keeps its crops: the caller marks it not assessed.
-            mask_crops = allowed_runs is not None and bool(allowed_runs[gi].any())
-            for vi, raw in enumerate(clips):
-                if v18 and self.side_gating and not bool(side_allowed(group, sides[vi:vi+1])[0]):
-                    continue  # v18 A: pass-2 crops only on runs of the segment's side
-                if mask_crops and not bool(allowed_runs[gi][vi]):
-                    continue  # inference side masking: crops only on runs of the segment's side
-                m = np.isin(labels[vi], SEGMENT_CLASSES[group])
-                boxes = _tracked_boxes(m, tuple(raw.shape[-2:]), min_pixels)
-                if boxes is not None:
-                    candidates.append(CropSpec(vi, gi, torch.from_numpy(boxes).to(dev), float(m.sum())))
-            specs.extend(sorted(candidates, key=lambda s: -s.mass)[:crops_per_group])
+        specs = self._crop_specs(labels, clips, min_pixels, crops_per_group, allowed_runs, sides if v18 else None)
         crop_tokens = crop_fr = None
         if specs:
             crop = torch.stack([crop_tensor(clips[s.video], s.boxes, crop_res) for s in specs])
@@ -759,7 +776,9 @@ class IntegratedStudyModel(nn.Module):
             result["dominance_logit"] = self.dominance_head(features)
             result["dominance_probability"] = result["dominance_logit"].sigmoid()
         if self.occluded_head is not None:  # v19 A (after dominance / visibility, which it reads detached)
-            parent, has_parent, no_crop, scalars = self._occluded_inputs(features, fractions, specs, result)
+            occluded_specs = specs if view_logits is None else self._crop_specs(
+                view_logits.argmax(2).detach().cpu().numpy(), clips, min_pixels, crops_per_group, allowed_runs, sides if v18 else None)
+            parent, has_parent, no_crop, scalars = self._occluded_inputs(features, fractions, occluded_specs, result)
             result["occluded_logits"] = self.occluded_head(features, parent, has_parent, no_crop, scalars)
             result["occluded_probability"] = result["occluded_logits"].sigmoid()
             result["occluded_scalars"] = scalars

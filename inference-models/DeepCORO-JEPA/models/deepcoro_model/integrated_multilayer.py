@@ -218,6 +218,11 @@ class MultiLayerStudyModel(IntegratedStudyModel):
         self._pending = None
         self._study_active = False
 
+    def enable_mask_decoder_views(self):
+        """Second mask decoder with the same structure: weights the full views; mask_decoder keeps the crops."""
+        self.mask_decoder_views = MultiLayerTokenMaskDecoder(self.enc.embed_dim, self.mask_decoder.width, self.block_indices).to(self.q.device)
+        return self.mask_decoder_views
+
     def encode_features(self, frames):
         return encoder_spatial_pyramid(self.enc, normalize_clip(frames), self.block_indices)
 
@@ -235,6 +240,8 @@ class MultiLayerStudyModel(IntegratedStudyModel):
         if pyramid is None or pyramid.final is not tokens:
             raise RuntimeError("Dense decoding must consume features from the immediately preceding shared encoder call")
         grid = (frames.shape[1]//TUBELET, frames.shape[-2]//PATCH, frames.shape[-1]//PATCH)
+        if self.mask_decoder_views is not None:  # read by forward_study through decode_views
+            self._view_logits = self.mask_decoder_views(tokens, frames, grid, intermediate=pyramid.intermediate)
         if getattr(self, "decoder_checkpointing", False) and self.training and tokens.requires_grad:
             # Same values and gradients; the decoder's activations are recomputed in the backward pass instead of
             # being held while the crop pass runs (the decoder has no dropout or batch statistics).
@@ -253,7 +260,7 @@ class MultiLayerStudyModel(IntegratedStudyModel):
             return result
         finally:
             self._capture_next = False
-            self._pending = None
+            self._pending = self._view_logits = None
             self._study_active = False
 
 
@@ -287,6 +294,8 @@ def multilayer_model_from_payload(payload, device="cpu", train_blocks=0, upgrade
         model.enable_lesion_pooler()
     if any(k.startswith("dominance_head.") for k in payload["state_dict"]):
         model.enable_dominance_head()
+    if any(k.startswith("mask_decoder_views.") for k in payload["state_dict"]):  # merged model: second mask decoder
+        model.enable_mask_decoder_views()
     if "not_imaged" in payload["state_dict"]:  # v18 A: a side-gated checkpoint keeps its gating
         model.enable_side_gating()
     if any(k.startswith("cto_collateral.") for k in payload["state_dict"]):
