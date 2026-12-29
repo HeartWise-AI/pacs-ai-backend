@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	orthancProvider "api-pacs/infrastructures/providers/api/orthanc"
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/logredact"
@@ -32,21 +33,29 @@ import (
 //  2. Every series a PACS of the tenant announces with at least one image is
 //     stored with at least the announced image count. A series announced
 //     with no image is not required.
-//  3. The stored copy is at rest: the store itself says no series of it
-//     received an image lately (Orthanc's IsStable). Nothing is remembered
-//     in this process, and the store's clock is never compared with this one.
-//  4. What the counts cannot show is accepted only on a copy at rest, and
-//     recorded as not verifiable: a stored series without an announced
-//     count, an exam no PACS lists, and series stored with fewer images than
-//     announced when the PACS, asked image by image, lists no image of them
-//     that is not stored. An empty or failed answer to that question is
-//     "not known": the exam stays incomplete.
+//  3. A series stored with fewer images than announced is complete when
+//     every PACS that announces it, asked image by image, lists no image
+//     that is not stored (the announced count can be wrong). The mover
+//     applies the same rule to its moves (orthanc.shortSeriesState). An
+//     empty or failed answer to that question is "not known".
+//  4. Rules 1 to 3 prove the exam complete at once: the store's "stable"
+//     mark is not waited for. Where they cannot prove it, the exam is
+//     accepted only on a stored copy at rest (the store itself says no
+//     series of it received an image lately, Orthanc's IsStable; nothing is
+//     remembered in this process), and recorded as not verifiable: a stored
+//     series without an announced count; an exam no PACS lists; a short
+//     series its PACS cannot list, once this server moved it with success
+//     and the PACS announced the same count again. A short series that was
+//     never moved stays incomplete: a retrieval moves it whole.
 //  5. A finished upload of the tenant that no PACS lists is complete as it
 //     is; for a run someone asks on their upload, no PACS is asked.
 //  6. A run on series someone picked needs those series only: each stored
-//     with at least its announced count and none being moved.
+//     with at least its announced count and none being moved. A picked
+//     series that is not stored refuses the run, on an upload and on an
+//     exam no PACS lists too.
 //  7. An exam every PACS announces with no image at all is empty: its
 //     candidate is closed (failed, state "empty_exam"), nothing is retried.
+//     It is followed again if the PACS later announces images for it.
 //
 // An exam that is not complete starts no model: it is retrieved, or looked
 // at again on a later pass; nothing waits in place. A PACS that cannot
@@ -75,6 +84,9 @@ const (
 	examBasisNoPACSSource     = "no_pacs_source"
 	examBasisSeriesNotCounted = "series_without_count"
 	examBasisCountsShort      = "counts_short_images_match"
+	// The PACS cannot list the images of a short series: its move ended
+	// well and the same counts were announced again.
+	examBasisCountsShortUnlisted = "counts_short_images_not_listed"
 )
 
 // examDecision is the gate's answer for one exam at one moment.
@@ -97,9 +109,10 @@ func (decision examDecision) waits() bool {
 	return false
 }
 
+// examCompleteGateEnabled is the one switch of the gate, read where the
+// mover reads it.
 func examCompleteGateEnabled() bool {
-	enabled, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("EXAM_COMPLETE_GATE_ENABLED")))
-	return err != nil || enabled
+	return orthancProvider.ExamCompleteGateEnabled()
 }
 
 const defaultExamGateMaxWait = 2 * time.Hour
@@ -239,30 +252,47 @@ func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts) examDecision
 	if facts.SourceUnanswered {
 		return examDecision{Reason: examCannotVerify}
 	}
+	shortAccepted := facts.ShortVerified || facts.ShortUnlisted
+	if facts.Picked && facts.Missing > 0 && !shortAccepted {
+		// A picked series that is not stored, or not whole: whatever the
+		// exam is (an upload, an exam no PACS lists), the run is not made on
+		// the others alone.
+		return examDecision{Reason: examImagesMissing}
+	}
 	if !facts.PACSSource && facts.Upload == orthancAPITypes.UploadFinished {
 		// The upload's own record says every image of it is stored.
 		return examDecision{Complete: true}
 	}
 
-	basis := ""
+	// basis: why the counts a PACS gave do not prove the exam complete.
+	// atRest: the proof that is left is a stored copy that stopped changing.
+	basis, atRest := "", false
 	switch {
 	case !facts.PACSSource:
-		basis = examBasisNoPACSSource
+		basis, atRest = examBasisNoPACSSource, true
 	case facts.Missing > 0:
-		if !facts.ShortVerified {
+		switch {
+		case facts.ShortVerified:
+			// The PACS lists every image: as good a proof as its counts.
+			basis = examBasisCountsShort
+		case facts.ShortUnlisted:
+			basis, atRest = examBasisCountsShortUnlisted, true
+		default:
 			return examDecision{Reason: examImagesMissing}
 		}
-		basis = examBasisCountsShort
-	case facts.Uncounted > 0:
-		basis = examBasisSeriesNotCounted
+	}
+	if facts.PACSSource && facts.Uncounted > 0 {
+		atRest = true
+		if basis == "" {
+			basis = examBasisSeriesNotCounted
+		}
 	}
 
-	if facts.Picked && basis == "" {
-		// Picked series, each stored with at least its announced count and
-		// none being moved: nothing more of them can arrive.
-		return examDecision{Complete: true}
-	}
-	if !facts.Stable {
+	// Every announced series holds its announced count, or every image its
+	// PACS lists, and nothing is being moved or uploaded: the exam is
+	// complete now. The store's "stable" mark, which comes a while after the
+	// last image, is waited for only where nothing else can tell.
+	if atRest && !facts.Stable {
 		return examDecision{Reason: examStillArriving}
 	}
 	return examDecision{Complete: true, NotVerifiable: basis != "", Basis: basis}
@@ -279,6 +309,20 @@ func candidateExamIsEmpty(decision examDecision, facts orthancAPITypes.StudyStor
 		candidate.SeriesCount != nil && *candidate.SeriesCount == 0
 	return decision.Reason == examNotStored && len(query.sources) > 0 &&
 		!facts.PACSSource && !facts.SourceUnanswered && announcedNothing
+}
+
+// candidateRetrievalStateWaiting starts the retrieval state of a queued
+// candidate whose exam is not complete yet; the reason follows.
+const candidateRetrievalStateWaiting = "waiting_"
+
+// emptyExamGotImages reports whether a candidate closed as an empty exam
+// (rule 7) is announced with images now: an exam that was only scheduled
+// when it was first seen. It is followed again, like a new one.
+func emptyExamGotImages(prior entity.InferenceIngestionCandidate, instanceCount *int) bool {
+	return examCompleteGateEnabled() &&
+		prior.Status == entity.InferenceIngestionCandidateStatusFailed &&
+		trimmedPointerValue(prior.LastRetrievalState) == entity.InferenceIngestionCandidateRetrievalStateEmptyExam &&
+		instanceCount != nil && *instanceCount > 0
 }
 
 // examRetrievalDetails is stored with a candidate taken as retrieved: the

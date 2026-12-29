@@ -78,10 +78,15 @@ type StudyStoredFacts struct {
 	// Stable: the store itself says no stored series of the study received
 	// an image lately (Orthanc's IsStable). False when it does not say.
 	Stable bool
-	// ShortVerified: some series hold fewer images than announced, and the
-	// PACS, asked image by image, lists no image of them that is not stored.
-	// An empty or failed answer leaves it false.
+	// ShortVerified: some series hold fewer images than announced, and
+	// every PACS that announces them, asked image by image, lists no image
+	// of them that is not stored. An empty or failed answer leaves it false.
 	ShortVerified bool
+	// ShortUnlisted: some of those series cannot be listed image by image
+	// by their PACS; each was moved by this server and the move ended well,
+	// and the PACS, asked again, announces the same counts. The others are
+	// as for ShortVerified. Accepted only on a copy at rest.
+	ShortUnlisted bool
 	// MovesActive: a move of a series of the study, sent or waiting, started
 	// by the viewer or in the background, has no final state yet.
 	MovesActive bool

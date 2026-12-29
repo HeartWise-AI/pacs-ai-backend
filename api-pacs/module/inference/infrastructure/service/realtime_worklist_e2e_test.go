@@ -32,6 +32,9 @@ type realtimeWorklistE2EState struct {
 	runs            map[string]entity.InferenceIngestionProcessingRun
 	executions      map[string]entity.InferenceIngestionProcessingJob
 	dispatchUpdates chan string
+	// viewerRunsModel: the models a viewer run is running on the exam.
+	viewerRunsModel map[string]bool
+	claimed         []string
 }
 
 func (state *realtimeWorklistE2EState) ListInferenceIngestionCandidates(data repositoryTypes.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error) {
@@ -171,6 +174,31 @@ func (state *realtimeWorklistE2EState) SelectProcessingRunExecution(_ context.Co
 }
 
 func (state *realtimeWorklistE2EState) UpdateCandidateDispatchState(repositoryTypes.UpdateCandidateDispatchState) error {
+	return nil
+}
+
+func (state *realtimeWorklistE2EState) UpdateCandidateRetrievalState(data repositoryTypes.UpdateCandidateRetrievalState) error {
+	candidate, exists := state.candidates[data.ID]
+	if !exists {
+		return errors.New(apiError.MissingRecord)
+	}
+	if data.LastRetrievalState != nil {
+		candidate.LastRetrievalState = data.LastRetrievalState
+	}
+	if data.LastRetrievalError != nil {
+		candidate.LastRetrievalError = data.LastRetrievalError
+	}
+	state.candidates[data.ID] = candidate
+	return nil
+}
+
+// ClaimExecutionForDispatch refuses while the viewer runs the model, as the
+// repository does under the study's lock.
+func (state *realtimeWorklistE2EState) ClaimExecutionForDispatch(_ context.Context, data repositoryTypes.ClaimExecutionForDispatch) error {
+	if state.viewerRunsModel[data.ModelName] {
+		return errors.New(apiError.RunAlreadyActive)
+	}
+	state.claimed = append(state.claimed, data.ModelName)
 	return nil
 }
 

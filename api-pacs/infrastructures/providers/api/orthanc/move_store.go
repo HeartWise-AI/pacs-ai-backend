@@ -109,6 +109,7 @@ func fromMoveRecord(record moveRecord) (*trackedMove, error) {
 		attempts:          record.Attempts,
 		retryAt:           timeOrZero(record.RetryAt),
 		verified:          record.Verified,
+		shortCount:        -1,
 		trackedAt:         record.TrackedAt,
 		background:        record.Background,
 		queued:            record.Queued,

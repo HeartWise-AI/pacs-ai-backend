@@ -24,6 +24,17 @@ type reconciliationWorkerRunRepository struct {
 	executionListCalls int
 	aggregateUpdates   []repositoryTypes.UpdateInferenceIngestionProcessingRunAggregate
 	attempts           []repositoryTypes.RecordInferenceIngestionProcessingRunReconciliationAttempt
+	// viewerRunsModel: a viewer run of the execution's model is active.
+	viewerRunsModel bool
+	claims          int
+}
+
+func (repository *reconciliationWorkerRunRepository) ClaimExecutionForDispatch(context.Context, repositoryTypes.ClaimExecutionForDispatch) error {
+	if repository.viewerRunsModel {
+		return errors.New(apiError.RunAlreadyActive)
+	}
+	repository.claims++
+	return nil
 }
 
 func (repository *reconciliationWorkerRunRepository) ListIngestionTenants(context.Context) ([]string, error) {
@@ -930,6 +941,16 @@ func TestReconciliationWorkerDoesNotCallAnExecutionMissingWhileItsExamIsRetrieve
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
 	require.NotContains(t, reasons(entity.InferenceIngestionCandidateStatusRetrievalQueued), entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
 	require.Contains(t, reasons(entity.InferenceIngestionCandidateStatusRetrieved), entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
+
+	// Third review, major 5: nor while the execution is being claimed and
+	// sent (the candidate is still stable, or just retrieved).
+	require.Contains(t, reasons(entity.InferenceIngestionCandidateStatusStable), entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
+	key := studyServiceDispatchKey("tenant-a", "run-waiting", "candidate-waiting", "EchoPrime")
+	liveStudyServiceDispatches.begin(key)
+	sending := reasons(entity.InferenceIngestionCandidateStatusStable)
+	liveStudyServiceDispatches.end(key)
+	require.NotContains(t, sending, entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
+
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
 	require.Contains(t, reasons(entity.InferenceIngestionCandidateStatusRetrievalQueued), entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
 }

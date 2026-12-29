@@ -400,7 +400,7 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 			errorMsg = "The study is not stored locally."
 		case apiError.StudyStillBeingRetrieved:
 			httpCode = http.StatusConflict
-			errorMsg = "The exam is still being retrieved. Try again in a moment."
+			errorMsg = "The exam is not complete in the local store yet. Try again in a moment."
 		default:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Please contact technical support."

@@ -1,6 +1,7 @@
 package service
 
 import (
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"context"
 	"fmt"
 	"log"
@@ -269,6 +270,21 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 	}
 	if !liveStudyServiceDispatches.beginIfIdle(key) {
 		return orphanedExecutionRecoveryResult{Reason: "a dispatch is under way"}
+	}
+	if examCompleteGateEnabled() {
+		// Claimed like any execution about to be sent: not while the viewer
+		// runs the model on the exam (ClaimExecutionForDispatch).
+		claimErr := service.InferenceProcessingRunRepositoryInterface.ClaimExecutionForDispatch(context.Background(), repositoryTypes.ClaimExecutionForDispatch{
+			TenantID: run.TenantID, StudyInstanceUID: candidate.StudyInstanceUID,
+			ProcessingRunID: run.ID, CandidateID: candidate.ID, ModelName: execution.ModelName,
+		})
+		if claimErr != nil {
+			liveStudyServiceDispatches.end(key)
+			if claimErr.Error() == apiError.RunAlreadyActive {
+				return orphanedExecutionRecoveryResult{Reason: "the viewer runs the model on the exam"}
+			}
+			return orphanedExecutionRecoveryResult{Reason: "the execution cannot be claimed: " + claimErr.Error()}
+		}
 	}
 	log.Printf("[Ingestion reconciliation worker] re-dispatching orphaned execution processing_run_id=%s execution_id=%s candidate_id=%s ingestion_job_id=%s model_name=%s pending_since=%s",
 		run.ID, execution.ID, candidate.ID, job.ID, execution.ModelName, formatEasternTime(pendingSince))

@@ -88,14 +88,16 @@ func ExecutionProcedurePhase(declared string) string {
 	return entity.DiagnosticProcedurePhase
 }
 
+// ClaimExecutionForDispatch names the execution of a study-wide run that is
+// about to be sent.
+type ClaimExecutionForDispatch struct {
+	TenantID, StudyInstanceUID, ProcessingRunID, CandidateID, ModelName string
+}
+
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.
 type CreateInferenceIngestionProcessingRunPlan struct {
 	Run        CreateInferenceIngestionProcessingRun
 	Executions []CreateInferenceIngestionProcessingExecution
-	// RefuseWhileViewerRunsModel: a new automatic plan is refused with
-	// RUN_ALREADY_ACTIVE while a viewer run of one of its models is active on
-	// the study, so one model is never sent twice at once.
-	RefuseWhileViewerRunsModel bool
 }
 
 // CreateInferenceIngestionProcessingRunPlanResult reports whether a plan was created or reused.

@@ -115,6 +115,7 @@ type trackedMove struct {
 	retryAt           time.Time              // zero unless a resubmission is waiting
 	resubmitting      time.Time              // when a reader started sending the next attempt; zero if none
 	verified          bool                   // success checked against the local copy
+	shortCount        int                    // images stored when the latest attempt ended short; -1 before (not saved)
 	trackedAt         time.Time
 
 	// Background (ingestion, bulk reprocess) moves wait in api-pacs for a
@@ -162,6 +163,7 @@ func newTrackedMove(now time.Time, modalityID string, request map[string]interfa
 		parts:             parts,
 		expectedInstances: expected,
 		priority:          requestPriority(request),
+		shortCount:        -1,
 	}
 }
 
@@ -392,6 +394,62 @@ func (t *moveTracker) verifiedCount(jobID string, localInstances int) bool {
 		move.verified = true
 		t.saveLocked(jobID, move)
 		return true
+	}
+	return false
+}
+
+// acceptShort records that a move which ended well with fewer images than
+// announced is not failed for it (see moveView).
+func (t *moveTracker) acceptShort(jobID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if move, ok := t.moves[jobID]; ok {
+		move.verified = true
+		t.saveLocked(jobID, move)
+	}
+}
+
+// endedShortWith records the images stored when an attempt ended with fewer
+// than announced, and reports whether the attempt before it ended with as
+// many.
+func (t *moveTracker) endedShortWith(jobID string, localInstances int) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	move, ok := t.moves[jobID]
+	if !ok {
+		return false
+	}
+	same := move.shortCount == localInstances
+	move.shortCount = localInstances
+	return same
+}
+
+// source is the modality a move reads from and the AET it moves to.
+func (t *moveTracker) source(jobID string) (modalityID, targetAet string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if move, ok := t.moves[jobID]; ok {
+		targetAet, _ = move.request["TargetAet"].(string)
+		return move.modalityID, targetAet
+	}
+	return "", ""
+}
+
+// movedWithSuccess reports whether a move of the series, started by this
+// server, ended well. Moves are remembered for trackedMoveLifetime, across
+// restarts.
+func (t *moveTracker) movedWithSuccess(studyInstanceUID, seriesInstanceUID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, move := range t.moves {
+		if !move.done || move.finalState != string(types.JobSuccess) {
+			continue
+		}
+		for _, part := range move.parts {
+			if part.studyInstanceUID == studyInstanceUID && part.seriesInstanceUID == seriesInstanceUID {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -629,13 +687,14 @@ type plannedMove struct {
 // store and keeps only what must move: a series that is not stored is moved
 // whole; one with fewer local images than the PACS announces has its missing
 // images moved; a complete series is skipped. When the PACS does not give an
-// image count, a series that is stored at all counts as complete. A series
-// announced with no image is never moved.
+// image count, a series that is stored at all counts as complete. With the
+// exam completeness gate, a series announced with no image is never moved;
+// without it, it is moved when it is not stored, as before the gate.
 func planStudyMoves(remote []types.QueryModalitySeriesAnswersResponse, local map[string]localSeries) []plannedMove {
 	var plan []plannedMove
 	for _, series := range remote {
 		expected, known := parseDICOMInt(series.NumberOfSeriesRelatedInstances)
-		if known && expected == 0 {
+		if known && expected == 0 && ExamCompleteGateEnabled() {
 			// Announced with no image: there is nothing to move.
 			continue
 		}

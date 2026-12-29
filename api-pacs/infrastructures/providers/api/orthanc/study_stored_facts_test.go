@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -150,8 +151,11 @@ type factsOrthanc struct {
 	stored         []map[string]interface{}
 	storedImages   map[string][]string // by series UID
 	findLimit      int
-	finds          int
-	answers        map[string]interface{}
+	// changeCountAfter: once a modality answered that many series-level
+	// queries, it announces one image more for every series. 0: never.
+	changeCountAfter int
+	finds            int
+	answers          map[string]interface{}
 }
 
 func (fake *factsOrthanc) handler(t *testing.T) http.Handler {
@@ -197,6 +201,14 @@ func (fake *factsOrthanc) handler(t *testing.T) http.Handler {
 				series := fake.pacsSeries[modality]
 				if series == nil {
 					series = []map[string]string{}
+				}
+				if fake.changeCountAfter > 0 && fake.pacsQueries[modality] > fake.changeCountAfter {
+					changed := make([]map[string]string, 0, len(series))
+					for _, item := range series {
+						count, _ := strconv.Atoi(item["NumberOfSeriesRelatedInstances"])
+						changed = append(changed, pacsSeries(item["SeriesInstanceUID"], strconv.Itoa(count+1)))
+					}
+					series = changed
 				}
 				fake.answers[id] = series
 			}
@@ -263,6 +275,8 @@ func factsAPI(t *testing.T, fake *factsOrthanc) *OrthancAPI {
 	withTracker(t, &now)
 	studySeriesAnswers.forget()
 	t.Cleanup(studySeriesAnswers.forget)
+	seriesInstanceLists.forget()
+	t.Cleanup(seriesInstanceLists.forget)
 	if fake.pacsQueries == nil {
 		fake.pacsQueries = map[string]int{}
 	}
@@ -480,8 +494,10 @@ func TestStudyStoredFactsChecksAShortSeriesImageByImage(t *testing.T) {
 			listed: map[string][]string{"pacs/s2": append([]string{"i10"}, nine...)}, stable: true, asked: true},
 		"the PACS lists no image (no instance-level answers)": {stable: true, asked: true},
 		"the instance-level query fails":                      {down: true, stable: true, asked: true},
-		"the stored copy is not stable: not asked":            {listed: map[string][]string{"pacs/s2": nine}},
-		"a move of the exam is under way: not asked":          {listed: map[string][]string{"pacs/s2": nine}, stable: true, moving: true},
+		// Third review, blocker 1: the list proves it at once, at rest or not.
+		"the stored copy is not stable: the list decides all the same": {
+			listed: map[string][]string{"pacs/s2": nine}, verified: true, asked: true},
+		"a move of the exam is under way: not asked": {listed: map[string][]string{"pacs/s2": nine}, stable: true, moving: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &factsOrthanc{
@@ -532,6 +548,43 @@ func TestStudyStoredFactsChecksAShortSeriesImageByImage(t *testing.T) {
 		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs-b", "pacs"}, "LOCAL", factsStudy, nil)
 		require.NoError(t, err)
 		require.False(t, facts.ShortVerified)
+	})
+
+	// Third review, major 3: the PACS that announces ten images lists none
+	// (it has no image-level query); the other lists the nine stored ones.
+	// The tenth image may exist: not known, so not complete.
+	t.Run("two PACS announce the series and the one with the higher count lists nothing", func(t *testing.T) {
+		fake := &factsOrthanc{
+			pacsSeries: map[string][]map[string]string{
+				"pacs": {pacsSeries("s2", "10")}, "pacs-b": {pacsSeries("s2", "9")},
+			},
+			pacsImages:   map[string][]string{"pacs-b/s2": nine},
+			stored:       []map[string]interface{}{storedOrthancSeries("s2", 9, "", true)},
+			storedImages: map[string][]string{"s2": nine},
+		}
+		api := factsAPI(t, fake)
+		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs-b", "pacs"}, "LOCAL", factsStudy, nil)
+		require.NoError(t, err)
+		require.Equal(t, 1, facts.Missing)
+		require.False(t, facts.ShortVerified)
+		require.False(t, facts.ShortUnlisted)
+	})
+
+	// A PACS that lists the study without that series is not asked about it.
+	t.Run("only the PACS that announce the series are asked for its images", func(t *testing.T) {
+		fake := &factsOrthanc{
+			pacsSeries: map[string][]map[string]string{
+				"pacs": {pacsSeries("s2", "10")}, "pacs-b": {pacsSeries("s1", "10")},
+			},
+			pacsImages:   map[string][]string{"pacs/s2": nine},
+			stored:       []map[string]interface{}{storedOrthancSeries("s1", 10, "", true), storedOrthancSeries("s2", 9, "", true)},
+			storedImages: map[string][]string{"s2": nine},
+		}
+		api := factsAPI(t, fake)
+		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs-b", "pacs"}, "LOCAL", factsStudy, nil)
+		require.NoError(t, err)
+		require.True(t, facts.ShortVerified)
+		require.Equal(t, 1, fake.imageQueries)
 	})
 }
 

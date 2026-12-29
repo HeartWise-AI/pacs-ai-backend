@@ -17,6 +17,13 @@ type InferenceProcessingRunRepositoryInterface interface {
 	// CreateProcessingRunPlan atomically freezes a run and its expected executions.
 	// Automatic requests reuse the active plan; manual requests conflict while a run is active.
 	CreateProcessingRunPlan(ctx context.Context, data types.CreateInferenceIngestionProcessingRunPlan) (types.CreateInferenceIngestionProcessingRunPlanResult, error)
+	// ClaimExecutionForDispatch is called before an execution of a study-wide
+	// run is sent, under the study's lock, the one a viewer run is created
+	// under. It refuses with RunAlreadyActive while a viewer run of the same
+	// model and procedure phase is active on the study. Otherwise the
+	// execution stops counting as one that was never sent, so a viewer run
+	// of that model asked from then on is refused: of the two, one runs.
+	ClaimExecutionForDispatch(ctx context.Context, data types.ClaimExecutionForDispatch) error
 	// OpenSkipRetryRun opens, or finds, the run of a study-service job that runs a skipped execution again.
 	OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error)
 	// ListIngestionTenants returns the tenants that have an ingestion job.
