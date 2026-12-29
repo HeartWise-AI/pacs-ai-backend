@@ -284,7 +284,8 @@ func (service *InferenceQueryService) RequireRunPhase(
 	advice, known := service.declarablePhases(ctx, tenantID, studyInstanceUID, types.StudyServicePhaseSuggestionRequest{
 		ModelName: modelName, Modality: modality, SeriesInstanceUIDs: seriesInstanceUIDs,
 	})
-	if known && len(advice.Phases) > 0 {
+	// Fewer than two phases: nothing to declare, as in the series picker.
+	if known && len(advice.Phases) > 1 {
 		return &types.RunPhaseRequiredError{Phases: advice.Phases}
 	}
 	if !known && hasRunPhasesByConfig(modelName) {

@@ -478,6 +478,14 @@ func TestARunOnPickedSeriesOfAModelWithPhasesMustDeclareOne(t *testing.T) {
 		require.Len(t, fixture.plans, 1)
 		require.Equal(t, "diagnostic", repositoryTypes.ExecutionProcedurePhase(fixture.plans[0].Executions[0].ProcedurePhase))
 	})
+	t.Run("a single phase is nothing to declare", func(t *testing.T) {
+		forgetRunPhases()
+		var single serviceTypes.StudyServicePhaseSuggestion
+		require.NoError(t, json.Unmarshal([]byte(`{"phases":[{"id":"diagnostic"}]}`), &single))
+		fixture, err := run(t, &fakeRunPhaseSuggestions{found: true, answer: single}, nil)
+		require.NoError(t, err)
+		require.Len(t, fixture.plans, 1)
+	})
 	t.Run("study-service cannot say: the configured list decides", func(t *testing.T) {
 		forgetRunPhases()
 		t.Setenv(RunPhaseModelsEnv, "Another")
