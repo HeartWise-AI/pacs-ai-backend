@@ -127,8 +127,7 @@ func TestRunStudyModelAnswersPhaseRequiredWithThePhases(t *testing.T) {
 		phases []serviceTypes.ViewerRunPhaseOption
 		want   string
 	}{
-		"known":   {[]serviceTypes.ViewerRunPhaseOption{{Phase: "diagnostic"}, {Phase: "post_pci", Warning: "model_not_validated_after_stenting"}}, `["diagnostic","post_pci"]`},
-		"unknown": {nil, `[]`},
+		"known": {[]serviceTypes.ViewerRunPhaseOption{{Phase: "diagnostic"}, {Phase: "post_pci", Warning: "model_not_validated_after_stenting"}}, `["diagnostic","post_pci"]`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			service := &viewerRunCommandService{err: &serviceTypes.RunPhaseRequiredError{Phases: test.phases}}
@@ -160,4 +159,18 @@ func TestRunStudyModelAnswersPhaseRequiredWithThePhases(t *testing.T) {
 			require.JSONEq(t, test.want, string(got))
 		})
 	}
+}
+
+// A model listed as having phases whose phases cannot be read: its own code,
+// never PHASE_REQUIRED with nothing to choose.
+func TestRunStudyModelAnswersPhasesUnavailable(t *testing.T) {
+	service := &viewerRunCommandService{err: errors.New(apiError.PhasesUnavailable)}
+	controller := InferenceCommandController{InferenceCommandServiceInterface: service}
+	recorder := httptest.NewRecorder()
+
+	controller.RunStudyModel(recorder, viewerRequest(http.MethodPost, "/run",
+		`{"seriesInstanceUIDs":["1.2.3.4"],"modality":"XA"}`, runPhaseRoute))
+
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	require.Contains(t, recorder.Body.String(), `"errorCode":"PHASES_UNAVAILABLE"`)
 }

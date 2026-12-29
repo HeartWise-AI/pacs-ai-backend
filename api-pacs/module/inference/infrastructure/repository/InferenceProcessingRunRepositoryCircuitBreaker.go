@@ -209,13 +209,14 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectExecutio
 	if !ok {
 		return "", "", nil
 	}
-	var job string
-	phase, err := withProcessingRunCircuit("select_execution_procedure_phase", func() (string, error) {
-		phase, recorded, err := reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
-		job = recorded
-		return phase, err
+	// Both values come back through the circuit: after a timeout the query
+	// may still be running, and must not write what the caller reads.
+	type phaseAndJob struct{ phase, job string }
+	row, err := withProcessingRunCircuit("select_execution_procedure_phase", func() (phaseAndJob, error) {
+		phase, job, err := reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
+		return phaseAndJob{phase, job}, err
 	})
-	return phase, job, err
+	return row.phase, row.job, err
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error) {

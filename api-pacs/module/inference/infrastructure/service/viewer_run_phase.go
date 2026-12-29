@@ -235,8 +235,10 @@ func (service *InferenceQueryService) declarablePhases(
 var runPhaseMemory sync.Map
 
 const (
-	// RunPhaseRequiredEnv switches the rule off ("false", "0", "off", "no"):
-	// a run on hand-picked series is then accepted without a phase, as before.
+	// RunPhaseRequiredEnv switches the rule on ("true", "1", "on", "yes"). Off
+	// by default: it is turned on per deployment together with the viewer's
+	// phases.enabled, since a viewer that does not ask the phase could start
+	// no run on hand-picked series of a model with phases.
 	RunPhaseRequiredEnv = "PACS_AI_RUN_PHASE_REQUIRED"
 	// RunPhaseModelsEnv lists, separated by commas, the models that have
 	// procedure phases when study-service cannot say.
@@ -245,13 +247,13 @@ const (
 
 var defaultRunPhaseModels = []string{"DeepCORO-JEPA"}
 
-// runPhaseRequired reads the switch on each call: on unless set off.
-func runPhaseRequired() bool {
+// RunPhaseRequired reads the switch on each call: off unless set on.
+func RunPhaseRequired() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(RunPhaseRequiredEnv))) {
-	case "false", "0", "off", "no":
-		return false
+	case "true", "1", "on", "yes":
+		return true
 	}
-	return true
+	return false
 }
 
 // hasRunPhasesByConfig tells whether a model is listed as having phases.
@@ -269,8 +271,9 @@ func hasRunPhasesByConfig(modelName string) bool {
 }
 
 // RequireRunPhase is the rule of a run on hand-picked series that declares no
-// phase: refused (PHASE_REQUIRED, with the phases to choose from when known)
-// for a model that has procedure phases. Whether it has is study-service's to
+// phase: refused (PHASE_REQUIRED, with the phases to choose from) for a model
+// that has procedure phases; PHASES_UNAVAILABLE when it is listed as having
+// phases and they cannot be read. Whether it has is study-service's to
 // say; when it cannot, the configured list decides, so a listed model is
 // never stored as diagnostic by default and any other model still runs.
 func (service *InferenceQueryService) RequireRunPhase(
@@ -278,7 +281,7 @@ func (service *InferenceQueryService) RequireRunPhase(
 	tenantID, studyInstanceUID, modelName, modality string,
 	seriesInstanceUIDs []string,
 ) error {
-	if !runPhaseRequired() {
+	if !RunPhaseRequired() {
 		return nil
 	}
 	advice, known := service.declarablePhases(ctx, tenantID, studyInstanceUID, types.StudyServicePhaseSuggestionRequest{
@@ -289,7 +292,9 @@ func (service *InferenceQueryService) RequireRunPhase(
 		return &types.RunPhaseRequiredError{Phases: advice.Phases}
 	}
 	if !known && hasRunPhasesByConfig(modelName) {
-		return &types.RunPhaseRequiredError{}
+		// The phase is required but there is no list to choose from: said as
+		// such, never as PHASE_REQUIRED with nothing to choose.
+		return errors.New(apiError.PhasesUnavailable)
 	}
 	return nil
 }

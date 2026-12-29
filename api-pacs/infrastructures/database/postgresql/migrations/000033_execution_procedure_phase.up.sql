@@ -11,7 +11,15 @@
 -- execution here.
 --
 -- Deploy: stop api-pacs, migrate, start the new build. An older build reads
--- executions with SELECT * into a struct without this column and fails on it.
+-- executions with SELECT * into a struct without this column and fails on it
+-- (any added column does, whatever its type or position), so the migration
+-- cannot be made compatible with a running older build:
+--   docker compose stop api-pacs
+--   cd api-pacs && make migrate-version          # expect 32
+--   STEPS=1 make migrate-up                      # 33
+--   docker compose up -d api-pacs                # the new build
+-- (POSTGRES_DB_* exported as in docs/deployment-guide.md, "Database
+-- migrations".)
 --
 -- A constant default: PostgreSQL adds the column without rewriting the table.
 -- It gives up after 5 s instead of queueing behind a long reader.
@@ -39,6 +47,7 @@ COMMIT;
 -- The AI usage log names the phase of an execution of another phase: its
 -- documents are sealed and never rewritten, so it is said from the start.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 CREATE OR REPLACE FUNCTION medlog_processing_job_events() RETURNS trigger AS $$
 DECLARE
     old_status text := CASE WHEN TG_OP = 'UPDATE' THEN OLD.status::text END;

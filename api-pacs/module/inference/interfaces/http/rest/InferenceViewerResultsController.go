@@ -236,12 +236,9 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		}
 		var phaseRequired *serviceTypes.RunPhaseRequiredError
 		if errors.As(err, &phaseRequired) {
-			// The phases to choose from, when study-service gave them: the
-			// viewer asks and sends the request again with runPhase.
+			// The phases to choose from: the viewer asks and sends the
+			// request again with runPhase.
 			phases := phaseRequired.Phases
-			if phases == nil {
-				phases = []serviceTypes.ViewerRunPhaseOption{}
-			}
 			refusal := viewmodels.HTTPResponseVM{
 				Status: http.StatusBadRequest, Success: false, ErrorCode: apiError.PhaseRequired,
 				Message: "The procedure phase of the selected series is required.",
@@ -304,6 +301,8 @@ func writeViewerResultsError(w http.ResponseWriter, serviceError string) {
 		status, message = http.StatusBadGateway, "Report rendering failed."
 	case apiError.InferenceResultServiceUnavailable, apiError.HystrixTimeout:
 		status, message, errorCode = http.StatusServiceUnavailable, "Model results are temporarily unavailable.", apiError.InferenceResultServiceUnavailable
+	case apiError.PhasesUnavailable:
+		status, message = http.StatusServiceUnavailable, "The procedure phases of this model cannot be read: run it without selecting series, or try again later."
 	case apiError.InferenceModelUnavailable:
 		status, message = http.StatusServiceUnavailable, "The model is temporarily unavailable."
 	case apiError.InferenceQuotaUnavailable:

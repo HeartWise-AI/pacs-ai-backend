@@ -127,6 +127,8 @@ const (
 	ProcessingRunNotCancellable string = "PROCESSING_RUN_NOT_CANCELLABLE"
 	// PhaseRequired refuses a run on hand-picked series of a model with procedure phases when the phase is not declared.
 	PhaseRequired string = "PHASE_REQUIRED"
+	// PhasesUnavailable refuses such a run when the model is listed as having phases and they cannot be read: there is nothing to choose from.
+	PhasesUnavailable string = "PHASES_UNAVAILABLE"
 	// FeedbackPhaseNotSupported refuses a vote on the run of a procedure phase other than the diagnostic one.
 	FeedbackPhaseNotSupported string = "FEEDBACK_PHASE_NOT_SUPPORTED"
 	// ReportNotAvailable is returned when the result's model cannot re-render an HTML report.

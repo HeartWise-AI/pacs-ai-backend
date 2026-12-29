@@ -188,3 +188,24 @@ func TestTheMigrationAddsTheColumnWithADiagnosticDefault(t *testing.T) {
 	require.Less(t, strings.Index(string(down), "LOCK TABLE ingestion_processing_jobs IN ACCESS EXCLUSIVE MODE;"), strings.Index(string(down), "IF EXISTS (SELECT 1 FROM ingestion_processing_jobs"))
 	require.Contains(t, string(down), "procedure_phase <> 'diagnostic'")
 }
+
+// The circuit breaker returns the phase and the job together, through the
+// circuit: nothing is written after it gave up (go test -race).
+func TestCircuitBreakerReturnsThePhaseAndTheJobOfAnExecution(t *testing.T) {
+	handler := &processingRunTestHandler{}
+	handler.queryRow = func(_ string, _ interface{}, target interface{}) error {
+		row := reflect.ValueOf(target).Elem()
+		row.FieldByName("Phase").SetString("post_pci")
+		row.FieldByName("JobID").SetString("job-9")
+		return nil
+	}
+	breaker := &InferenceProcessingRunRepositoryCircuitBreaker{
+		InferenceProcessingRunRepositoryInterface: &InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler},
+	}
+	for range 50 {
+		phase, job, err := breaker.SelectExecutionProcedurePhase(context.Background(), "tenant-a", "execution-9")
+		require.NoError(t, err)
+		require.Equal(t, "post_pci", phase)
+		require.Equal(t, "job-9", job)
+	}
+}

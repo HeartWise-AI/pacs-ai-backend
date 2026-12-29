@@ -115,6 +115,11 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 		if jobID != "" {
 			jobs = []string{jobID}
 		}
+		// Only for a study the user can read: study-service is asked about no
+		// other, and its being down says nothing of one.
+		if err == nil {
+			err = requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, study)
+		}
 		for _, id := range jobs {
 			if err != nil || !diagnostic || service.ProcessingDispatcherInterface == nil {
 				break

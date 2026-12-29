@@ -121,7 +121,7 @@ func validRunPhaseCode(code string) bool {
 
 // RunPhaseRequiredError refuses a run on hand-picked series of a model with
 // procedure phases that does not declare its phase. Phases is the list to
-// choose from, nil when study-service could not give it.
+// choose from, never empty.
 type RunPhaseRequiredError struct {
 	Phases []ViewerRunPhaseOption
 }
