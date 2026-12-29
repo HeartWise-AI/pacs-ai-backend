@@ -68,7 +68,7 @@ DOMINANCE_METHODS = ("majority", "tie_mean_probability")
 DOMINANCE_OUTPUT = "dominance_left_prob"  # thresholds.json name of the model's own dominance output (v15 on)
 DOMINANCE_LABEL_SOURCE = "model-derived labels (ObjectRecon RCA-video majority), not expert reads"
 # LAD FFR/iFR test AUROC quoted in the recommendation, by model version (a stored result keeps its own model's figure)
-PRESSURE_TEST_AUROC = {"v13": ("0.69", "0,69"), "v15": ("0.67", "0,67"), "v19": ("0.71", "0,71")}
+PRESSURE_TEST_AUROC = {"v13": ("0.69", "0,69"), "v15": ("0.67", "0,67"), "v19": ("0.71", "0,71"), "v26": ("0.68", "0,68")}
 OCCLUSION_TAGS = ("CTO", "acute/other")
 # LAD FFR/iFR labels: measurements in the proximal or mid LAD only (pressure head trained on those, PI 2026-11-13)
 PRESSURE_REGION = ("prox_lad", "mid_lad")
@@ -164,6 +164,8 @@ class CustomPredictionService(BasePredictionService):
                                 ("occluded", "occluded_head")):
             if head in heads and bool(heads[head]) != (getattr(model, attribute, None) is not None):
                 raise ValueError(f"model_config.json says heads.{head} = {heads[head]} but the weights say otherwise")
+        if bool(structure.get("mask_decoder_views")) != (getattr(model, "mask_decoder_views", None) is not None):
+            raise ValueError("model_config.json and the weights disagree on the second mask decoder (mask_decoder_views)")
         CustomPredictionService.models["deepcoro_jepa"] = model
         CustomPredictionService.thresholds = thresholds
         CustomPredictionService.unsupported = unsupported

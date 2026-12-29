@@ -14,7 +14,7 @@ from coronary_report import (LESION_NAMES, NOT_IMAGED_TEXT, SIDE_LABEL, band_leg
                              displayed_pct, is_occluded, legend_cartoon, lesion_name, percent, report_page, say,
                              schema_svg, seg_name, shown)
 from display_calibration import calibration
-from report_html import OPPOSITE_SIDE_WARN, model_dominance_note, run_name, states_of, study_lesion_text
+from report_html import CHANCE_FIGURES, OPPOSITE_SIDE_WARN, model_dominance_note, run_name, states_of, study_lesion_text
 
 METHOD_STEPS = """<ol class="steps">
 <li><b>Input.</b> Up to 12 diagnostic left and right coronary runs (no PCI, stent or ventriculography runs), 16 frames
@@ -72,6 +72,42 @@ PERFORMANCE_FR = """<div><h3>Performance sur l'ensemble test (ICM, 3 194 examens
 100 %, 14 % à 90–95 % et 20 % sous 70 %. Les segments distaux et les branches concordent moins avec le rapport. Les
 seuils ont été fixés sur la validation de l'ICM et n'ont pas été évalués dans un autre centre.</p></div>"""
 
+PERFORMANCE_V26 = """<div><h3>Held-out performance (MHI test set, 2,148 studies, read once)</h3><dl>
+<dt>Stenosis, macro AUROC (17 segments)</dt><dd>0.911</dd>
+<dt>Stenosis %, mean Pearson r (17 segments)</dt><dd>0.56</dd>
+<dt>Significant flag: sensitivity / specificity</dt><dd>0.83 / 0.84</dd>
+<dt>Shown severe: sensitivity / specificity</dt><dd>0.60 / 0.96</dd>
+<dt>LAD FFR/iFR, AUROC</dt><dd>0.68</dd>
+</dl><h3>At the thresholds in use (MHI validation set, 4,647 studies)</h3><dl>
+<dt>Significant flag: PPV / NPV</dt><dd>0.27 / 0.98</dd>
+<dt>100% (occluded), main vessels: sensitivity / specificity</dt><dd>0.31 / 0.995</dd>
+<dt>100% (occluded): PPV</dt><dd>0.50</dd>
+<dt>Calcification / CTO flags: sensitivity</dt><dd>0.23 / 0.37</dd>
+<dt>Calcification / CTO flags: PPV</dt><dd>0.30 / 0.20</dd>
+<dt>Thrombus flag: sensitivity / PPV</dt><dd>0.26 / 0.24</dd>
+<dt>Possible stent (post-PCI validation): sensitivity / PPV</dt><dd>0.45 / 0.49</dd>
+</dl><p class="muted small">Of the segments shown 100% (occluded) on validation, 50% were reported 100%, 9% 90–98% and 34%
+below 70%. Distal and branch segments agree less with the report. Thresholds were chosen on the MHI validation split and
+have not been tested at another site.</p></div>"""
+
+PERFORMANCE_V26_FR = """<div><h3>Performance sur l'ensemble test (ICM, 2 148 examens, lu une seule fois)</h3><dl>
+<dt>Sténose, AUROC macro (17 segments)</dt><dd>0,911</dd>
+<dt>% de sténose, r de Pearson moyen (17 segments)</dt><dd>0,56</dd>
+<dt>Signalement significatif : sensibilité / spécificité</dt><dd>0,83 / 0,84</dd>
+<dt>Affiché sévère : sensibilité / spécificité</dt><dd>0,60 / 0,96</dd>
+<dt>FFR/iFR de l'IVA, AUROC</dt><dd>0,68</dd>
+</dl><h3>Aux seuils utilisés (validation de l'ICM, 4 647 examens)</h3><dl>
+<dt>Signalement significatif : VPP / VPN</dt><dd>0,27 / 0,98</dd>
+<dt>100 % (occlus), vaisseaux principaux : sensibilité / spécificité</dt><dd>0,31 / 0,995</dd>
+<dt>100 % (occlus) : VPP</dt><dd>0,50</dd>
+<dt>Signalements de calcification / CTO : sensibilité</dt><dd>0,23 / 0,37</dd>
+<dt>Signalements de calcification / CTO : VPP</dt><dd>0,30 / 0,20</dd>
+<dt>Signalement de thrombus : sensibilité / VPP</dt><dd>0,26 / 0,24</dd>
+<dt>Stent possible (validation post-ICP) : sensibilité / VPP</dt><dd>0,45 / 0,49</dd>
+</dl><p class="muted small">Parmi les segments affichés 100 % (occlus) en validation, 50 % étaient rapportés à 100 %,
+9 % à 90–98 % et 34 % sous 70 %. Les segments distaux et les branches concordent moins avec le rapport. Les seuils ont
+été fixés sur la validation de l'ICM et n'ont pas été évalués dans un autre centre.</p></div>"""
+
 LIMITS = """<div><h3>Limits</h3><ul class="small">
 <li>The marks sit at the middle of each segment. The model finds the segment, not the lesion inside it: on an external
 set (ARCADE) its attention peak fell inside the expert lesion box 53% of the time.</li>
@@ -94,6 +130,21 @@ absent de l'écran.</li>
 <li>Le chercheur principal a autorisé le modèle v19 sur un critère post hoc (détection des occlusions) ; la règle
 d'autorisation préenregistrée n'était pas atteinte.</li>
 </ul></div>"""
+
+
+# v19 only: its release did not meet the pre-registered rule; v26 did
+RELEASE_LIMIT = """<li>The principal investigator released model v19 on a post-hoc endpoint (occlusion detection); its pre-registered
+release rule was not met.</li>
+"""
+RELEASE_LIMIT_FR = """<li>Le chercheur principal a autorisé le modèle v19 sur un critère post hoc (détection des occlusions) ; la règle
+d'autorisation préenregistrée n'était pas atteinte.</li>
+"""
+# Figures and limits of the model that produced the result: (performance, limits), English and French
+MODEL_TEXTS = {
+    "v19": ((PERFORMANCE, LIMITS), (PERFORMANCE_FR, LIMITS_FR)),
+    "v26": ((PERFORMANCE_V26, LIMITS.replace(RELEASE_LIMIT, "")),
+            (PERFORMANCE_V26_FR, LIMITS_FR.replace(RELEASE_LIMIT_FR, ""))),
+}
 
 
 PER_SEGMENT = """<h3>Per segment: P(significant) and threshold</h3><p class="muted small" style="margin-bottom:8px">Bar on a
@@ -200,6 +251,7 @@ def display_rules(version: str, chance_version: str, rules: str, lang: str | Non
     cap_en, cap_fr = LEFT_MAIN_WORDS if rules in fr.SEVERITY_RULES else ("", "")
     phys_en, phys_fr = PHYSIOLOGY_WORDS if rules in fr.PHYSIOLOGY_RULES else ("", "")
     flag_en, flag_fr, below_en, below_fr = FLAG_RULE if rules in fr.FLAG_WORDS_RULES else FLAG_RULE_BEFORE_FR8
+    figures = CHANCE_FIGURES[version]
     if lang == "fr":
         knots = " ; ".join(f"{dec(lang, format(x, 'g'))}→{dec(lang, format(y, 'g'))}"
                            for x, y in zip(t["knots"]["estimate_pct"], t["knots"]["display_pct"]))
@@ -209,9 +261,9 @@ def display_rules(version: str, chance_version: str, rules: str, lang: str | Non
 <li>Un segment affiche ≥70 % (tronc commun ≥50 %) seulement quand P(significative) dépasse son seuil d'affichage sévère,
 fixé sur la validation pour qu'au moins la moitié de ces affichages aient une sténose rapportée ≥70 %. D2, OM1, la Cx
 distale et le ramus n'affichent jamais ≥70 %. Sinon, le % affiché reste à 69 % au plus (tronc commun 49 %).{cap_fr}</li>
-<li>{flag_fr} a son propre seuil (VPP 0,26 sur la validation). Un segment signalé mais affiché sous 70 %
+<li>{flag_fr} a son propre seuil (VPP {dec(lang, figures['ppv'])} sur la validation). Un segment signalé mais affiché sous 70 %
 (tronc commun {left_main} %) {below_fr}. Sa probabilité ≥70 % est P(significative) calibrée par segment
-sur la validation v19 ({escape(chance_version)} ; erreur de calibration de 0,002 à 0,015 selon le segment).</li>
+sur la validation {version} ({escape(chance_version)} ; erreur de calibration de {' à '.join(dec(lang, x) for x in figures['all'])} selon le segment).</li>
 <li>P(occlusion) au-dessus de son seuil (vaisseaux principaux) affiche 100 % (occlus), avec l'étiquette CTO quand la CTO
 est signalée.</li>
 <li>Lecture finale ({escape(drawn_fr)}) : règles fixes sur le % affiché et l'état, sans modèle de langage. {words_fr}</li>
@@ -223,9 +275,9 @@ est signalée.</li>
 <li>A segment shows ≥70% (left main ≥50%) only when P(significant) is above its severe display threshold, set on
 validation so that at least half of those displays had a reported stenosis ≥70%. D2, OM1, distal LCx and ramus never
 show ≥70%. Otherwise the shown % stays at most 69% (left main 49%).{cap_en}</li>
-<li>{flag_en} has its own threshold (PPV 0.26 on validation). A flagged segment shown below 70% (left main
-{left_main}%) {below_en}. Its chance ≥70% is P(significant) calibrated per segment on the v19 validation
-set ({escape(chance_version)}; calibration error 0.002 to 0.015 by segment).</li>
+<li>{flag_en} has its own threshold (PPV {figures['ppv']} on validation). A flagged segment shown below 70% (left main
+{left_main}%) {below_en}. Its chance ≥70% is P(significant) calibrated per segment on the {version} validation
+set ({escape(chance_version)}; calibration error {' to '.join(figures['all'])} by segment).</li>
 <li>P(occluded) above its threshold (main vessels) shows 100% (occluded), tagged CTO when the CTO flag is set.</li>
 <li>Final reading ({escape(drawn_en)}): fixed rules on the shown % and state, no language model. {words_en}</li>
 {phys_en}<li>Display only: the model estimate, the probabilities, the thresholds and the flags are unchanged.</li>
@@ -411,9 +463,9 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
 <div>{flag_worded(say(lang, PER_SEGMENT, PER_SEGMENT_FR), rules)}
 <div class="details">{detail_rows(segs, cuts, region, off, states, lang, flag_words)}</div></div>
 <div><h3>{say(lang, "How the reading is made", "Comment la lecture est faite")}</h3>{say(lang, METHOD_STEPS, METHOD_STEPS_FR)}</div>
-<div class="mgrid">{flag_worded(say(lang, PERFORMANCE + LIMITS, PERFORMANCE_FR + LIMITS_FR), rules)}</div>
-<p class="muted small">{say(lang, "Sources: DeepCORO-JEPA container README, model card and the v19 release dossier.",
-                            "Sources : README du conteneur DeepCORO-JEPA, fiche du modèle et dossier de diffusion de la v19.")}</p>"""
+<div class="mgrid">{flag_worded(say(lang, *("".join(t) for t in MODEL_TEXTS[version])), rules)}</div>
+<p class="muted small">{say(lang, f"Sources: DeepCORO-JEPA container README, model card and the {version} release dossier.",
+                            f"Sources : README du conteneur DeepCORO-JEPA, fiche du modèle et dossier de diffusion de la {version}.")}</p>"""
     return report_page("DeepCORO-JEPA", header, preds["final_reading"], schema, drawn, legend,
                        compact_table(preds, segs, off, region, round_pct, lang, flag_words), notes, recommendation, method, lang,
                        counted=f"<span><b>{n}</b> {runs}</span>",

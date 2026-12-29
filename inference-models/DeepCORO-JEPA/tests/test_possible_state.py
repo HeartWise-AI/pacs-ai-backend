@@ -25,9 +25,9 @@ from test_logic_units import GROUPS  # noqa: E402
 from test_v19_outputs import SERVICE, V19_THRESHOLDS, _res  # noqa: E402
 
 NEVER = ("D2", "dist_lcx", "om1", "bx")
-TABLE = json.loads((ROOT / "data/severe_chance_calibration.json").read_text(encoding="utf-8"))
-SEVERE = json.loads((ROOT / "data/severe_display_thresholds.json").read_text(encoding="utf-8"))["segments"]
-# the served v19 significant thresholds (balanced), so that flags and severe thresholds sit where they do in production
+TABLE = json.loads((ROOT / "data/severe_chance_calibration_v19.json").read_text(encoding="utf-8"))
+SEVERE = json.loads((ROOT / "data/severe_display_thresholds_v19.json").read_text(encoding="utf-8"))["segments"]
+# the v19 significant thresholds (balanced), so that flags and severe thresholds sit where they did in production
 REAL = {**V19_THRESHOLDS, "values": {**V19_THRESHOLDS["values"],
                                      **{f"{g}_prob_significant": v["significant_threshold"] for g, v in SEVERE.items()}}}
 

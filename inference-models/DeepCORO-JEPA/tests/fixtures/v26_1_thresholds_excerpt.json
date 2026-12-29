@@ -1,0 +1,24 @@
+{
+  "source": "thresholds.json of heartwise/DeepCORO_JEPA@d06e888bfeb5d7279c10bc587c46865ea69420a4 (tag v26.1), balanced point per segment",
+  "weights_sha256": "8e7ffaf685fe638f8280c6d88e6f6bbbc04b5e8d6a6354d02057bd49bce82a05",
+  "prob_significant": {
+    "prox_rca": 0.1577,
+    "mid_rca": 0.1851,
+    "dist_rca": 0.0443,
+    "pda": 0.0349,
+    "posterolateral": 0.045,
+    "left_main": 0.0287,
+    "prox_lad": 0.1106,
+    "mid_lad": 0.2246,
+    "dist_lad": 0.0688,
+    "D1": 0.1548,
+    "D2": 0.0811,
+    "prox_lcx": 0.0989,
+    "mid_lcx": 0.0393,
+    "dist_lcx": 0.0205,
+    "om1": 0.0563,
+    "om2": 0.0632,
+    "bx": 0.0499,
+    "lvp": 0.0002
+  }
+}

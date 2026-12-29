@@ -1,5 +1,5 @@
 """DeepCORO-JEPA 2.2.2, display calibration cal2 (display only): >= 70% (left main >= 50%) only above a per-segment
-severe display threshold (data/severe_display_thresholds.json, option "PPV >= 50% where reachable"; null for D2,
+severe display threshold (data/severe_display_thresholds_v19.json, option "PPV >= 50% where reachable"; null for D2,
 distal LCx, OM1 and ramus). Above it: A + round((99 - A) * s), s the logit distance from the severe threshold to 0.99,
 never below the mapped value, at most 99. Otherwise the regression-mapped % and category, at most A - 1, a flagged
 segment never shown as normal. Occluded keeps 100%. Switch: models/config.json Display.severe_anchor (on). Stored
@@ -23,7 +23,7 @@ from test_logic_units import GROUPS  # noqa: E402
 from test_v19_outputs import SERVICE, V19_THRESHOLDS, _res  # noqa: E402
 
 NEVER = ("D2", "dist_lcx", "om1", "bx")
-TABLE = json.loads((ROOT / "data/severe_display_thresholds.json").read_text(encoding="utf-8"))
+TABLE = json.loads((ROOT / "data/severe_display_thresholds_v19.json").read_text(encoding="utf-8"))
 
 
 def seg(est, p, t=0.05, **kw):
