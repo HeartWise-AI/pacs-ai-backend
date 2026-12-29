@@ -86,6 +86,16 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	if modelName == "" || modelVersion == "" {
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.InferenceModelUnavailable)
 	}
+	// Hand-picked series without a declared phase: refused for a model that
+	// has procedure phases, before anything is stored.
+	if runPhase == "" && len(seriesInstanceUIDs) > 0 && service.RunPhaseRule != nil {
+		modality, _ := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
+		if err := service.RunPhaseRule.RequireRunPhase(
+			ctx, tenantID, studyInstanceUID, modelName, canonicalStudyServiceModality(modality), seriesInstanceUIDs,
+		); err != nil {
+			return types.CreateViewerModelRunResult{}, err
+		}
+	}
 
 	retrieved, err := service.tenantRetrievedStudy(ctx, tenantID, studyInstanceUID)
 	if err != nil {

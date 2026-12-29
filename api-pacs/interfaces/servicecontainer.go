@@ -884,6 +884,7 @@ func (k *kernel) inferenceCommandServiceContainer() *inferenceService.InferenceC
 		// Upstream model inputs read stored results through the query side.
 		queries := k.inferenceQueryServiceContainer()
 		service.UpstreamResults, service.ModelAccess = queries, queries
+		service.RunPhaseRule = queries
 	}
 	return service
 }

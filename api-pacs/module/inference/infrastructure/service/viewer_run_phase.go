@@ -10,7 +10,9 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
+	"sync"
 
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/inputlimits"
@@ -177,35 +179,116 @@ func (service *InferenceQueryService) SuggestViewerRunPhase(ctx context.Context,
 		Modality:           canonicalStudyServiceModality(dicomModality),
 		SeriesInstanceUIDs: series,
 	}
-	// The phases of a model do not depend on the exam: the last list read is
-	// what the user is asked when study-service cannot answer for this one
-	// (unreachable, or no run of the model on the exam yet). Only the hint is
-	// lost; the question is still asked.
-	// Per workspace, model and modality of the model: a bounded set.
+	if result, known := service.declarablePhases(ctx, tenantID, studyInstanceUID, request); known {
+		return result, nil
+	}
+	// The phases could not be confirmed (a failure, a study-service without
+	// the route): never "no phases". The run itself is what refuses a model
+	// with phases that declares none (requireRunPhase).
+	return none, errors.New(apiError.InferenceModelUnavailable)
+}
+
+// declarablePhases asks study-service which phases a run of the model can be
+// declared with. known is false when it could not say and no list of the
+// model was read before.
+//
+// The phases of a model do not depend on the exam: the last list read (per
+// workspace, model and modality, a bounded set) is what the user is asked
+// when study-service cannot answer. Only the hint is lost. An empty list is
+// never kept: a model can gain phases, and "video selection off" is a setting
+// of the moment.
+func (service *InferenceQueryService) declarablePhases(
+	ctx context.Context,
+	tenantID, studyInstanceUID string,
+	request types.StudyServicePhaseSuggestionRequest,
+) (types.ViewerRunPhaseSuggestion, bool) {
+	if service.RunPhaseSuggestions == nil {
+		return types.ViewerRunPhaseSuggestion{}, false
+	}
 	memory := tenantID + "\x00" + request.Modality + "\x00" + request.ModelName
 	answer, found, err := service.RunPhaseSuggestions.SuggestRunPhase(ctx, tenantID, studyInstanceUID, request)
 	if err == nil && found && !types.WellFormedPhaseSuggestion(answer) {
 		// An answer that is not one (no list, a phase without a valid name) says
-		// nothing of the model's phases: never "no phases", never remembered.
+		// nothing of the model's phases.
 		err, found = errors.New("malformed phase advice"), false
 	}
 	if err == nil && found {
 		result := types.ViewerRunPhaseSuggestionOf(answer)
-		// "Video selection off" is a setting of the moment, not what the model has.
-		if result.Reason != types.RunPhaseReasonVideoSelectionOff {
-			service.runPhaseMemory.Store(memory, append([]types.ViewerRunPhaseOption{}, result.Phases...))
+		if len(result.Phases) > 0 {
+			runPhaseMemory.Store(memory, append([]types.ViewerRunPhaseOption{}, result.Phases...))
 		}
-		return result, nil
+		return result, true
 	}
 	if err != nil {
-		log.Printf("[Viewer run phase] study-service phase suggestion failed tenant_id=%s model_id=%s err=%v", tenantID, target.model.ID, err)
+		log.Printf("[Viewer run phase] study-service phase suggestion failed tenant_id=%s err=%v", tenantID, err)
 	}
-	if known, ok := service.runPhaseMemory.Load(memory); ok {
+	if known, ok := runPhaseMemory.Load(memory); ok {
 		phases := known.([]types.ViewerRunPhaseOption)
-		return types.ViewerRunPhaseSuggestion{Phases: append([]types.ViewerRunPhaseOption{}, phases...)}, nil
+		return types.ViewerRunPhaseSuggestion{Phases: append([]types.ViewerRunPhaseOption{}, phases...)}, true
 	}
-	// The phases could not be confirmed (a failure, a study study-service has
-	// not seen, a study-service without the route): never "no phases", which
-	// would let a run on chosen series start without its phase.
-	return none, errors.New(apiError.InferenceModelUnavailable)
+	return types.ViewerRunPhaseSuggestion{}, false
+}
+
+// workspace + modality + model name -> the non-empty list of phases
+// study-service last gave for it. One for the process: the advice and the run
+// rule read the same.
+var runPhaseMemory sync.Map
+
+const (
+	// RunPhaseRequiredEnv switches the rule off ("false", "0", "off", "no"):
+	// a run on hand-picked series is then accepted without a phase, as before.
+	RunPhaseRequiredEnv = "PACS_AI_RUN_PHASE_REQUIRED"
+	// RunPhaseModelsEnv lists, separated by commas, the models that have
+	// procedure phases when study-service cannot say.
+	RunPhaseModelsEnv = "PACS_AI_RUN_PHASE_MODELS"
+)
+
+var defaultRunPhaseModels = []string{"DeepCORO-JEPA"}
+
+// runPhaseRequired reads the switch on each call: on unless set off.
+func runPhaseRequired() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(RunPhaseRequiredEnv))) {
+	case "false", "0", "off", "no":
+		return false
+	}
+	return true
+}
+
+// hasRunPhasesByConfig tells whether a model is listed as having phases.
+func hasRunPhasesByConfig(modelName string) bool {
+	models := defaultRunPhaseModels
+	if raw, set := os.LookupEnv(RunPhaseModelsEnv); set {
+		models = strings.Split(raw, ",")
+	}
+	for _, name := range models {
+		if name = strings.TrimSpace(name); name != "" && strings.EqualFold(name, strings.TrimSpace(modelName)) {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireRunPhase is the rule of a run on hand-picked series that declares no
+// phase: refused (PHASE_REQUIRED, with the phases to choose from when known)
+// for a model that has procedure phases. Whether it has is study-service's to
+// say; when it cannot, the configured list decides, so a listed model is
+// never stored as diagnostic by default and any other model still runs.
+func (service *InferenceQueryService) RequireRunPhase(
+	ctx context.Context,
+	tenantID, studyInstanceUID, modelName, modality string,
+	seriesInstanceUIDs []string,
+) error {
+	if !runPhaseRequired() {
+		return nil
+	}
+	advice, known := service.declarablePhases(ctx, tenantID, studyInstanceUID, types.StudyServicePhaseSuggestionRequest{
+		ModelName: modelName, Modality: modality, SeriesInstanceUIDs: seriesInstanceUIDs,
+	})
+	if known && len(advice.Phases) > 0 {
+		return &types.RunPhaseRequiredError{Phases: advice.Phases}
+	}
+	if !known && hasRunPhasesByConfig(modelName) {
+		return &types.RunPhaseRequiredError{}
+	}
+	return nil
 }

@@ -531,6 +531,11 @@ func (service *InferenceQueryService) GetProcessingRunExecutionReport(ctx contex
 	if err != nil {
 		return types.ModelReport{}, err
 	}
+	// This route is the diagnostic report's and carries no phase: the report
+	// of another phase is read by its job (GetStudyJobReport), with its phase.
+	if result.RunPhase != "" {
+		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
+	}
 	return service.renderStoredResultIn(ctx, directory, currentName, trimmedPointerValue(result.ModelVersion), result.Result, data.Language)
 }
 

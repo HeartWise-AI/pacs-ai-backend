@@ -41,8 +41,6 @@ type InferenceQueryService struct {
 	// TenantStudies lists the studies a workspace may read; the phase advice
 	// is refused for any other, as a viewer run is.
 	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
-	// modality + model name -> the phases study-service last listed for it.
-	runPhaseMemory sync.Map
 	// RunLabelProvider reads and changes study-service run labels (PACS-447).
 	RunLabelProvider application.RunLabelProviderInterface
 	// MedLogRuns resolves the execution of a study-service job, forwarded

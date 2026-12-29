@@ -2,6 +2,7 @@ package rest
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -117,4 +118,46 @@ func TestSuggestRunPhaseRefusals(t *testing.T) {
 	recorder = httptest.NewRecorder()
 	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-advice", "", runPhaseRoute))
 	require.Equal(t, http.StatusNotFound, recorder.Code)
+}
+
+// PHASE_REQUIRED: 400 with the phases to choose from, an empty list when
+// study-service could not give them.
+func TestRunStudyModelAnswersPhaseRequiredWithThePhases(t *testing.T) {
+	for name, test := range map[string]struct {
+		phases []serviceTypes.ViewerRunPhaseOption
+		want   string
+	}{
+		"known":   {[]serviceTypes.ViewerRunPhaseOption{{Phase: "diagnostic"}, {Phase: "post_pci", Warning: "model_not_validated_after_stenting"}}, `["diagnostic","post_pci"]`},
+		"unknown": {nil, `[]`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			service := &viewerRunCommandService{err: &serviceTypes.RunPhaseRequiredError{Phases: test.phases}}
+			controller := InferenceCommandController{InferenceCommandServiceInterface: service}
+			recorder := httptest.NewRecorder()
+
+			controller.RunStudyModel(recorder, viewerRequest(http.MethodPost, "/run",
+				`{"seriesInstanceUIDs":["1.2.3.4"],"modality":"XA"}`, runPhaseRoute))
+
+			require.Equal(t, http.StatusBadRequest, recorder.Code)
+			var body struct {
+				Success   bool   `json:"success"`
+				ErrorCode string `json:"errorCode"`
+				Data      struct {
+					Phases []struct {
+						Phase string `json:"phase"`
+					} `json:"phases"`
+				} `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+			require.False(t, body.Success)
+			require.Equal(t, apiError.PhaseRequired, body.ErrorCode)
+			require.NotNil(t, body.Data.Phases)
+			names := []string{}
+			for _, phase := range body.Data.Phases {
+				names = append(names, phase.Phase)
+			}
+			got, _ := json.Marshal(names)
+			require.JSONEq(t, test.want, string(got))
+		})
+	}
 }

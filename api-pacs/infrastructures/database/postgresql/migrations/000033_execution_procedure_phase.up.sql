@@ -18,19 +18,27 @@
 -- The check is added without reading the table (NOT VALID still applies to
 -- every new row), then validated on its own, under a lock that lets readers
 -- and writers through.
+--
+-- Every step can be run again: a run that stopped half-way is retried from
+-- version 32 (make migrate-force STEPS=32, then migrate-up).
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE ingestion_processing_jobs
-    ADD COLUMN procedure_phase TEXT NOT NULL DEFAULT 'diagnostic';
+    ADD COLUMN IF NOT EXISTS procedure_phase TEXT NOT NULL DEFAULT 'diagnostic';
+ALTER TABLE ingestion_processing_jobs
+    DROP CONSTRAINT IF EXISTS ck_ingestion_processing_jobs_procedure_phase;
 ALTER TABLE ingestion_processing_jobs
     ADD CONSTRAINT ck_ingestion_processing_jobs_procedure_phase
         CHECK (procedure_phase ~ '^[a-z][a-z0-9_]{0,31}$' AND procedure_phase <> 'all') NOT VALID;
 COMMIT;
+BEGIN;
 ALTER TABLE ingestion_processing_jobs
     VALIDATE CONSTRAINT ck_ingestion_processing_jobs_procedure_phase;
+COMMIT;
 
 -- The AI usage log names the phase of an execution of another phase: its
 -- documents are sealed and never rewritten, so it is said from the start.
+BEGIN;
 CREATE OR REPLACE FUNCTION medlog_processing_job_events() RETURNS trigger AS $$
 DECLARE
     old_status text := CASE WHEN TG_OP = 'UPDATE' THEN OLD.status::text END;
@@ -89,3 +97,4 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+COMMIT;

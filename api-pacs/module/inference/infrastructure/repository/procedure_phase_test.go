@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -136,19 +137,42 @@ func TestSelectExecutionProcedurePhaseIsTenantScoped(t *testing.T) {
 		arguments := model.(map[string]interface{})
 		require.Equal(t, "tenant-a", arguments["tenant_id"])
 		require.Equal(t, "execution-9", arguments["execution_id"])
-		*target.(*string) = "post_pci"
+		require.Contains(t, query, "COALESCE(study_service_job_id, '') AS study_service_job_id")
+		row := reflect.ValueOf(target).Elem()
+		row.FieldByName("Phase").SetString("post_pci")
+		row.FieldByName("JobID").SetString(" job-9 ")
 		return nil
 	}
-	phase, err := (&InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}).SelectExecutionProcedurePhase(
+	phase, job, err := (&InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}).SelectExecutionProcedurePhase(
 		context.Background(), "tenant-a", "execution-9")
 	require.NoError(t, err)
 	require.Equal(t, "post_pci", phase)
+	require.Equal(t, "job-9", job)
+}
+
+// A callback without a run is a diagnostic job's: it never finds the
+// execution of another phase.
+func TestTheExecutionOfACallbackWithoutARunIsADiagnosticOne(t *testing.T) {
+	handler := &processingRunTestHandler{}
+	handler.queryRow = func(query string, model interface{}, _ interface{}) error {
+		require.Contains(t, query, "AND jobs.procedure_phase = 'diagnostic'")
+		_, _, err := sqlx.Named(query, model)
+		require.NoError(t, err)
+		return nil
+	}
+	_, err := (&InferenceQueryRepository{PostgresSQLDBHandlerInterface: handler}).SelectInferenceIngestionProcessingJobByCandidateModel("candidate-1", "DeepCORO-JEPA")
+	require.NoError(t, err)
 }
 
 func TestTheMigrationAddsTheColumnWithADiagnosticDefault(t *testing.T) {
 	up, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000033_execution_procedure_phase.up.sql")
 	require.NoError(t, err)
-	require.Contains(t, string(up), "ADD COLUMN procedure_phase TEXT NOT NULL DEFAULT 'diagnostic'")
+	require.Contains(t, string(up), "ADD COLUMN IF NOT EXISTS procedure_phase TEXT NOT NULL DEFAULT 'diagnostic'")
+	// Can be run again after a failure half-way, each step in a transaction.
+	require.Less(t, strings.Index(string(up), "DROP CONSTRAINT IF EXISTS ck_ingestion_processing_jobs_procedure_phase"),
+		strings.Index(string(up), "ADD CONSTRAINT ck_ingestion_processing_jobs_procedure_phase"))
+	require.Equal(t, 3, strings.Count(string(up), "BEGIN;"))
+	require.Equal(t, 3, strings.Count(string(up), "COMMIT;"))
 	down, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000033_execution_procedure_phase.down.sql")
 	require.NoError(t, err)
 	require.Contains(t, string(up), "NOT VALID")
@@ -160,5 +184,7 @@ func TestTheMigrationAddsTheColumnWithADiagnosticDefault(t *testing.T) {
 	require.Contains(t, string(down), "DROP COLUMN IF EXISTS procedure_phase")
 	// Never dropped over executions of another phase: they would read as diagnostic.
 	require.Less(t, strings.Index(string(down), "RAISE EXCEPTION"), strings.Index(string(down), "DROP COLUMN"))
+	// The table is locked before the check: nothing is stored in between.
+	require.Less(t, strings.Index(string(down), "LOCK TABLE ingestion_processing_jobs IN ACCESS EXCLUSIVE MODE;"), strings.Index(string(down), "IF EXISTS (SELECT 1 FROM ingestion_processing_jobs"))
 	require.Contains(t, string(down), "procedure_phase <> 'diagnostic'")
 }

@@ -335,8 +335,8 @@ func TestStudyServicePhaseAnswerIsReadUnderBothFieldNamesAndWithoutPhases(t *tes
 		})
 	}
 
-	// A model without phases: 200 with an empty list, kept as "nothing to ask"
-	// when study-service then fails.
+	// A model without phases: 200 with an empty list. It is not kept: the
+	// model may have phases the next time, so a failure is a failure.
 	var none serviceTypes.StudyServicePhaseSuggestion
 	require.NoError(t, json.Unmarshal([]byte(`{"phases":[],"suggested_phase":null,"reason":"no_classification"}`), &none))
 	service, _, _ := phaseAdviceService()
@@ -349,10 +349,6 @@ func TestStudyServicePhaseAnswerIsReadUnderBothFieldNamesAndWithoutPhases(t *tes
 	require.NoError(t, err)
 	require.Empty(t, got.Phases)
 	service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{err: errors.New("timeout")}
-	got, err = service.SuggestViewerRunPhase(ctx, input)
-	require.NoError(t, err)
-	require.Empty(t, got.Phases)
-	body, err := json.Marshal(got)
-	require.NoError(t, err)
-	require.JSONEq(t, `{"phases":[],"suggestedPhase":null}`, string(body))
+	_, err = service.SuggestViewerRunPhase(ctx, input)
+	require.EqualError(t, err, apiError.InferenceModelUnavailable)
 }

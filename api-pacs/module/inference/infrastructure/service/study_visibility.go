@@ -105,18 +105,26 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 		study, diagnostic, err = service.studyOfStudyServiceJob(ctx, data.TenantID, jobID, data.ExecutionID != "")
 	} else {
 		study, err = service.InferenceProcessingRunRepositoryInterface.SelectReportStudy(ctx, data.TenantID, runID, executionID, jobID)
+		var jobs []string
 		if err == nil {
-			diagnostic, err = service.reportOfDiagnosticExecution(ctx, data.TenantID, runID, executionID, jobID)
+			diagnostic, jobs, err = service.reportOfDiagnosticExecution(ctx, data.TenantID, runID, executionID, jobID)
 		}
 		// A run reclassified in study-service after its dispatch keeps the
-		// phase stored here: the job itself is asked when the vote names it.
-		if err == nil && diagnostic && jobID != "" && service.ProcessingDispatcherInterface != nil {
-			job, found, lookupErr := service.ProcessingDispatcherInterface.GetJobByID(ctx, data.TenantID, jobID)
+		// phase stored here: the job itself is asked, the one the vote names
+		// or else the one recorded on the execution.
+		if jobID != "" {
+			jobs = []string{jobID}
+		}
+		for _, id := range jobs {
+			if err != nil || !diagnostic || service.ProcessingDispatcherInterface == nil {
+				break
+			}
+			job, found, lookupErr := service.ProcessingDispatcherInterface.GetJobByID(ctx, data.TenantID, id)
 			if lookupErr != nil {
 				log.Printf("[Model feedback] study-service job lookup failed tenant_id=%s err=%v", data.TenantID, lookupErr)
 				return errors.New(apiError.InferenceResultServiceUnavailable)
 			}
-			if found && strings.TrimSpace(job.JobID) == jobID && trimmedPointerValue(job.TenantID) == data.TenantID {
+			if found && strings.TrimSpace(job.JobID) == id && trimmedPointerValue(job.TenantID) == data.TenantID {
 				diagnostic = job.Diagnostic()
 			}
 		}
@@ -183,35 +191,44 @@ func otherProcedurePhase(execution *entity.InferenceIngestionProcessingJob) stri
 
 // reportOfDiagnosticExecution tells whether the report a vote names is of the
 // diagnostic phase, from the executions api-pacs keeps: the run's own when a
-// run is named, else the one execution named.
-func (service *InferenceCommandService) reportOfDiagnosticExecution(ctx context.Context, tenantID, runID, executionID, jobID string) (bool, error) {
+// run is named, else the one execution named. It also returns the
+// study-service jobs recorded on those executions.
+func (service *InferenceCommandService) reportOfDiagnosticExecution(ctx context.Context, tenantID, runID, executionID, jobID string) (bool, []string, error) {
 	if runID == "" {
 		reader, ok := service.InferenceProcessingRunRepositoryInterface.(interface {
-			SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, error)
+			SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, string, error)
 		})
 		if !ok || executionID == "" {
-			return true, nil
+			return true, nil, nil
 		}
-		phase, err := reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
+		phase, job, err := reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
-		return phase == "" || phase == entity.DiagnosticProcedurePhase, nil
+		var jobs []string
+		if job != "" {
+			jobs = []string{job}
+		}
+		return phase == "" || phase == entity.DiagnosticProcedurePhase, jobs, nil
 	}
 	executions, err := service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
+	var jobs []string
 	for index := range executions {
 		execution := &executions[index]
 		named := executionID == "" && jobID == "" ||
 			executionID != "" && execution.ID == executionID ||
 			executionID == "" && jobID != "" && execution.StudyServiceJobID != nil && strings.TrimSpace(*execution.StudyServiceJobID) == jobID
 		if named && !execution.Diagnostic() {
-			return false, nil
+			return false, nil, nil
+		}
+		if named && execution.StudyServiceJobID != nil && strings.TrimSpace(*execution.StudyServiceJobID) != "" {
+			jobs = append(jobs, strings.TrimSpace(*execution.StudyServiceJobID))
 		}
 	}
-	return true, nil
+	return true, jobs, nil
 }
 
 // resultRunPhase is the phase a result is shown with when it is not a

@@ -132,3 +132,30 @@ func TestARunOfAnotherPhaseIsNotAnnouncedOnTheWorklist(t *testing.T) {
 		require.Len(t, publisher.notifications, announced, phase)
 	}
 }
+
+// The phase of a callback is checked before anything is opened for it: a
+// retry of a skipped job that names another phase, or none that is one,
+// opens no run (the repository of this test cannot open one).
+func TestProcessingCallbackPhaseIsCheckedBeforeARetryRunIsOpened(t *testing.T) {
+	for phase, want := range map[string]string{"post_pci": "", "Not A Phase": apiError.InvalidPayload} {
+		execution := entity.InferenceIngestionProcessingJob{
+			ID: "execution-1", CandidateID: "candidate-1", TenantID: "tenant-a", ModelName: "DeepCORO-JEPA",
+			Status: entity.InferenceIngestionProcessingJobStatusSkipped,
+		}
+		service, runs, commands := runPhaseCallbackService(execution)
+
+		result, err := service.HandleStudyServiceProcessingCallback(context.Background(), serviceTypes.HandleStudyServiceProcessingCallback{
+			CandidateID: "candidate-1", StudyInstanceUID: "study-1", ModelName: "DeepCORO-JEPA",
+			StudyServiceJobID: "ss-job-3", RetryOfJobID: "ss-job-1", Status: "running", RunPhase: phase,
+		})
+
+		if want == "" {
+			require.NoError(t, err, phase)
+			require.Equal(t, "ignored", result.Outcome)
+		} else {
+			require.EqualError(t, err, want)
+		}
+		require.Empty(t, runs.transitions)
+		require.Empty(t, commands.inserts)
+	}
+}

@@ -202,16 +202,20 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectReportSt
 }
 
 // SelectExecutionProcedurePhase passes through when the repository has it.
-func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, error) {
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, string, error) {
 	reader, ok := repository.InferenceProcessingRunRepositoryInterface.(interface {
-		SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, error)
+		SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, string, error)
 	})
 	if !ok {
-		return "", nil
+		return "", "", nil
 	}
-	return withProcessingRunCircuit("select_execution_procedure_phase", func() (string, error) {
-		return reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
+	var job string
+	phase, err := withProcessingRunCircuit("select_execution_procedure_phase", func() (string, error) {
+		phase, recorded, err := reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
+		job = recorded
+		return phase, err
 	})
+	return phase, job, err
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error) {

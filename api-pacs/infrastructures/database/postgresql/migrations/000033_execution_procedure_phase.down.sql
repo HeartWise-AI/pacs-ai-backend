@@ -4,6 +4,9 @@
 -- executions first (and keep phases.enabled off in the viewer).
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+-- Locked before the check: no execution of another phase can be stored
+-- between the check and the drop.
+LOCK TABLE ingestion_processing_jobs IN ACCESS EXCLUSIVE MODE;
 DO $$
 BEGIN
     IF EXISTS (

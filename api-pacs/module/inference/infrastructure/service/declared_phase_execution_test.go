@@ -19,7 +19,7 @@ import (
 )
 
 // The execution of a viewer run records the phase the user declared, from its
-// creation: study-service's callbacks do not name it.
+// creation: study-service's callbacks name it only as a cross-check.
 func TestCreateViewerModelRunStoresTheDeclaredPhaseOnItsExecution(t *testing.T) {
 	fixture := newViewerRunFixture(t)
 	input := viewerRunInput()
@@ -71,13 +71,13 @@ func (repository *declaredPhaseRunRepository) ListProcessingRunExecutions(contex
 	return repository.executions, nil
 }
 
-func (repository *declaredPhaseRunRepository) SelectExecutionProcedurePhase(_ context.Context, _, executionID string) (string, error) {
+func (repository *declaredPhaseRunRepository) SelectExecutionProcedurePhase(_ context.Context, _, executionID string) (string, string, error) {
 	for _, execution := range repository.executions {
 		if execution.ID == executionID {
-			return execution.ProcedurePhase, nil
+			return execution.ProcedurePhase, trimmedPointerValue(execution.StudyServiceJobID), nil
 		}
 	}
-	return "", errors.New(apiError.MissingRecord)
+	return "", "", errors.New(apiError.MissingRecord)
 }
 
 // A declared post-PCI run has a run and an execution here: a vote that names
@@ -170,12 +170,15 @@ func TestSuggestViewerRunPhaseFailsClosedAndChecksWhatTheRunChecks(t *testing.T)
 	})
 	t.Run("a stopped container", func(t *testing.T) {
 		service, _, _ := phaseAdviceService()
-		service.DockerSDKInterface = &viewerResultsDocker{lifecycle: dockerTypes.LifecycleStopped}
 		suggestions := &fakeRunPhaseSuggestions{found: true, answer: listed}
 		service.RunPhaseSuggestions = suggestions
+		// Answered once while running: its model info is then known.
 		_, err := service.SuggestViewerRunPhase(ctx, input)
+		require.NoError(t, err)
+		service.DockerSDKInterface = &viewerResultsDocker{lifecycle: dockerTypes.LifecycleStopped}
+		_, err = service.SuggestViewerRunPhase(ctx, input)
 		require.EqualError(t, err, apiError.InferenceModelUnavailable)
-		require.Zero(t, suggestions.calls)
+		require.Equal(t, 1, suggestions.calls)
 	})
 	t.Run("a study of another workspace", func(t *testing.T) {
 		service, _, _ := phaseAdviceService()
@@ -243,7 +246,16 @@ func TestSuggestViewerRunPhaseFailsClosedAndChecksWhatTheRunChecks(t *testing.T)
 
 // phaseAdviceService is viewerResultsService with a model that says which
 // modality it reads, as every running model does.
+// forgetRunPhases empties the process-wide memory of the phases read.
+func forgetRunPhases() {
+	runPhaseMemory.Range(func(key, _ interface{}) bool {
+		runPhaseMemory.Delete(key)
+		return true
+	})
+}
+
 func phaseAdviceService() (*InferenceQueryService, *viewerStudyResultsProvider, *viewerResultsRunRepository) {
+	forgetRunPhases()
 	service, provider, runs := viewerResultsService()
 	info := renderingModelInfo(true)
 	info.SupportedDicomModalities = []string{"XA"}
@@ -363,6 +375,13 @@ func TestFeedbackOnAReclassifiedJobIsRefused(t *testing.T) {
 	}
 
 	require.EqualError(t, vote(), apiError.FeedbackPhaseNotSupported)
+	// The vote does not have to name the job: the one recorded on the
+	// execution is asked, whatever the vote names.
+	for _, ids := range [][2]string{{"run-1", "execution-1"}, {"", "execution-1"}, {"run-1", ""}} {
+		data := reportVote(ids[1], entity.ApproveFeedbackType)
+		data.RunID = ids[0]
+		require.EqualError(t, command.UpdateModelFeedback(signedInAs("user-a"), data), apiError.FeedbackPhaseNotSupported, ids)
+	}
 	jobs.err = errors.New("timeout")
 	require.EqualError(t, vote(), apiError.InferenceResultServiceUnavailable)
 	require.Empty(t, store.feedbacks)
@@ -370,4 +389,126 @@ func TestFeedbackOnAReclassifiedJobIsRefused(t *testing.T) {
 	jobs.phase, jobs.err = "diagnostic", nil
 	require.NoError(t, vote())
 	require.Len(t, store.feedbacks, 1)
+}
+
+// The report route of an execution is the diagnostic report's and names no
+// phase: the report of another phase is not rendered there.
+func TestExecutionReportOfAnotherPhaseIsRefused(t *testing.T) {
+	for name, test := range map[string]struct{ stored, job string }{
+		"declared post-PCI":  {"post_pci", "post_pci"},
+		"reclassified later": {"diagnostic", "post_pci"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repository, dispatcher, input := validExecutionResultFixture()
+			repository.execution.ProcedurePhase = test.stored
+			dispatcher.job.RunPhase = test.job
+			renderer := &viewerReportRenderer{}
+			service := &InferenceQueryService{
+				InferenceProcessingRunRepositoryInterface: repository,
+				ProcessingResultProviderInterface:         dispatcher,
+				ModelReportRenderer:                       renderer,
+			}
+
+			_, err := service.GetProcessingRunExecutionReport(context.Background(), serviceTypes.GetProcessingRunExecutionReport{
+				TenantID: input.TenantID, RunID: input.RunID, ExecutionID: input.ExecutionID,
+			})
+
+			require.EqualError(t, err, apiError.ReportNotAvailable)
+			require.Zero(t, renderer.calls)
+		})
+	}
+}
+
+// A run on hand-picked series of a model with procedure phases must say its
+// phase: api-pacs refuses it otherwise, whatever the client.
+func TestARunOnPickedSeriesOfAModelWithPhasesMustDeclareOne(t *testing.T) {
+	var listed, none serviceTypes.StudyServicePhaseSuggestion
+	require.NoError(t, json.Unmarshal([]byte(`{"phases":[{"id":"diagnostic"},{"id":"post_pci","warning":"model_not_validated_after_stenting"}]}`), &listed))
+	require.NoError(t, json.Unmarshal([]byte(`{"phases":[],"reason":"no_phase_registry"}`), &none))
+	run := func(t *testing.T, suggestions *fakeRunPhaseSuggestions, mutate func(*serviceTypes.CreateViewerModelRun)) (*viewerRunFixture, error) {
+		fixture := newViewerRunFixture(t)
+		fixture.service.RunPhaseRule = &InferenceQueryService{RunPhaseSuggestions: suggestions}
+		input := viewerRunInput()
+		input.SeriesInstanceUIDs = []string{"1.2.3.20"}
+		if mutate != nil {
+			mutate(&input)
+		}
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), input)
+		return fixture, err
+	}
+	required := func(t *testing.T, err error) *serviceTypes.RunPhaseRequiredError {
+		var refusal *serviceTypes.RunPhaseRequiredError
+		require.ErrorAs(t, err, &refusal)
+		require.EqualError(t, err, apiError.PhaseRequired)
+		return refusal
+	}
+
+	t.Run("study-service lists phases: refused with the list, nothing stored", func(t *testing.T) {
+		forgetRunPhases()
+		suggestions := &fakeRunPhaseSuggestions{found: true, answer: listed}
+		fixture, err := run(t, suggestions, nil)
+		refusal := required(t, err)
+		require.Len(t, refusal.Phases, 2)
+		require.Equal(t, "model_not_validated_after_stenting", refusal.Phases[1].Warning)
+		require.Empty(t, fixture.plans)
+		require.Equal(t, "tenant-a", suggestions.tenant)
+		require.Equal(t, []string{"1.2.3.20"}, suggestions.request.SeriesInstanceUIDs)
+		require.NotEmpty(t, suggestions.request.ModelName)
+
+		// The list last read is the one given when study-service then fails.
+		outage := &fakeRunPhaseSuggestions{err: errors.New("timeout")}
+		_, err = run(t, outage, nil)
+		require.Len(t, required(t, err).Phases, 2)
+	})
+	t.Run("a declared phase, the whole exam: study-service is not asked", func(t *testing.T) {
+		forgetRunPhases()
+		suggestions := &fakeRunPhaseSuggestions{found: true, answer: listed}
+		fixture, err := run(t, suggestions, func(input *serviceTypes.CreateViewerModelRun) { input.RunPhase = "post_pci" })
+		require.NoError(t, err)
+		require.Len(t, fixture.plans, 1)
+		fixture, err = run(t, suggestions, func(input *serviceTypes.CreateViewerModelRun) { input.SeriesInstanceUIDs = nil })
+		require.NoError(t, err)
+		require.Len(t, fixture.plans, 1)
+		require.Zero(t, suggestions.calls)
+	})
+	t.Run("a model study-service says has no phases runs, and is not remembered as such", func(t *testing.T) {
+		forgetRunPhases()
+		fixture, err := run(t, &fakeRunPhaseSuggestions{found: true, answer: none}, nil)
+		require.NoError(t, err)
+		require.Len(t, fixture.plans, 1)
+		require.Equal(t, "diagnostic", repositoryTypes.ExecutionProcedurePhase(fixture.plans[0].Executions[0].ProcedurePhase))
+	})
+	t.Run("study-service cannot say: the configured list decides", func(t *testing.T) {
+		forgetRunPhases()
+		t.Setenv(RunPhaseModelsEnv, "Another")
+		probe := &fakeRunPhaseSuggestions{err: errors.New("timeout")}
+		fixture, err := run(t, probe, nil)
+		require.NoError(t, err, "a model that is not listed still runs")
+		require.Len(t, fixture.plans, 1)
+
+		t.Setenv(RunPhaseModelsEnv, "Another, "+strings.ToUpper(probe.request.ModelName))
+		for name, suggestions := range map[string]*fakeRunPhaseSuggestions{
+			"failure":         {err: errors.New("timeout")},
+			"no route":        {found: false},
+			"not an answer":   {found: true},
+			"nameless phases": {found: true, answer: serviceTypes.StudyServicePhaseSuggestion{Phases: []serviceTypes.StudyServicePhaseOption{{}}}},
+		} {
+			fixture, err := run(t, suggestions, nil)
+			require.Empty(t, required(t, err).Phases, name)
+			require.Empty(t, fixture.plans, name)
+		}
+
+		// The switch: off, the run is accepted as before the rule.
+		t.Setenv(RunPhaseRequiredEnv, "false")
+		fixture, err = run(t, &fakeRunPhaseSuggestions{found: true, answer: listed}, nil)
+		require.NoError(t, err)
+		require.Len(t, fixture.plans, 1)
+	})
+	t.Run("defaults", func(t *testing.T) {
+		require.True(t, runPhaseRequired())
+		require.True(t, hasRunPhasesByConfig(" deepcoro-jepa "))
+		require.False(t, hasRunPhasesByConfig("CathEF"))
+		t.Setenv(RunPhaseModelsEnv, "")
+		require.False(t, hasRunPhasesByConfig("DeepCORO-JEPA"), "an empty list is a list")
+	})
 }

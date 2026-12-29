@@ -1062,14 +1062,19 @@ func (repository *InferenceProcessingRunRepository) SelectReportStudy(_ context.
 }
 
 // SelectExecutionProcedurePhase returns the procedure phase of one
-// tenant-scoped execution.
-func (repository *InferenceProcessingRunRepository) SelectExecutionProcedurePhase(_ context.Context, tenantID, executionID string) (string, error) {
-	var phase string
+// tenant-scoped execution, and the study-service job that ran it ("" when
+// none is recorded).
+func (repository *InferenceProcessingRunRepository) SelectExecutionProcedurePhase(_ context.Context, tenantID, executionID string) (string, string, error) {
+	var row struct {
+		Phase string `db:"procedure_phase"`
+		JobID string `db:"study_service_job_id"`
+	}
 	err := repository.PostgresSQLDBHandlerInterface.QueryRow(`
-		SELECT procedure_phase FROM ingestion_processing_jobs
+		SELECT procedure_phase, COALESCE(study_service_job_id, '') AS study_service_job_id
+		FROM ingestion_processing_jobs
 		WHERE id = :execution_id AND tenant_id = :tenant_id
-	`, map[string]interface{}{"tenant_id": tenantID, "execution_id": executionID}, &phase)
-	return phase, processingRunError(err)
+	`, map[string]interface{}{"tenant_id": tenantID, "execution_id": executionID}, &row)
+	return row.Phase, strings.TrimSpace(row.JobID), processingRunError(err)
 }
 
 // UpdateProcessingRunAggregate applies an optimistic versioned aggregate update.

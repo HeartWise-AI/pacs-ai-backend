@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	apiError "api-pacs/internal/errors"
 )
 
 // The procedure phase a user declares for a run started by hand with
@@ -117,9 +119,14 @@ func validRunPhaseCode(code string) bool {
 	return runPhaseCodeMax.MatchString(code)
 }
 
-// RunPhaseReasonVideoSelectionOff is study-service's reason for an empty list
-// while its video selection is switched off.
-const RunPhaseReasonVideoSelectionOff = "video_selection_off"
+// RunPhaseRequiredError refuses a run on hand-picked series of a model with
+// procedure phases that does not declare its phase. Phases is the list to
+// choose from, nil when study-service could not give it.
+type RunPhaseRequiredError struct {
+	Phases []ViewerRunPhaseOption
+}
+
+func (*RunPhaseRequiredError) Error() string { return apiError.PhaseRequired }
 
 // WellFormedPhaseSuggestion tells whether study-service's answer lists the
 // model's phases: a list (possibly empty) whose every entry has a valid name.

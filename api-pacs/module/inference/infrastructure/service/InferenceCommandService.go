@@ -65,6 +65,11 @@ type InferenceCommandService struct {
 	// TenantStudies lists the studies each tenant may read from the shared
 	// Orthanc. Nil leaves no local study reachable by a tenant's request.
 	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
+	// RunPhaseRule refuses a run on hand-picked series that declares no
+	// procedure phase for a model that has phases. Nil: no such rule.
+	RunPhaseRule interface {
+		RequireRunPhase(ctx context.Context, tenantID, studyInstanceUID, modelName, modality string, seriesInstanceUIDs []string) error
+	}
 	// ResultVisibility answers whether the signed-in user may read a study's
 	// results: what the user cannot read, the user cannot cancel, reprocess or
 	// vote on. Nil disables the check.
@@ -630,7 +635,17 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 	orderedEvent := hasEventID && hasEventSequence
 	lastEventID := nonEmptyStringPointer(eventID)
 
+	callbackPhase := strings.TrimSpace(data.RunPhase)
+	if callbackPhase != "" && !types.ValidRunPhaseToken(callbackPhase) {
+		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
+	}
 	processingRunID := strings.TrimSpace(data.ProcessingRunID)
+	// A job of another procedure phase that has no run here is not the
+	// model's execution for the exam: its callback neither creates a run or
+	// an execution nor moves the diagnostic one.
+	if processingRunID == "" && callbackPhase != "" && callbackPhase != entity.DiagnosticProcedurePhase {
+		return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
+	}
 	if processingRunID == "" && strings.TrimSpace(data.RetryOfJobID) != "" {
 		if processingRunID, err = service.openSkipRetryRun(ctx, candidate, status, data); err != nil {
 			return types.HandleStudyServiceProcessingCallbackResult{}, err
@@ -643,10 +658,6 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
 	}
 	manualProcessingRun := false
-	callbackPhase := strings.TrimSpace(data.RunPhase)
-	if callbackPhase != "" && !types.ValidRunPhaseToken(callbackPhase) {
-		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
-	}
 	var existing entity.InferenceIngestionProcessingJob
 	if processingRunID != "" {
 		run, runErr := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(
@@ -683,12 +694,6 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 			}
 		}
 	} else {
-		// A job of another procedure phase that has no run here is not the
-		// model's execution for the exam: its callback neither creates one
-		// nor moves the diagnostic one.
-		if callbackPhase != "" && callbackPhase != entity.DiagnosticProcedurePhase {
-			return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
-		}
 		existing, err = service.InferenceQueryRepositoryInterface.SelectInferenceIngestionProcessingJobByCandidateModel(candidate.ID, modelName)
 	}
 	if err == nil && callbackPhase != "" && callbackPhase != repositoryTypes.ExecutionProcedurePhase(existing.ProcedurePhase) {

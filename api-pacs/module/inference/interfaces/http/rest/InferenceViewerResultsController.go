@@ -234,6 +234,22 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		if writeInferenceQuotaError(w, err) {
 			return
 		}
+		var phaseRequired *serviceTypes.RunPhaseRequiredError
+		if errors.As(err, &phaseRequired) {
+			// The phases to choose from, when study-service gave them: the
+			// viewer asks and sends the request again with runPhase.
+			phases := phaseRequired.Phases
+			if phases == nil {
+				phases = []serviceTypes.ViewerRunPhaseOption{}
+			}
+			refusal := viewmodels.HTTPResponseVM{
+				Status: http.StatusBadRequest, Success: false, ErrorCode: apiError.PhaseRequired,
+				Message: "The procedure phase of the selected series is required.",
+				Data:    map[string]interface{}{"phases": phases},
+			}
+			refusal.JSON(w)
+			return
+		}
 		writeViewerResultsError(w, err.Error())
 		return
 	}

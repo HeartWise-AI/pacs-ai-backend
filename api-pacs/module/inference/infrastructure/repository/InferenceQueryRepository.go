@@ -228,12 +228,15 @@ func (repository *InferenceQueryRepository) SelectInferenceIngestionCandidateByI
 }
 
 // SelectInferenceIngestionProcessingJobByCandidateModel gets the latest run-aware processing job by candidate/model.
+// A callback without a run is a diagnostic job's: the execution of another
+// procedure phase is never the one it moves.
 func (repository *InferenceQueryRepository) SelectInferenceIngestionProcessingJobByCandidateModel(candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error) {
 	var processingJob entity.InferenceIngestionProcessingJob
 
 	stmt := fmt.Sprintf(`SELECT jobs.* FROM %s jobs
 LEFT JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
 WHERE jobs.candidate_id = :candidate_id AND jobs.model_name = :model_name
+	AND jobs.procedure_phase = 'diagnostic'
 ORDER BY runs.run_number DESC NULLS LAST, jobs.updated_at DESC, jobs.id DESC
 LIMIT 1`, processingJob.GetModelName())
 
