@@ -137,8 +137,11 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	if err := requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, study); err != nil {
-		return err
+	if runID == "" && executionID == "" {
+		// The other branch checked it before asking study-service.
+		if err := requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, study); err != nil {
+			return err
+		}
 	}
 	if !diagnostic {
 		// The run of another procedure phase (post-PCI) has no vote of its

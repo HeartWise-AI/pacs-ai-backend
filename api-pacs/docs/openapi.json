@@ -5640,14 +5640,14 @@
         },
         "responses": {
           "201": { "description": "Viewer run created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ViewerModelRunResponse" } } } },
-          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "400": { "description": "INVALID_PAYLOAD; PHASE_REQUIRED: series were given without runPhase for a model with procedure phases, data.phases lists the two or more phases to choose from", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
           "403": { "$ref": "#/components/responses/WorklistForbidden" },
           "404": { "description": "MISSING_RECORD: unknown model for this tenant", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "409": { "description": "RUN_ALREADY_ACTIVE: this model already has a pending, queued or running execution of the same procedure phase for the study; STUDY_NOT_AVAILABLE_LOCALLY: the study is not stored in the local Orthanc", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "429": { "description": "Per-user inference allowance or concurrency limit exceeded", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InferenceQuotaLimitResponse" } } } },
           "500": { "$ref": "#/components/responses/WorklistServerError" },
-          "503": { "description": "INFERENCE_MODEL_UNAVAILABLE or INFERENCE_QUOTA_UNAVAILABLE", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } }
+          "503": { "description": "INFERENCE_MODEL_UNAVAILABLE or INFERENCE_QUOTA_UNAVAILABLE; PHASES_UNAVAILABLE: the model is listed as having procedure phases and they cannot be read (run without series, or try again)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } }
         }
       }
     },

@@ -2173,6 +2173,7 @@ func reconciledStudyServiceCallback(candidateID string, job types.StudyServiceJo
 		StudyServiceJobID: strings.TrimSpace(job.JobID),
 		StartedAt:         job.StartedAt,
 		CompletedAt:       job.CompletedAt,
+		RunPhase:          strings.TrimSpace(job.RunPhase),
 	}
 }
 

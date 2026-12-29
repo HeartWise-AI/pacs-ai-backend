@@ -106,4 +106,61 @@ BEGIN
     RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;
+
+-- The status of a candidate is that of its latest diagnostic run: a run of
+-- another phase (post-PCI) neither completes nor fails the candidate. The
+-- function of migration 000030 with the phase in both places.
+CREATE OR REPLACE FUNCTION func_refresh_inference_ingestion_candidate_processing_rollup(p_candidate_id varchar)
+RETURNS void AS $$
+DECLARE
+    candidate_tenant_id varchar(50);
+    candidate_study_instance_uid varchar(255);
+    next_status inference_ingestion_candidate_processing_status;
+BEGIN
+    -- Locked before the run is read: of two transactions that end two runs of
+    -- one candidate, the second one waits here and then sees both.
+    SELECT tenant_id, study_instance_uid
+    INTO candidate_tenant_id, candidate_study_instance_uid
+    FROM ingestion_candidates WHERE id = p_candidate_id
+    FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+
+    SELECT func_candidate_status_from_run(runs.phase, runs.outcome)
+    INTO next_status
+    FROM ingestion_processing_runs runs
+    WHERE runs.tenant_id = candidate_tenant_id
+      AND runs.study_instance_uid = candidate_study_instance_uid
+      AND EXISTS (
+          SELECT 1 FROM ingestion_processing_jobs jobs
+          WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = p_candidate_id
+            AND jobs.procedure_phase = 'diagnostic')
+    ORDER BY runs.run_number DESC
+    LIMIT 1;
+
+    IF NOT FOUND THEN
+        -- Executions written before runs existed have no stored outcome.
+        SELECT (CASE
+            WHEN COUNT(*) = 0 THEN NULL
+            WHEN COUNT(*) FILTER (WHERE status = 'running') > 0 THEN 'running'
+            WHEN COUNT(*) FILTER (WHERE status IN ('pending', 'queued')) > 0 THEN 'queued'
+            WHEN COUNT(*) FILTER (WHERE status IN ('failed', 'cancelled')) = 0 THEN 'completed'
+            WHEN COUNT(*) FILTER (WHERE status = 'completed') > 0 THEN 'partial'
+            ELSE 'failed'
+        END)::inference_ingestion_candidate_processing_status
+        INTO next_status
+        FROM ingestion_processing_jobs jobs
+        WHERE jobs.candidate_id = p_candidate_id AND jobs.processing_run_id IS NULL
+          AND jobs.procedure_phase = 'diagnostic';
+    END IF;
+
+    UPDATE ingestion_candidates
+    SET processing_status = next_status,
+        processing_status_at = CASE WHEN next_status IS NULL THEN NULL ELSE CURRENT_TIMESTAMP END
+    WHERE id = p_candidate_id
+      AND (processing_status IS DISTINCT FROM next_status
+           OR (processing_status_at IS NULL) <> (next_status IS NULL));
+END;
+$$ LANGUAGE plpgsql;
 COMMIT;

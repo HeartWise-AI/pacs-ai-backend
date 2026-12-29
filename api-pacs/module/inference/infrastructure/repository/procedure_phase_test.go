@@ -122,11 +122,36 @@ func TestDefaultReadersKeepToDiagnosticExecutions(t *testing.T) {
 			context.Background(), types.ListInferenceIngestionProcessingRuns{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", Limit: 5})
 		require.NoError(t, err)
 	})
+	// The queries as they are sent, and compiled as named queries: a "::"
+	// or a stray ":" would fail here.
+	sent := func(t *testing.T, run func(*InferenceQueryRepository) error) string {
+		var statement string
+		handler := &processingRunTestHandler{}
+		handler.query = func(query string, model interface{}, target interface{}) error {
+			statement = query
+			if candidates, ok := target.(*[]entity.InferenceIngestionCandidate); ok {
+				*candidates = append(*candidates, entity.InferenceIngestionCandidate{ID: "candidate-1"})
+			}
+			_, _, err := sqlx.Named(query, model)
+			return err
+		}
+		require.NoError(t, run(&InferenceQueryRepository{PostgresSQLDBHandlerInterface: handler}))
+		return statement
+	}
 	t.Run("worklist status", func(t *testing.T) {
-		source, err := os.ReadFile("InferenceQueryRepository.go")
-		require.NoError(t, err)
-		require.Contains(t, string(source), "phase_jobs.processing_run_id = selected_run.id")
-		require.Contains(t, string(source), "jobs.candidate_id = candidates.id\n\t\t\t\tAND jobs.procedure_phase = 'diagnostic'")
+		query := sent(t, func(repository *InferenceQueryRepository) error {
+			_, err := repository.ListWorklistStudyStatuses(types.ListWorklistStudyStatuses{TenantID: "tenant-a", Limit: 5})
+			return err
+		})
+		require.Contains(t, query, "phase_jobs.processing_run_id = selected_run.id")
+		require.Contains(t, query, "phase_jobs.procedure_phase <> 'diagnostic'")
+	})
+	t.Run("ingestion candidates", func(t *testing.T) {
+		query := sent(t, func(repository *InferenceQueryRepository) error {
+			_, err := repository.ListInferenceIngestionCandidates(types.ListInferenceIngestionCandidates{TenantID: "tenant-a"})
+			return err
+		})
+		require.Regexp(t, `jobs\.candidate_id = candidates\.id\s+AND jobs\.procedure_phase = 'diagnostic'`, query)
 	})
 }
 
@@ -167,14 +192,28 @@ func TestTheExecutionOfACallbackWithoutARunIsADiagnosticOne(t *testing.T) {
 func TestTheMigrationAddsTheColumnWithADiagnosticDefault(t *testing.T) {
 	up, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000033_execution_procedure_phase.up.sql")
 	require.NoError(t, err)
+	down, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000033_execution_procedure_phase.down.sql")
+	require.NoError(t, err)
 	require.Contains(t, string(up), "ADD COLUMN IF NOT EXISTS procedure_phase TEXT NOT NULL DEFAULT 'diagnostic'")
 	// Can be run again after a failure half-way, each step in a transaction.
 	require.Less(t, strings.Index(string(up), "DROP CONSTRAINT IF EXISTS ck_ingestion_processing_jobs_procedure_phase"),
 		strings.Index(string(up), "ADD CONSTRAINT ck_ingestion_processing_jobs_procedure_phase"))
+	// The status of a candidate is that of its diagnostic runs: the rollup
+	// function reads the phase in both places, and the down migration
+	// restores the one of 000030 before the column goes.
+	rollup := "CREATE OR REPLACE FUNCTION func_refresh_inference_ingestion_candidate_processing_rollup"
+	body := string(up)[strings.Index(string(up), rollup):]
+	require.Equal(t, 2, strings.Count(body, "AND jobs.procedure_phase = 'diagnostic'"))
+	restored := string(down)[strings.Index(string(down), rollup):]
+	require.NotContains(t, restored, "procedure_phase = 'diagnostic'")
+	before, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000030_run_outcome.up.sql")
+	require.NoError(t, err)
+	original := string(before)[strings.Index(string(before), rollup):]
+	original = original[:strings.Index(original, "$$ LANGUAGE plpgsql;")]
+	require.True(t, strings.HasPrefix(restored, original))
+	require.Less(t, strings.Index(string(down), rollup), strings.Index(string(down), "DROP COLUMN IF EXISTS procedure_phase"))
 	require.Equal(t, 3, strings.Count(string(up), "BEGIN;"))
 	require.Equal(t, 3, strings.Count(string(up), "COMMIT;"))
-	down, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000033_execution_procedure_phase.down.sql")
-	require.NoError(t, err)
 	require.Contains(t, string(up), "NOT VALID")
 	// The AI usage log is told the phase of an execution of another phase.
 	require.Contains(t, string(up), "'procedure_phase', NULLIF(NEW.procedure_phase, 'diagnostic')")

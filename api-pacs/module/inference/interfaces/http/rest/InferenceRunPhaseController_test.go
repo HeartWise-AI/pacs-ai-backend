@@ -120,8 +120,7 @@ func TestSuggestRunPhaseRefusals(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, recorder.Code)
 }
 
-// PHASE_REQUIRED: 400 with the phases to choose from, an empty list when
-// study-service could not give them.
+// PHASE_REQUIRED: 400 with the phases to choose from.
 func TestRunStudyModelAnswersPhaseRequiredWithThePhases(t *testing.T) {
 	for name, test := range map[string]struct {
 		phases []serviceTypes.ViewerRunPhaseOption

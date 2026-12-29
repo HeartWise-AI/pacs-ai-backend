@@ -577,3 +577,71 @@ func TestARunOnPickedSeriesOfAModelWithPhasesMustDeclareOne(t *testing.T) {
 		require.False(t, hasRunPhasesByConfig("DeepCORO-JEPA"), "an empty list is a list")
 	})
 }
+
+// The phase stored on the execution at dispatch is the one a result is shown
+// with, whatever study-service says of the job (one that does not know
+// phases, or a later reclassification): a declared post-PCI run is never the
+// diagnostic result, alone or in the runs of one.
+func TestLatestResultsKeepThePhaseStoredAtDispatch(t *testing.T) {
+	for name, said := range map[string]string{
+		"study-service names no phase":  ``,
+		"study-service says diagnostic": `,"runPhase":"diagnostic","phasePlan":{"phase":"diagnostic"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			payload := `{"studyInstanceUID":"1.2.3","results":[
+ {"jobId":"job-1","modelName":"DeepCORO-JEPA","modality":"angiogram","status":"completed","processingRunId":"run-1"` + said + `,
+  "runs":[{"jobId":"job-1","processingRunId":"run-1"` + said + `},{"jobId":"job-0"}]}]}`
+			latest := func(phases, stored string) serviceTypes.StudyLatestModelResults {
+				service, provider, runs := viewerResultsService()
+				runs.executions["run-1"][0].ProcedurePhase = stored
+				require.NoError(t, json.Unmarshal([]byte(payload), &provider.results))
+				response, err := service.GetStudyLatestModelResults(context.Background(), serviceTypes.GetStudyLatestModelResults{
+					TenantID: "tenant-a", StudyInstanceUID: "1.2.3", Modality: "angiogram", Phases: phases,
+				})
+				require.NoError(t, err)
+				return response
+			}
+
+			require.Empty(t, latest("", "post_pci").Results, "never the diagnostic result")
+
+			all := latest("all", "post_pci").Results
+			require.Len(t, all, 1)
+			require.Equal(t, "post_pci", all[0].RunPhase)
+			require.Nil(t, all[0].PhasePlan, "no plan that says another phase")
+			require.Equal(t, "execution-1", *all[0].ExecutionID)
+			// Its runs are those of its phase: the diagnostic job-0 is not one.
+			require.Len(t, all[0].Runs, 1)
+			require.Equal(t, "job-1", all[0].Runs[0].StudyServiceJobID)
+			require.Equal(t, "post_pci", all[0].Runs[0].RunPhase)
+			require.Nil(t, all[0].Runs[0].PhasePlan)
+
+			// A diagnostic execution is shown as before, and the declared run
+			// is not among its runs.
+			require.Len(t, latest("", "diagnostic").Results, 1)
+		})
+	}
+
+	// The declared run listed among the runs of a diagnostic result.
+	payload := `{"studyInstanceUID":"1.2.3","results":[
+ {"jobId":"job-0","modelName":"DeepCORO-JEPA","modality":"angiogram","status":"completed",
+  "runs":[{"jobId":"job-0"},{"jobId":"job-1","processingRunId":"run-1","runPhase":"diagnostic"}]}]}`
+	for _, phases := range []string{"", "all"} {
+		service, provider, runs := viewerResultsService()
+		runs.executions["run-1"][0].ProcedurePhase = "post_pci"
+		require.NoError(t, json.Unmarshal([]byte(payload), &provider.results))
+		response, err := service.GetStudyLatestModelResults(context.Background(), serviceTypes.GetStudyLatestModelResults{
+			TenantID: "tenant-a", StudyInstanceUID: "1.2.3", Modality: "angiogram", Phases: phases,
+		})
+		require.NoError(t, err)
+		require.Len(t, response.Results, 1)
+		require.Len(t, response.Results[0].Runs, 1, phases)
+		require.Equal(t, "job-0", response.Results[0].Runs[0].StudyServiceJobID)
+	}
+}
+
+// A job read from study-service during reconciliation carries its phase like
+// a callback does.
+func TestReconciledCallbackCarriesTheRunPhase(t *testing.T) {
+	callback := reconciledStudyServiceCallback("candidate-1", serviceTypes.StudyServiceJob{JobID: "job-1", RunPhase: " post_pci "})
+	require.Equal(t, "post_pci", callback.RunPhase)
+}
