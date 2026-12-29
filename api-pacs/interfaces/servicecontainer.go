@@ -920,6 +920,7 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
 		RunPhaseSuggestions:               studyResults,
+		TenantStudies:                     orthancVisibleStudyRepository(),
 		RunLabelProvider:                  studyResults,
 		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,

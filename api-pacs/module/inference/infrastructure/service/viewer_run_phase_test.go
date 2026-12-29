@@ -90,13 +90,15 @@ func TestBuildDispatchStudyRequestCarriesTheDeclaredPhase(t *testing.T) {
 	dispatcher := &StudyServiceDispatcher{}
 	input := serviceTypes.BuildStudyServiceDispatchRequestInput{OrthancStudyID: &orthancID, RunPhase: " post_pci "}
 	input.IngestionJob.DICOMModality = "XA"
+	input.IngestionJob.Modalities = []string{"XA"}
 	input.Candidate.StudyInstanceUID = "1.2.3"
 
 	request, err := dispatcher.BuildDispatchStudyRequest(context.Background(), input)
-	if err != nil {
-		t.Skipf("the dispatch request needs more of the job here: %v", err)
-	}
+	require.NoError(t, err)
 	require.Equal(t, "post_pci", request.RunPhase)
+	body, err := json.Marshal(request)
+	require.NoError(t, err)
+	require.Contains(t, string(body), `"run_phase":"post_pci"`)
 }
 
 func TestSuggestRunPhaseAsksStudyServiceWithTheTenantAndTheOperatorToken(t *testing.T) {
@@ -187,7 +189,7 @@ func (fake *fakeRunPhaseSuggestions) SuggestRunPhase(_ context.Context, tenantID
 }
 
 func TestSuggestViewerRunPhaseNamesTheModelItselfAndAnswersItsPhases(t *testing.T) {
-	service, _, _ := viewerResultsService()
+	service, _, _ := phaseAdviceService()
 	post := "post_pci"
 	suggestions := &fakeRunPhaseSuggestions{found: true, answer: serviceTypes.StudyServicePhaseSuggestion{
 		Phases:         []serviceTypes.StudyServicePhaseOption{{Phase: "diagnostic"}, {Phase: "post_pci"}},
@@ -211,14 +213,12 @@ func TestSuggestViewerRunPhaseNamesTheModelItselfAndAnswersItsPhases(t *testing.
 	require.Len(t, got.Phases, 2)
 	require.Equal(t, "post_pci", *got.SuggestedPhase)
 
-	// A study-service of before, asked first: no phase, nothing to ask.
-	service, _, _ = viewerResultsService()
+	// A study-service that cannot say, asked first: unavailable, never "no phases".
+	service, _, _ = phaseAdviceService()
 	suggestions.found = false
 	service.RunPhaseSuggestions = suggestions
-	got, err = service.SuggestViewerRunPhase(ctx, input)
-	require.NoError(t, err)
-	require.Empty(t, got.Phases)
-	require.Nil(t, got.SuggestedPhase)
+	_, err = service.SuggestViewerRunPhase(ctx, input)
+	require.EqualError(t, err, apiError.InferenceModelUnavailable)
 
 	suggestions.err = errors.New("study-service down")
 	_, err = service.SuggestViewerRunPhase(ctx, input)
@@ -257,7 +257,7 @@ func TestSuggestViewerRunPhaseRefusesBeforeAskingStudyService(t *testing.T) {
 		}, apiError.InferenceModelUnavailable},
 	} {
 		t.Run(name, func(t *testing.T) {
-			service, _, _ := viewerResultsService()
+			service, _, _ := phaseAdviceService()
 			suggestions := &fakeRunPhaseSuggestions{found: true}
 			service.RunPhaseSuggestions = suggestions
 			input := base
@@ -270,7 +270,7 @@ func TestSuggestViewerRunPhaseRefusesBeforeAskingStudyService(t *testing.T) {
 		})
 	}
 
-	service, _, _ := viewerResultsService()
+	service, _, _ := phaseAdviceService()
 	_, err := service.SuggestViewerRunPhase(ctx, base)
 	require.EqualError(t, err, apiError.InferenceModelUnavailable, "no provider")
 }
@@ -292,17 +292,13 @@ func TestSuggestViewerRunPhaseKeepsAskingWhenStudyServiceCannotAnswer(t *testing
 		"no run of the model on this exam": {found: false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			service, _, _ := viewerResultsService()
+			service, _, _ := phaseAdviceService()
 
-			// Nothing known yet: an error is an error, "no run" is no phase.
+			// Nothing known yet: the phases cannot be confirmed either way.
 			service.RunPhaseSuggestions = failure
 			got, err := service.SuggestViewerRunPhase(ctx, input)
-			if failure.err != nil {
-				require.EqualError(t, err, apiError.InferenceModelUnavailable)
-			} else {
-				require.NoError(t, err)
-				require.Empty(t, got.Phases)
-			}
+			require.EqualError(t, err, apiError.InferenceModelUnavailable)
+			require.Empty(t, got.Phases)
 
 			service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{found: true, answer: listed}
 			got, err = service.SuggestViewerRunPhase(ctx, input)
@@ -341,7 +337,7 @@ func TestStudyServicePhaseAnswerIsReadUnderBothFieldNamesAndWithoutPhases(t *tes
 	// when study-service then fails.
 	var none serviceTypes.StudyServicePhaseSuggestion
 	require.NoError(t, json.Unmarshal([]byte(`{"phases":[],"suggested_phase":null,"reason":"no_classification"}`), &none))
-	service, _, _ := viewerResultsService()
+	service, _, _ := phaseAdviceService()
 	ctx := context.Background()
 	input := serviceTypes.SuggestViewerRunPhase{
 		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1", SeriesInstanceUIDs: []string{"1.2.3.10"},

@@ -46,20 +46,24 @@ type StudyServicePhaseSuggestion struct {
 type StudyServicePhaseOption struct {
 	Phase string          `json:"id"`
 	Label json.RawMessage `json:"label,omitempty"`
+	// Warning is study-service's code for what the user must know of a run
+	// of this phase ("model_not_validated_after_stenting"); nil without one.
+	Warning *string `json:"warning,omitempty"`
 }
 
 // UnmarshalJSON reads the phase from "id", or from "phase" when a
 // study-service names it so.
 func (option *StudyServicePhaseOption) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		ID    string          `json:"id"`
-		Phase string          `json:"phase"`
-		Label json.RawMessage `json:"label"`
+		ID      string          `json:"id"`
+		Phase   string          `json:"phase"`
+		Label   json.RawMessage `json:"label"`
+		Warning *string         `json:"warning"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	option.Phase, option.Label = raw.ID, raw.Label
+	option.Phase, option.Label, option.Warning = raw.ID, raw.Label, raw.Warning
 	if strings.TrimSpace(option.Phase) == "" {
 		option.Phase = raw.Phase
 	}
@@ -77,9 +81,9 @@ type SuggestViewerRunPhase struct {
 	AllowModel         func(modelID string) bool
 }
 
-// ViewerRunPhaseSuggestion is the viewer's answer. Phases is empty for a
-// model without phases (and for a study-service that predates them): the
-// viewer then asks nothing. SuggestedPhase is null without a suggestion.
+// ViewerRunPhaseSuggestion is the viewer's answer. Phases is empty only for a
+// model study-service says has no phases: the viewer then asks nothing. When
+// the phases cannot be confirmed the answer is an error, never an empty list. SuggestedPhase is null without a suggestion.
 type ViewerRunPhaseSuggestion struct {
 	Phases         []ViewerRunPhaseOption `json:"phases"`
 	SuggestedPhase *string                `json:"suggestedPhase"`
@@ -91,14 +95,25 @@ type ViewerRunPhaseSuggestion struct {
 type ViewerRunPhaseOption struct {
 	Phase string          `json:"phase"`
 	Label json.RawMessage `json:"label,omitempty"`
+	// Warning is study-service's warning code for a run of this phase.
+	Warning string `json:"warning,omitempty"`
 }
 
-var runPhaseToken = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+var (
+	runPhaseToken   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	runPhaseCodeMax = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+)
 
 // ValidRunPhaseToken tells whether a declared phase is a short identifier.
 // Whether the model has that phase is study-service's to say.
 func ValidRunPhaseToken(phase string) bool {
-	return runPhaseToken.MatchString(phase)
+	return phase != AllRunPhases && runPhaseToken.MatchString(phase)
+}
+
+// validRunPhaseCode tells whether a reason or a warning is a code of
+// study-service (longer than a phase name).
+func validRunPhaseCode(code string) bool {
+	return runPhaseCodeMax.MatchString(code)
 }
 
 // ViewerRunPhaseSuggestionOf keeps what the viewer shows of study-service's
@@ -117,9 +132,13 @@ func ViewerRunPhaseSuggestionOf(answer StudyServicePhaseSuggestion) ViewerRunPha
 		if !json.Valid(label) {
 			label = nil
 		}
-		result.Phases = append(result.Phases, ViewerRunPhaseOption{Phase: phase, Label: label})
+		warning := ""
+		if option.Warning != nil && validRunPhaseCode(strings.TrimSpace(*option.Warning)) {
+			warning = strings.TrimSpace(*option.Warning)
+		}
+		result.Phases = append(result.Phases, ViewerRunPhaseOption{Phase: phase, Label: label, Warning: warning})
 	}
-	if reason := strings.TrimSpace(answer.Reason); ValidRunPhaseToken(reason) {
+	if reason := strings.TrimSpace(answer.Reason); validRunPhaseCode(reason) {
 		result.Reason = reason
 	}
 	if answer.SuggestedPhase != nil {

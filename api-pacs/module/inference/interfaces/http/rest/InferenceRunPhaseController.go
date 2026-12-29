@@ -53,6 +53,12 @@ func (controller *InferenceCommandController) SuggestRunPhase(w http.ResponseWri
 	if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
 		writeViewerResultsError(w, apiError.InvalidPayload)
 		return
+	} else if err == nil {
+		// One JSON value, nothing after it.
+		if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+			writeViewerResultsError(w, apiError.InvalidPayload)
+			return
+		}
 	}
 	if controller.RunPhaseSuggestions == nil {
 		writeViewerResultsError(w, apiError.InferenceModelUnavailable)

@@ -175,6 +175,7 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 			JOIN ingestion_processing_runs r
 				ON r.id = activity_jobs.processing_run_id AND r.tenant_id = :tenant_id
 			WHERE activity_jobs.tenant_id = :tenant_id
+			  AND activity_jobs.procedure_phase = 'diagnostic'
 			  AND ` + predictionExecutionEventSQL + ` >= :from` + scope
 		args["from"] = *data.From
 	}
@@ -224,6 +225,7 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 				ON r.tenant_id = :tenant_id AND r.study_instance_uid = exam_keys.study_instance_uid
 			JOIN ingestion_processing_jobs j
 				ON j.processing_run_id = r.id AND j.tenant_id = :tenant_id
+				AND j.procedure_phase = 'diagnostic'
 			WHERE TRUE` + latestFilters + `
 			ORDER BY r.study_instance_uid, j.model_name, r.run_number DESC, j.created_at DESC, j.id DESC
 		),
@@ -293,6 +295,7 @@ const predictionExecutionColumns = `
 const predictionExecutionJoins = `
 	FROM ingestion_processing_runs r
 	JOIN ingestion_processing_jobs j ON j.processing_run_id = r.id AND j.tenant_id = :tenant_id
+		AND j.procedure_phase = 'diagnostic'
 	LEFT JOIN ingestion_candidates c ON c.id = j.candidate_id AND c.tenant_id = :tenant_id`
 
 // ListPredictionExecutions returns the executions of a bounded set of exams:
@@ -405,6 +408,7 @@ func buildCountReturnedReportsQuery(data types.CountReturnedReports) (string, ma
 		FROM ingestion_processing_jobs j
 		WHERE j.tenant_id = :tenant_id
 		  AND CAST(j.status AS text) = 'completed'
+		  AND j.procedure_phase = 'diagnostic'
 		  AND COALESCE(j.completed_at, j.started_at) >= :from
 		  AND COALESCE(j.completed_at, j.started_at) < :to
 		GROUP BY 1, 2, 3

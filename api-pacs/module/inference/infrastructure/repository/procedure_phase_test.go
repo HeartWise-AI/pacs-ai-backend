@@ -1,0 +1,134 @@
+package repository
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/jmoiron/sqlx"
+	"github.com/stretchr/testify/require"
+
+	"api-pacs/module/inference/domain/entity"
+	"api-pacs/module/inference/infrastructure/repository/types"
+)
+
+// A viewer run whose phase the user declared has an execution here. It is
+// stored with that phase, and waits only for a run of the same phase.
+func TestCreateProcessingRunPlanStoresTheDeclaredPhaseAndChecksThatPhaseOnly(t *testing.T) {
+	database, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { database.Close() })
+	now := time.Now()
+
+	mock.ExpectBegin()
+	mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM ingestion_processing_jobs jobs(.|\\n)*jobs.procedure_phase = \\$4").
+		WithArgs("tenant-a", "1.2.3", sqlmock.AnyArg(), "post_pci").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("SELECT COALESCE").WillReturnRows(sqlmock.NewRows([]string{"run_number"}).AddRow(2))
+	mock.ExpectQuery("INSERT INTO ingestion_processing_runs").WillReturnRows(processingRunRows(now))
+	mock.ExpectQuery("INSERT INTO ingestion_processing_jobs(.|\\n)*procedure_phase(.|\\n)*\\$9").
+		WithArgs("execution-1", "run-2", "candidate-1", "tenant-a", "EchoModel", nil, nil,
+			entity.InferenceIngestionProcessingJobStatusPending, "post_pci").
+		WillReturnRows(processingExecutionRows(now))
+	mock.ExpectCommit()
+
+	plan := viewerRunPlan()
+	plan.Executions[0].ProcedurePhase = "post_pci"
+	repository := InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: &processingRunTestHandler{db: sqlx.NewDb(database, "sqlmock")}}
+	_, err = repository.CreateProcessingRunPlan(context.Background(), plan)
+
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestExecutionProcedurePhaseDefaultsToDiagnostic(t *testing.T) {
+	require.Equal(t, "diagnostic", types.ExecutionProcedurePhase(""))
+	require.Equal(t, "diagnostic", types.ExecutionProcedurePhase("  "))
+	require.Equal(t, "post_pci", types.ExecutionProcedurePhase(" post_pci "))
+
+	execution := entity.InferenceIngestionProcessingJob{}
+	require.True(t, execution.Diagnostic(), "a row read without the column")
+	execution.ProcedurePhase = "diagnostic"
+	require.True(t, execution.Diagnostic())
+	execution.ProcedurePhase = "post_pci"
+	require.False(t, execution.Diagnostic())
+}
+
+// Every reader that means "the model's result for the exam" keeps to the
+// diagnostic executions: a declared post-PCI run is in none of them.
+func TestDefaultReadersKeepToDiagnosticExecutions(t *testing.T) {
+	const diagnosticJobs = "j.procedure_phase = 'diagnostic'"
+	const noOtherPhaseRun = "phase_jobs.procedure_phase <> 'diagnostic'"
+
+	t.Run("reports returned", func(t *testing.T) {
+		query, _ := buildCountReturnedReportsQuery(types.CountReturnedReports{TenantID: "tenant-a", From: time.Unix(0, 0), To: time.Unix(10, 0)})
+		require.Contains(t, query, diagnosticJobs)
+	})
+	t.Run("AI Predictions executions and CSV", func(t *testing.T) {
+		require.Contains(t, predictionExecutionJoins, diagnosticJobs)
+	})
+	t.Run("AI Predictions exams", func(t *testing.T) {
+		handler := &processingRunTestHandler{}
+		seen := ""
+		handler.query = func(query string, _ interface{}, _ interface{}) error {
+			seen += query
+			return nil
+		}
+		handler.queryRow = func(query string, _ interface{}, _ interface{}) error {
+			seen += query
+			return nil
+		}
+		from := time.Unix(0, 0)
+		_, _ = (&InferencePredictionsRepository{PostgresSQLDBHandlerInterface: handler}).ListPredictionExams(
+			context.Background(), types.ListPredictionExams{
+				TenantID: "tenant-a", RequestedByUserID: "user-a", Scope: types.PredictionsScopeAll, Limit: 10, From: &from,
+				StalledBefore: time.Unix(5, 0),
+			})
+		require.Contains(t, seen, diagnosticJobs)
+		require.Contains(t, seen, "activity_jobs.procedure_phase = 'diagnostic'")
+	})
+	t.Run("run history of an exam", func(t *testing.T) {
+		handler := &processingRunTestHandler{}
+		handler.query = func(query string, _ interface{}, _ interface{}) error {
+			require.Contains(t, query, noOtherPhaseRun)
+			return nil
+		}
+		_, err := (&InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}).ListProcessingRunHistory(
+			context.Background(), types.ListInferenceIngestionProcessingRuns{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", Limit: 5})
+		require.NoError(t, err)
+	})
+	t.Run("worklist status", func(t *testing.T) {
+		source, err := os.ReadFile("InferenceQueryRepository.go")
+		require.NoError(t, err)
+		require.Contains(t, string(source), "phase_jobs.processing_run_id = selected_run.id")
+		require.Contains(t, string(source), "jobs.candidate_id = candidates.id\n\t\t\t\tAND jobs.procedure_phase = 'diagnostic'")
+	})
+}
+
+func TestSelectExecutionProcedurePhaseIsTenantScoped(t *testing.T) {
+	handler := &processingRunTestHandler{}
+	handler.queryRow = func(query string, model interface{}, target interface{}) error {
+		require.Contains(t, query, "id = :execution_id AND tenant_id = :tenant_id")
+		arguments := model.(map[string]interface{})
+		require.Equal(t, "tenant-a", arguments["tenant_id"])
+		require.Equal(t, "execution-9", arguments["execution_id"])
+		*target.(*string) = "post_pci"
+		return nil
+	}
+	phase, err := (&InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}).SelectExecutionProcedurePhase(
+		context.Background(), "tenant-a", "execution-9")
+	require.NoError(t, err)
+	require.Equal(t, "post_pci", phase)
+}
+
+func TestTheMigrationAddsTheColumnWithADiagnosticDefault(t *testing.T) {
+	up, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000033_execution_procedure_phase.up.sql")
+	require.NoError(t, err)
+	require.Contains(t, string(up), "ADD COLUMN procedure_phase TEXT NOT NULL DEFAULT 'diagnostic'")
+	down, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000033_execution_procedure_phase.down.sql")
+	require.NoError(t, err)
+	require.Contains(t, string(down), "DROP COLUMN IF EXISTS procedure_phase")
+}

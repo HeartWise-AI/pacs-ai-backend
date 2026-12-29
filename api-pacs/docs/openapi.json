@@ -5603,7 +5603,7 @@
       "post": {
         "tags": ["inference"],
         "summary": "Procedure phases a run on picked series can be declared with",
-        "description": "For the series picker of the viewer. Lists the procedure phases of the model (from study-service POST /jobs/by-study/{uid}/phase-advice) and the phase the stored classification of the exam suggests for the picked series. Read only. The phases do not depend on the exam: when study-service cannot answer for this exam, the list it last gave for the model is returned without a suggestion. phases is empty for a model without phases. 503 only when no list is known and study-service fails. modelId is the Firestore registration ID; the container ID or the model-info modelId are also accepted.",
+        "description": "For the series picker of the viewer. Lists the procedure phases of the model (from study-service POST /jobs/by-study/{uid}/phase-advice) and the phase the stored classification of the exam suggests for the picked series. Read only. The study must be one of the workspace's (or an upload of the caller) and the model running. phases is empty only when study-service says the model has no phases. When study-service cannot answer for this exam, the list it last gave for the model in this workspace is returned without a suggestion; with none known the answer is 503, never an empty list. modelId is the Firestore registration ID; the container ID or the model-info modelId are also accepted when they name one registration.",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
@@ -5618,9 +5618,9 @@
           "400": { "$ref": "#/components/responses/WorklistBadRequest" },
           "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
           "403": { "$ref": "#/components/responses/WorklistForbidden" },
-          "404": { "description": "MISSING_RECORD: unknown model or study for this tenant", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "404": { "description": "MISSING_RECORD: unknown model, or a study that is not one of the workspace's", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "500": { "$ref": "#/components/responses/WorklistServerError" },
-          "503": { "description": "INFERENCE_MODEL_UNAVAILABLE: the model is not running, or study-service did not answer and no phase list is known for the model", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } }
+          "503": { "description": "INFERENCE_MODEL_UNAVAILABLE: the model is not running, or its phases could not be confirmed (study-service failed, does not know the study yet, or predates the route) and no list is known", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } }
         }
       }
     },
@@ -7003,6 +7003,7 @@
           "modelName": { "type": "string" },
           "modelVersion": { "type": "string", "nullable": true },
           "modality": { "type": "string", "nullable": true },
+          "runPhase": { "type": "string", "description": "Procedure phase of an execution of another phase than the diagnostic one (a viewer run whose phase the user declared, e.g. post_pci). Absent for a diagnostic execution. Such runs are left out of the run history, AI Predictions, the returned-report count and the exports." },
           "status": {
             "type": "string",
             "enum": ["pending", "queued", "running", "completed", "failed", "skipped", "cancelled"]
@@ -7308,12 +7309,13 @@
                   "required": ["phase"],
                   "properties": {
                     "phase": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
-                    "label": { "type": "object", "properties": { "fr": { "type": "string" }, "en": { "type": "string" } } }
+                    "label": { "type": "object", "properties": { "fr": { "type": "string" }, "en": { "type": "string" } } },
+                    "warning": { "type": "string", "description": "study-service's warning code for a run of this phase, e.g. model_not_validated_after_stenting; absent without one" }
                   }
                 }
               },
               "suggestedPhase": { "type": "string", "nullable": true, "description": "One of phases, or null when the exam gives no suggestion" },
-              "reason": { "type": "string", "description": "Why: after_pci_on_treated_side, before_and_after_pci, before_pci, no_pci_seen, unknown_order, no_classification" }
+              "reason": { "type": "string", "description": "Why: after_pci_on_treated_side, before_and_after_pci, before_pci, untreated_side_only, no_pci_seen, unknown_order, no_classification, no_phase_registry" }
             }
           }
         }

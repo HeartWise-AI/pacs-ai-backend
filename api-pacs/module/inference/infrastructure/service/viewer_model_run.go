@@ -57,7 +57,7 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	// planner decides. Its value is study-service's to check; here it must be
 	// a short identifier.
 	runPhase := strings.TrimSpace(data.RunPhase)
-	if runPhase != "" && (!types.ValidRunPhaseToken(runPhase) || len(seriesInstanceUIDs) == 0) {
+	if data.RunPhase != "" && (!types.ValidRunPhaseToken(runPhase) || len(seriesInstanceUIDs) == 0) {
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.InvalidPayload)
 	}
 
@@ -151,6 +151,9 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 			ModelName:    job.ModelName,
 			ModelVersion: nonEmptyStringPointer(job.ModelVersion),
 			Modality:     executionModality,
+			// Kept here from the start: study-service's callbacks do not name
+			// the phase, and no reader may take this run for a diagnostic one.
+			ProcedurePhase: runPhase,
 		}},
 	})
 	if err != nil {

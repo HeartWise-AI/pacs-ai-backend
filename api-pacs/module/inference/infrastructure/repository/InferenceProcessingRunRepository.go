@@ -697,6 +697,15 @@ func (repository *InferenceProcessingRunRepository) CreateProcessingRunPlan(ctx 
 	return insertProcessingRunPlan(ctx, tx, data)
 }
 
+// diagnosticRunsOnly leaves out the run of another procedure phase than the
+// diagnostic one (a viewer run with a declared phase, one execution): the
+// history of an exam lists the runs whose result stands as a model's result.
+// Such a run is read by its ID, where its phase is named.
+const diagnosticRunsOnly = `AND NOT EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs phase_jobs
+			WHERE phase_jobs.processing_run_id = ingestion_processing_runs.id
+			  AND phase_jobs.procedure_phase <> 'diagnostic')`
+
 // viewerRunExclusion keeps study-wide run lookups independent of single-model
 // runs: those of the viewer and the retries of skipped studies. The text cast
 // avoids depending on the enum value at parse time.
@@ -710,13 +719,25 @@ const viewerRunExclusion = "AND CAST(run_trigger AS text) <> 'VIEWER_REQUEST' AN
 const staleUndispatchedExecution = `jobs.status = 'pending' AND jobs.study_service_job_id IS NULL AND COALESCE(runs.attention_reasons, '[]'::jsonb) @> '[{"code": "EXPECTED_JOB_MISSING"}]'::jsonb`
 
 func ensureNoActiveModelExecution(ctx context.Context, tx *sqlx.Tx, data types.CreateInferenceIngestionProcessingRunPlan) error {
-	modelNames := make([]string, 0, len(data.Executions))
+	// A model runs once at a time per procedure phase, as in study-service: a
+	// post-PCI run declared by the user does not wait for a diagnostic one.
 	for _, execution := range data.Executions {
-		modelNames = append(modelNames, execution.ModelName)
+		if err := ensureNoActiveExecutionOfPhase(ctx, tx, data, execution); err != nil {
+			return err
+		}
 	}
-	if len(modelNames) == 0 {
+	if len(data.Executions) == 0 {
 		return errors.New(apiError.InvalidPayload)
 	}
+	return nil
+}
+
+func ensureNoActiveExecutionOfPhase(
+	ctx context.Context, tx *sqlx.Tx,
+	data types.CreateInferenceIngestionProcessingRunPlan,
+	execution types.CreateInferenceIngestionProcessingExecution,
+) error {
+	modelNames := []string{execution.ModelName}
 	var active int
 	if err := tx.GetContext(ctx, &active, `
 		SELECT COUNT(*) FROM ingestion_processing_jobs jobs
@@ -727,8 +748,10 @@ func ensureNoActiveModelExecution(ctx context.Context, tx *sqlx.Tx, data types.C
 		  AND runs.phase <> 'TERMINAL'
 		  AND jobs.model_name = ANY($3)
 		  AND jobs.status IN ('pending', 'queued', 'running')
+		  AND jobs.procedure_phase = $4
 		  AND NOT (`+staleUndispatchedExecution+`)
-	`, data.Run.TenantID, data.Run.StudyInstanceUID, pq.Array(modelNames)); err != nil {
+	`, data.Run.TenantID, data.Run.StudyInstanceUID, pq.Array(modelNames),
+		types.ExecutionProcedurePhase(execution.ProcedurePhase)); err != nil {
 		return processingRunError(err)
 	}
 	if active > 0 {
@@ -771,11 +794,12 @@ func insertProcessingRunPlan(ctx context.Context, tx *sqlx.Tx, data types.Create
 		if err = tx.GetContext(ctx, &execution, `
 			INSERT INTO ingestion_processing_jobs (
 				id, processing_run_id, candidate_id, tenant_id, model_name,
-				model_version, modality, status
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+				model_version, modality, status, procedure_phase
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			RETURNING *
 		`, expected.ID, run.ID, expected.CandidateID, run.TenantID, expected.ModelName,
-			expected.ModelVersion, expected.Modality, entity.InferenceIngestionProcessingJobStatusPending); err != nil {
+			expected.ModelVersion, expected.Modality, entity.InferenceIngestionProcessingJobStatusPending,
+			types.ExecutionProcedurePhase(expected.ProcedurePhase)); err != nil {
 			return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
 		}
 		executions = append(executions, execution)
@@ -833,6 +857,7 @@ func (repository *InferenceProcessingRunRepository) ListProcessingRunHistory(ctx
 	err := repository.PostgresSQLDBHandlerInterface.Query(`
 		SELECT * FROM ingestion_processing_runs
 		WHERE tenant_id = :tenant_id AND study_instance_uid = :study_instance_uid
+		`+diagnosticRunsOnly+`
 		ORDER BY run_number DESC LIMIT :limit OFFSET :offset
 	`, data, &runs)
 	return runs, processingRunError(err)
@@ -1034,6 +1059,17 @@ func (repository *InferenceProcessingRunRepository) SelectReportStudy(_ context.
 		"execution_id": executionID, "study_service_job_id": studyServiceJobID,
 	}, &study)
 	return study, processingRunError(err)
+}
+
+// SelectExecutionProcedurePhase returns the procedure phase of one
+// tenant-scoped execution.
+func (repository *InferenceProcessingRunRepository) SelectExecutionProcedurePhase(_ context.Context, tenantID, executionID string) (string, error) {
+	var phase string
+	err := repository.PostgresSQLDBHandlerInterface.QueryRow(`
+		SELECT procedure_phase FROM ingestion_processing_jobs
+		WHERE id = :execution_id AND tenant_id = :tenant_id
+	`, map[string]interface{}{"tenant_id": tenantID, "execution_id": executionID}, &phase)
+	return phase, processingRunError(err)
 }
 
 // UpdateProcessingRunAggregate applies an optimistic versioned aggregate update.

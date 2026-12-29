@@ -182,7 +182,10 @@ func (service *InferenceQueryService) identifyFromLastModelInfo(ctx context.Cont
 			continue
 		}
 		if cached, ok := service.lastModelInfo(ctx, strings.TrimSpace(entries[index].model.ContainerID)); ok && strings.TrimSpace(cached.ModelID) != "" {
-			info := &dockerInferenceTypes.ModelInfo{ModelID: cached.ModelID, ModelName: cached.ModelName, Version: cached.Version}
+			info := &dockerInferenceTypes.ModelInfo{
+				ModelID: cached.ModelID, ModelName: cached.ModelName, Version: cached.Version,
+				SupportedDicomModalities: append([]string(nil), cached.SupportedDicomModalities...),
+			}
 			if entries[index].running && cached.Capabilities != nil {
 				capabilities := *cached.Capabilities
 				info.Capabilities = &capabilities

@@ -269,7 +269,8 @@ LEFT JOIN LATERAL (
 		AND candidates.processing_status IS NOT NULL
 		AND EXISTS (
 			SELECT 1 FROM ingestion_processing_jobs jobs
-			WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id)
+			WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id
+				AND jobs.procedure_phase = 'diagnostic')
 	ORDER BY runs.run_number DESC
 	LIMIT 1
 ) candidate_run ON TRUE
@@ -375,6 +376,10 @@ LEFT JOIN LATERAL (
 	FROM ingestion_processing_runs selected_run
 	WHERE selected_run.tenant_id = :tenant_id
 		AND selected_run.study_instance_uid = candidates.study_instance_uid
+		AND NOT EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs phase_jobs
+			WHERE phase_jobs.processing_run_id = selected_run.id
+				AND phase_jobs.procedure_phase <> 'diagnostic')
 	ORDER BY (selected_run.phase <> 'TERMINAL') DESC,
 		selected_run.run_number DESC,
 		selected_run.created_at DESC,

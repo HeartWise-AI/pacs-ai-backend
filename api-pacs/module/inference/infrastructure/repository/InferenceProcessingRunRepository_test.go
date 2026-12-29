@@ -326,7 +326,7 @@ func TestCreateProcessingRunPlanCreatesRunAndExecutionsAtomically(t *testing.T) 
 		WithArgs("run-2", "tenant-a", "1.2.3", 2, entity.InferenceIngestionProcessingRunTriggerAuto, entity.InferenceIngestionProcessingRunPhaseQueued, nil).
 		WillReturnRows(processingRunRows(now))
 	mock.ExpectQuery("INSERT INTO ingestion_processing_jobs").
-		WithArgs("execution-1", "run-2", "candidate-1", "tenant-a", "EchoModel", "v1", "US", entity.InferenceIngestionProcessingJobStatusPending).
+		WithArgs("execution-1", "run-2", "candidate-1", "tenant-a", "EchoModel", "v1", "US", entity.InferenceIngestionProcessingJobStatusPending, "diagnostic").
 		WillReturnRows(processingExecutionRows(now))
 	mock.ExpectCommit()
 

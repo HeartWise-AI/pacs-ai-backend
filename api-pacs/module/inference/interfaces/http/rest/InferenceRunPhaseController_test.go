@@ -44,6 +44,7 @@ func TestRunStudyModelPassesTheDeclaredPhase(t *testing.T) {
 func TestRunStudyModelRefusesABadDeclaredPhase(t *testing.T) {
 	for name, body := range map[string]string{
 		"not a token":      `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":"Post PCI"}`,
+		"every phase":      `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":"all"}`,
 		"blank":            `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":"  "}`,
 		"too long":         `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":"p12345678901234567890123456789012"}`,
 		"not a string":     `{"seriesInstanceUIDs":["1.2.3.4"],"runPhase":2}`,
@@ -95,6 +96,12 @@ func TestSuggestRunPhaseRefusals(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-advice", `{"modelName":"another"}`, runPhaseRoute))
 	require.Equal(t, http.StatusBadRequest, recorder.Code, "the model is never named by the caller")
+	require.Zero(t, suggester.calls)
+
+	recorder = httptest.NewRecorder()
+	controller.SuggestRunPhase(recorder, viewerRequest(http.MethodPost, "/phase-advice",
+		`{"seriesInstanceUIDs":["1.2.3.4"]} {"seriesInstanceUIDs":["1.2.3.5"]}`, runPhaseRoute))
+	require.Equal(t, http.StatusBadRequest, recorder.Code, "one JSON value, nothing after it")
 	require.Zero(t, suggester.calls)
 
 	recorder = httptest.NewRecorder()

@@ -21,6 +21,7 @@ import (
 	"api-pacs/module/inference/domain/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"api-pacs/module/inference/infrastructure/service/types"
+	orthancRepository "api-pacs/module/orthanc/domain/repository"
 )
 
 // InferenceQueryService handles the Inference query service logic
@@ -37,6 +38,9 @@ type InferenceQueryService struct {
 	// RunPhaseSuggestions lists the phases a model's run can be declared with
 	// (series picker). Nil answers that route with unavailable.
 	RunPhaseSuggestions application.RunPhaseSuggestionProviderInterface
+	// TenantStudies lists the studies a workspace may read; the phase advice
+	// is refused for any other, as a viewer run is.
+	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
 	// modality + model name -> the phases study-service last listed for it.
 	runPhaseMemory sync.Map
 	// RunLabelProvider reads and changes study-service run labels (PACS-447).
@@ -945,6 +949,7 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			ModelName:    execution.ModelName,
 			ModelVersion: execution.ModelVersion,
 			Modality:     execution.Modality,
+			RunPhase:     otherProcedurePhase(execution),
 			Status:       execution.Status,
 			ErrorMessage: execution.ErrorMessage,
 			SkipReason:   execution.GetSkipReason(),

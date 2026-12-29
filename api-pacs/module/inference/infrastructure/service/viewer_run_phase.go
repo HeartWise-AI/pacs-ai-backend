@@ -79,8 +79,9 @@ func (service *StudyServiceDispatcher) SuggestRunPhase(
 	}
 	defer resp.Body.Close()
 
-	// 404, 405: a study-service without the route, or no run of the model
-	// for the study yet.
+	// 404: study-service does not know the study for this workspace (nothing
+	// of it was ever processed), or the model. 405: it predates the route.
+	// Neither says which phases the model has.
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
 		return types.StudyServicePhaseSuggestion{}, false, nil
 	}
@@ -92,19 +93,6 @@ func (service *StudyServiceDispatcher) SuggestRunPhase(
 		return types.StudyServicePhaseSuggestion{}, false, err
 	}
 	return answer, true, nil
-}
-
-// suggestionModality is study-service's name ("angiogram") for the modality
-// the run is asked for: the viewer's, else the model's when it has one.
-func suggestionModality(requested string, supported []string) string {
-	modality := strings.ToUpper(strings.TrimSpace(requested))
-	if modality == "" && len(supported) == 1 {
-		modality = strings.ToUpper(strings.TrimSpace(supported[0]))
-	}
-	if modality == "" {
-		return ""
-	}
-	return canonicalStudyServiceModality(modality)
 }
 
 // SuggestViewerRunPhase answers the series picker: the phases a run of the
@@ -136,40 +124,65 @@ func (service *InferenceQueryService) SuggestViewerRunPhase(ctx context.Context,
 	if err := service.requireStudyVisible(ctx, tenantID, studyInstanceUID); err != nil {
 		return none, err
 	}
+	// As for the run itself: the study must be one of the workspace's, or an
+	// upload of the caller. Another workspace's study, or none, is not found.
+	if service.TenantStudies != nil {
+		studies, err := service.TenantStudies.SelectTenantStudies(ctx, tenantID, []string{studyInstanceUID})
+		if err != nil {
+			return none, errors.New(apiError.DatabaseError)
+		}
+		if len(studies) == 0 {
+			return none, errors.New(apiError.MissingRecord)
+		}
+	}
 	// The model is named by the server, from the tenant's own registrations:
 	// the name a caller gives is never sent to study-service.
+	// A registration ID names one model; a container or model-info ID that
+	// two registrations share names none, as for the run.
 	var target *viewerModelEntry
+	matches := 0
 	directory := service.loadViewerModelDirectory(ctx, tenantID)
 	for index := range directory.entries {
 		entry := &directory.entries[index]
-		if strings.TrimSpace(entry.model.ID) != modelRef && strings.TrimSpace(entry.model.ContainerID) != modelRef &&
-			strings.TrimSpace(entry.artifactModelID()) != modelRef {
-			continue
+		if strings.TrimSpace(entry.model.ID) == modelRef {
+			target, matches = entry, 1
+			break
 		}
-		if target == nil || (entry.info != nil && target.info == nil) {
+		if strings.TrimSpace(entry.model.ContainerID) == modelRef || strings.TrimSpace(entry.artifactModelID()) == modelRef {
 			target = entry
+			matches++
 		}
 	}
 	if target == nil {
 		return none, errors.New(apiError.MissingRecord)
 	}
-	if target.info == nil || strings.TrimSpace(target.info.ModelName) == "" {
+	if matches > 1 {
+		return none, errors.New(apiError.InvalidPayload)
+	}
+	if !target.running || target.info == nil || strings.TrimSpace(target.info.ModelName) == "" {
 		// Not running: it cannot be started by hand either.
 		return none, errors.New(apiError.InferenceModelUnavailable)
 	}
 	if data.AllowModel != nil && !data.AllowModel(strings.TrimSpace(target.artifactModelID())) {
 		return none, errors.New(apiError.ForbiddenAccess)
 	}
+	// One of the model's own modalities, as for the run: nothing else is sent
+	// to study-service or kept.
+	dicomModality, err := viewerJobModality(target.info.SupportedDicomModalities, data.Modality)
+	if err != nil {
+		return none, err
+	}
 	request := types.StudyServicePhaseSuggestionRequest{
 		ModelName:          strings.TrimSpace(target.info.ModelName),
-		Modality:           suggestionModality(data.Modality, target.info.SupportedDicomModalities),
+		Modality:           canonicalStudyServiceModality(dicomModality),
 		SeriesInstanceUIDs: series,
 	}
 	// The phases of a model do not depend on the exam: the last list read is
 	// what the user is asked when study-service cannot answer for this one
 	// (unreachable, or no run of the model on the exam yet). Only the hint is
 	// lost; the question is still asked.
-	memory := request.Modality + "\x00" + request.ModelName
+	// Per workspace, model and modality of the model: a bounded set.
+	memory := tenantID + "\x00" + request.Modality + "\x00" + request.ModelName
 	answer, found, err := service.RunPhaseSuggestions.SuggestRunPhase(ctx, tenantID, studyInstanceUID, request)
 	if err == nil && found {
 		result := types.ViewerRunPhaseSuggestionOf(answer)
@@ -183,8 +196,8 @@ func (service *InferenceQueryService) SuggestViewerRunPhase(ctx context.Context,
 		phases := known.([]types.ViewerRunPhaseOption)
 		return types.ViewerRunPhaseSuggestion{Phases: append([]types.ViewerRunPhaseOption{}, phases...)}, nil
 	}
-	if err != nil {
-		return none, errors.New(apiError.InferenceModelUnavailable)
-	}
-	return none, nil
+	// The phases could not be confirmed (a failure, a study study-service has
+	// not seen, a study-service without the route): never "no phases", which
+	// would let a run on chosen series start without its phase.
+	return none, errors.New(apiError.InferenceModelUnavailable)
 }
