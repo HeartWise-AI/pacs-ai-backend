@@ -72,6 +72,11 @@ is refused with 422 (`INVALID_RESULT`); a body over 64 KB is refused with 413.
 
 ## Changelog
 
+- 1.0.8: model facts only (owner's decision, 2026-12-29). `input_requirements.partial_exam`: on an exam that is still
+  arriving, PACS-AI may start the model once 2 left coronary series are fully stored, instead of waiting for the whole
+  exam. The views are those of `qc.requiredViews`; the model has no view filter of its own, so the early start goes
+  through the study-service input QC like every other run. `Dockerfile.local` and the API example now give the
+  version of the release. The model reads its inputs as before. Same weights, thresholds, predictions and report as 1.0.7.
 - 1.0.7: nginx waits 300 seconds for a prediction, as long as api-pacs and study-service do, instead of the default 60. A
   large study that took longer was answered 504 while the model was still computing. No change to weights,
   preprocessing, predictions, thresholds or reports.

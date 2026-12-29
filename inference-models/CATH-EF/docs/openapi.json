@@ -561,7 +561,7 @@
           "version": {
             "type": "string",
             "description": "Model version",
-            "example": "0.8.0"
+            "example": "1.6.4"
           },
           "dicomTargetLevel": {
             "type": "string",

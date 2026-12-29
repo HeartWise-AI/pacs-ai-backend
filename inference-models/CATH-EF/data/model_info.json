@@ -1,7 +1,7 @@
 {
   "modelId": "CathEF",
   "modelName": "CathEF",
-  "version": "1.6.3",
+  "version": "1.6.4",
   "resources": {
     "gpuRequired": true,
     "residentMemoryMiB": 600,

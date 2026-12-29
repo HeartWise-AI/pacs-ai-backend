@@ -667,12 +667,12 @@
           "modelName": {
             "type": "string",
             "description": "Model display name",
-            "example": "CathEF"
+            "example": "CathEF-CLIP"
           },
           "version": {
             "type": "string",
             "description": "Model version",
-            "example": "0.8.0"
+            "example": "1.0.8"
           },
           "dicomTargetLevel": {
             "type": "string",
@@ -836,7 +836,7 @@
           "modelVersion": {
             "type": "string",
             "description": "Container version that rendered the report",
-            "example": "1.0.7"
+            "example": "1.0.8"
           }
         }
       }
