@@ -217,7 +217,8 @@ func (service *OrthancCommandService) RemoveDICOMModality(ctx context.Context, t
 // answer C-FIND; one that is not counts as a source that could not answer.
 // An open upload of the study is reported: under way while it receives
 // images or is being deleted (any tenant: the store is shared), finished
-// when it is the asking tenant's and settled. A closed upload, whatever its
+// when it is the asking tenant's and entity.StudyUpload.Finished, settling
+// when it is the tenant's and its last request just ended. A closed upload, whatever its
 // reason, and another tenant's upload change nothing. With
 // UploadStandsAlone, a finished upload of the tenant is not compared with
 // any modality.
@@ -271,8 +272,13 @@ func (service *OrthancCommandService) studyUploadState(ctx context.Context, tena
 		case entity.UploadReceiving, entity.UploadPurging:
 			return orthancAPITypes.UploadUnderWay, nil
 		case entity.UploadLive:
-			if upload.TenantID == tenantID && tenantID != "" {
+			if upload.TenantID != tenantID || tenantID == "" {
+				continue
+			}
+			if upload.Finished(time.Now()) {
 				state = orthancAPITypes.UploadFinished
+			} else {
+				state = orthancAPITypes.UploadSettling
 			}
 		}
 	}

@@ -92,7 +92,9 @@ type StudyStoredFacts struct {
 	MovesActive bool
 	// Upload is set by the service that knows uploads: UploadFinished for a
 	// finished upload of the asking tenant, UploadUnderWay while an upload
-	// of the study is receiving images or being deleted.
+	// of the study is receiving images or being deleted, UploadSettling for
+	// the tenant's upload whose last request ended a moment ago (another
+	// may follow).
 	Upload StudyUploadState
 }
 
@@ -104,4 +106,5 @@ const (
 	UploadNone     StudyUploadState = ""
 	UploadFinished StudyUploadState = "finished"
 	UploadUnderWay StudyUploadState = "under_way"
+	UploadSettling StudyUploadState = "settling"
 )

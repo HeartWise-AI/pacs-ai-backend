@@ -1536,59 +1536,122 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionRetrievalWorker
 		byStudy[key] = append(byStudy[key], candidate)
 	}
 
-	slots := make(chan struct{}, workerCount)
-	var workers sync.WaitGroup
+	handleExam := func(key string) {
+		for _, candidate := range byStudy[key] {
+			if ctx.Err() != nil {
+				return
+			}
+			service.retrieveQueuedCandidateOfRunningJob(ctx, candidate)
+		}
+	}
+	if workerCount == 1 {
+		// As before the gate: in this goroutine, one candidate at a time.
+		for _, key := range studies {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			handleExam(key)
+		}
+		return nil
+	}
+
+	// Several workers. A pass does not wait for an exam that takes long (a
+	// transfer of many images): it returns after retrievalPassMaxWait and
+	// leaves that exam to its worker, which keeps its place among the
+	// workers and its exam locked. The next pass handles the other exams
+	// with the workers that are free.
+	passEnds := time.Now().Add(retrievalPassMaxWait)
+	done := make(chan struct{}, len(studies))
+	started := 0
 	var cancelled error
 	for _, key := range studies {
 		if cancelled = ctx.Err(); cancelled != nil {
 			break
 		}
-		select {
-		case <-ctx.Done():
-			cancelled = ctx.Err()
-		case slots <- struct{}{}:
+		group := byStudy[key]
+		lock := group[0].TenantID + "\x00" + group[0].StudyInstanceUID
+		if !retrievalStudyLocks.tryLock(lock) {
+			continue // a worker of an earlier pass still handles the exam
 		}
-		if cancelled != nil {
+		if !retrievalWorkerPool.acquire(ctx, workerCount, passEnds) {
+			retrievalStudyLocks.unlock(lock)
+			cancelled = ctx.Err()
 			break
 		}
-		handle := func(key string) {
-			defer func() { <-slots }()
-			group := byStudy[key]
-			// A pass that started before this one may still hold the exam.
-			lock := group[0].TenantID + "\x00" + group[0].StudyInstanceUID
-			if workerCount > 1 {
-				if !retrievalStudyLocks.tryLock(lock) {
-					return
-				}
-				defer retrievalStudyLocks.unlock(lock)
-			}
-			for _, candidate := range group {
-				if ctx.Err() != nil {
-					return
-				}
-				service.retrieveQueuedCandidateOfRunningJob(ctx, candidate)
-			}
-		}
-		if workerCount == 1 {
-			// As before the gate: in this goroutine, one candidate at a time.
-			handle(key)
-			continue
-		}
-		workers.Add(1)
-		go func(key string) {
-			defer workers.Done()
+		started++
+		go func(key, lock string) {
+			defer func() { done <- struct{}{} }()
+			defer retrievalWorkerPool.release()
+			defer retrievalStudyLocks.unlock(lock)
 			// A panic here would end the process: no caller can recover it.
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					log.Printf("[Ingestion retrieval worker] panic while handling an exam: %v", recovered)
 				}
 			}()
-			handle(key)
-		}(key)
+			handleExam(key)
+		}(key, lock)
 	}
-	workers.Wait()
+	wait := time.NewTimer(time.Until(passEnds))
+	defer wait.Stop()
+	for finished := 0; finished < started; finished++ {
+		select {
+		case <-done:
+		case <-wait.C:
+			log.Printf("[Ingestion retrieval worker] pass ends; exams still handled by their workers count=%d", started-finished)
+			return cancelled
+		}
+	}
 
 	return cancelled
+}
+
+// retrievalPassMaxWait is how long a pass of the retrieval worker waits for
+// its exams. Shorter than the shortest interval between two passes (a
+// minute), so a long transfer never makes a pass miss the next one.
+var retrievalPassMaxWait = 30 * time.Second
+
+// retrievalWorkerPool counts the exams being handled, over all passes.
+var retrievalWorkerPool = &workerPool{freed: make(chan struct{}, 1)}
+
+type workerPool struct {
+	mu    sync.Mutex
+	busy  int
+	freed chan struct{}
+}
+
+// acquire takes a place among at most limit workers. It waits for one until
+// the given time, and reports false when none came free or ctx ended.
+func (pool *workerPool) acquire(ctx context.Context, limit int, until time.Time) bool {
+	for {
+		pool.mu.Lock()
+		if pool.busy < limit {
+			pool.busy++
+			pool.mu.Unlock()
+			return true
+		}
+		pool.mu.Unlock()
+		wait := time.NewTimer(time.Until(until))
+		select {
+		case <-ctx.Done():
+			wait.Stop()
+			return false
+		case <-wait.C:
+			return false
+		case <-pool.freed:
+			wait.Stop()
+		}
+	}
+}
+
+func (pool *workerPool) release() {
+	pool.mu.Lock()
+	pool.busy--
+	pool.mu.Unlock()
+	select {
+	case pool.freed <- struct{}{}:
+	default:
+	}
 }
 
 // configuredRetrievalWorkers is the one place the setting of the retrieval
@@ -1897,6 +1960,14 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				continue
 			}
 			if strings.TrimSpace(trimmedPointerValue(target.StudyServiceJobID)) == "" {
+				if examCompleteGateEnabled() && candidate.Status == entity.InferenceIngestionCandidateStatusRetrievalQueued {
+					// Its exam is being retrieved, or waited for until it is
+					// complete. The retrieval worker ends that wait itself,
+					// with a start or a failure (examGateMaxWait): the
+					// execution is not stale, not missing and not closed here.
+					findings.WaitingForExam = append(findings.WaitingForExam, reconciliationExecutionKey(target.CandidateID, target.ModelName))
+					continue
+				}
 				// Study-service has no job for this execution. If its dispatch
 				// was lost (a gateway restart), start it again instead of
 				// leaving the study waiting for an operator.
@@ -1932,11 +2003,9 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 					log.Printf("[Ingestion reconciliation worker] pending execution not re-dispatched processing_run_id=%s execution_id=%s candidate_id=%s reason=%q",
 						run.ID, target.ID, candidate.ID, recovery.Reason)
 				}
-				if examCompleteGateEnabled() && (candidate.Status == entity.InferenceIngestionCandidateStatusRetrievalQueued ||
-					liveStudyServiceDispatches.isLive(studyServiceDispatchKey(candidate.TenantID, run.ID, target.CandidateID, target.ModelName))) {
-					// Its exam is being retrieved, or waited for, and the
-					// retrieval worker ends that wait itself; or the
-					// execution is being sent. It is not missing.
+				if examCompleteGateEnabled() &&
+					liveStudyServiceDispatches.isLive(studyServiceDispatchKey(candidate.TenantID, run.ID, target.CandidateID, target.ModelName)) {
+					// The execution is being claimed and sent: not missing.
 					continue
 				}
 				findings.ExpectedJobMissing = true
@@ -2066,10 +2135,13 @@ func (service *InferenceCommandService) reconcileProcessingRunCandidate(
 type processingReconciliationAttentionFindings struct {
 	// StateConflict is a study-service job that could not be applied to its
 	// execution; Unresolved is the first one whose execution is still open.
-	StateConflict          error
-	Unresolved             error
-	DispatchFailed         bool
-	ExpectedJobMissing     bool
+	StateConflict      error
+	Unresolved         error
+	DispatchFailed     bool
+	ExpectedJobMissing bool
+	// WaitingForExam are the executions (reconciliationExecutionKey) whose
+	// candidate is queued for retrieval: they wait for a complete exam.
+	WaitingForExam         []string
 	StudyServiceJobMissing bool
 	// MissingStudyServiceJobIDs are the jobs study-service no longer knows;
 	// only their executions may be cancelled as lost.
@@ -2351,6 +2423,10 @@ func (service *InferenceCommandService) syncProcessingRunReconciliationAttention
 		})
 	}
 	for _, target := range evaluation.StaleExecutions {
+		if target.ReasonCode == entity.InferenceIngestionProcessingRunAttentionPendingStale &&
+			slices.Contains(findings.WaitingForExam, reconciliationExecutionKey(target.Execution.CandidateID, target.Execution.ModelName)) {
+			continue
+		}
 		reasons = appendReconciliationReason(reasons, target.ReasonCode)
 	}
 	if len(currentExecutions) == 0 && currentRun.Phase != entity.InferenceIngestionProcessingRunPhaseTerminal {

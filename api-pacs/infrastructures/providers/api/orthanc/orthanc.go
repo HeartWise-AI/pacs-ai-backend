@@ -990,7 +990,10 @@ func (c *seriesAnswerCache) get(ctx context.Context, modalityID, studyInstanceUI
 			delete(c.failures, kept)
 		}
 	}
-	if answer, ok := c.answers[key]; ok && now.Sub(answer.at) <= maxAge {
+	if answer, ok := c.answers[key]; ok && now.Sub(answer.at) <= maxAge &&
+		// "The PACS does not list the exam" is kept a short time only: an
+		// exam that has just reached the PACS is seen without a long wait.
+		(len(answer.series) > 0 || now.Sub(answer.at) <= unstableSeriesAnswerLifetime) {
 		c.mu.Unlock()
 		return answer.series, answer.err
 	}

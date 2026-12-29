@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -73,7 +74,17 @@ func storedFactsService(api *storedFactsAPI, uploads storedFactsUploads) *Orthan
 }
 
 func upload(tenantID string, status entity.UploadStatus) entity.StudyUpload {
-	return entity.StudyUpload{TenantID: tenantID, StudyInstanceUID: storedFactsStudy, Status: status, InstanceCount: 4}
+	return entity.StudyUpload{
+		TenantID: tenantID, StudyInstanceUID: storedFactsStudy, Status: status, InstanceCount: 4,
+		StatusChangedAt: time.Now().Add(-time.Hour),
+	}
+}
+
+// uploadWith is the tenant's live upload, changed.
+func uploadWith(change func(*entity.StudyUpload)) []entity.StudyUpload {
+	live := upload("tenant-a", entity.UploadLive)
+	change(&live)
+	return []entity.StudyUpload{live}
 }
 
 // Review blocker 2: only a finished upload of the asking tenant counts as an
@@ -86,14 +97,22 @@ func TestStudyStoredFactsReportsOnlyAnOpenUploadAndOnlyTheTenantsOwnAsFinished(t
 		open []entity.StudyUpload
 		want orthancAPITypes.StudyUploadState
 	}{
-		"no open upload (closed ones exist)":     {nil, orthancAPITypes.UploadNone},
-		"the tenant's upload, finished":          {[]entity.StudyUpload{upload("tenant-a", entity.UploadLive)}, orthancAPITypes.UploadFinished},
-		"the tenant's upload, receiving":         {[]entity.StudyUpload{upload("tenant-a", entity.UploadReceiving)}, orthancAPITypes.UploadUnderWay},
-		"the tenant's upload, being deleted":     {[]entity.StudyUpload{upload("tenant-a", entity.UploadPurging)}, orthancAPITypes.UploadUnderWay},
-		"the tenant's upload, nothing stored":    {[]entity.StudyUpload{upload("tenant-a", entity.UploadClaimed)}, orthancAPITypes.UploadNone},
-		"another tenant's upload, finished":      {[]entity.StudyUpload{upload("tenant-b", entity.UploadLive)}, orthancAPITypes.UploadNone},
-		"another tenant's upload, receiving":     {[]entity.StudyUpload{upload("tenant-b", entity.UploadReceiving)}, orthancAPITypes.UploadUnderWay},
-		"another tenant's upload, being deleted": {[]entity.StudyUpload{upload("tenant-b", entity.UploadPurging)}, orthancAPITypes.UploadUnderWay},
+		"no open upload (closed ones exist)": {nil, orthancAPITypes.UploadNone},
+		"the tenant's upload, finished":      {[]entity.StudyUpload{upload("tenant-a", entity.UploadLive)}, orthancAPITypes.UploadFinished},
+		"the tenant's upload, receiving":     {[]entity.StudyUpload{upload("tenant-a", entity.UploadReceiving)}, orthancAPITypes.UploadUnderWay},
+		// "Finished" is the upload's own state, and nothing is written then.
+		"the tenant's upload, its last request just ended": {uploadWith(func(u *entity.StudyUpload) { u.StatusChangedAt = time.Now() }), orthancAPITypes.UploadSettling},
+		"the tenant's upload, a request still storing":     {uploadWith(func(u *entity.StudyUpload) { u.OpenRequests = 1 }), orthancAPITypes.UploadSettling},
+		"the tenant's upload, a request that did not tell what it stored": {uploadWith(func(u *entity.StudyUpload) {
+			soon := time.Now().Add(time.Hour)
+			u.UncertainUntil = &soon
+		}), orthancAPITypes.UploadSettling},
+		"the tenant's finished upload beside one being deleted": {append(uploadWith(func(*entity.StudyUpload) {}), upload("tenant-b", entity.UploadPurging)), orthancAPITypes.UploadUnderWay},
+		"the tenant's upload, being deleted":                    {[]entity.StudyUpload{upload("tenant-a", entity.UploadPurging)}, orthancAPITypes.UploadUnderWay},
+		"the tenant's upload, nothing stored":                   {[]entity.StudyUpload{upload("tenant-a", entity.UploadClaimed)}, orthancAPITypes.UploadNone},
+		"another tenant's upload, finished":                     {[]entity.StudyUpload{upload("tenant-b", entity.UploadLive)}, orthancAPITypes.UploadNone},
+		"another tenant's upload, receiving":                    {[]entity.StudyUpload{upload("tenant-b", entity.UploadReceiving)}, orthancAPITypes.UploadUnderWay},
+		"another tenant's upload, being deleted":                {[]entity.StudyUpload{upload("tenant-b", entity.UploadPurging)}, orthancAPITypes.UploadUnderWay},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api := &storedFactsAPI{}

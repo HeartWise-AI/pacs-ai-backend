@@ -1,6 +1,7 @@
 package service
 
 import (
+	orthancEntity "api-pacs/module/orthanc/domain/entity"
 	"context"
 	"encoding/json"
 	"errors"
@@ -911,6 +912,76 @@ func TestTheRetrievalWorkerHandlesSeveralExamsAtOnceButOneExamByOneWorker(t *tes
 	}
 }
 
+// slowExam answers for one exam only when released, and at once for the
+// others; it records the exams it was asked about.
+type slowExam struct {
+	orthancApplication.OrthancCommandServiceInterface
+	slow    string
+	release chan struct{}
+	mu      sync.Mutex
+	asked   map[string]int
+}
+
+func (exam *slowExam) StudyStoredFacts(_ context.Context, data orthancServiceTypes.StudyStoredFactsQuery) (orthancAPITypes.StudyStoredFacts, error) {
+	exam.mu.Lock()
+	exam.asked[data.StudyInstanceUID]++
+	exam.mu.Unlock()
+	if data.StudyInstanceUID == exam.slow {
+		<-exam.release
+	}
+	return arrivingExam, nil
+}
+
+func (exam *slowExam) askedAbout(study string) int {
+	exam.mu.Lock()
+	defer exam.mu.Unlock()
+	return exam.asked[study]
+}
+
+// Third review, minor: an exam that takes long does not hold the pass, and
+// the next pass handles the other exams while it is still being handled.
+func TestASlowExamDoesNotDelayTheOtherExamsOfTheNextPass(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, arrivingExam)
+	t.Setenv("INGESTION_RETRIEVAL_WORKERS", "2")
+	previous := retrievalPassMaxWait
+	retrievalPassMaxWait = 100 * time.Millisecond
+	slow, second, third := gateStudy+".1", gateStudy+".2", gateStudy+".3"
+	exams := &slowExam{slow: slow, release: make(chan struct{}), asked: map[string]int{}}
+	t.Cleanup(func() {
+		close(exams.release)
+		require.Eventually(t, func() bool { return retrievalStudyLocks.tryLock("probe") }, 5*time.Second, time.Millisecond)
+		retrievalStudyLocks.unlock("probe")
+		require.Eventually(t, func() bool {
+			retrievalWorkerPool.mu.Lock()
+			defer retrievalWorkerPool.mu.Unlock()
+			return retrievalWorkerPool.busy == 0
+		}, 5*time.Second, time.Millisecond)
+		retrievalPassMaxWait = previous
+	})
+	fixture.service.OrthancCommandServiceInterface = exams
+	pass := func(studies ...string) time.Duration {
+		var queued []entity.InferenceIngestionCandidate
+		for _, study := range studies {
+			candidate := fixture.candidate
+			candidate.ID, candidate.StudyInstanceUID = "candidate-"+study, study
+			queued = append(queued, candidate)
+		}
+		fixture.service.InferenceQueryRepositoryInterface = queuedCandidates{realtimeWorklistE2EState: fixture.state, queued: queued}
+		started := time.Now()
+		require.NoError(t, fixture.service.ExecuteInferenceIngestionRetrievalWorker(context.Background()))
+		return time.Since(started)
+	}
+
+	require.Less(t, pass(slow, second), 3*time.Second, "the pass waited for the slow exam")
+	require.Equal(t, 1, exams.askedAbout(second))
+
+	// The slow exam is still with its worker: it is not handled twice, and
+	// the other worker takes the new exam.
+	require.Less(t, pass(slow, third), 3*time.Second)
+	require.Equal(t, 1, exams.askedAbout(third))
+	require.Equal(t, 1, exams.askedAbout(slow))
+}
+
 // --- runs someone asks for ---
 
 func gatedViewerRunFixture(t *testing.T, facts orthancAPITypes.StudyStoredFacts) (*viewerRunFixture, *gateOrthanc) {
@@ -1035,6 +1106,50 @@ func TestAViewerRunOnAFinishedUploadStartsAtOnce(t *testing.T) {
 	require.NoError(t, err)
 	<-fixture.dispatchCalls
 	require.True(t, orthanc.lastQuery().UploadStandsAlone)
+}
+
+// STOW-RS has no last request: an upload is finished once no request was
+// accepted for a short time. A run asked right after the last request waits
+// that time and starts; one asked between two requests starts nothing.
+func TestAViewerRunOnAnUploadWhoseLastRequestJustEnded(t *testing.T) {
+	previous := uploadSettlePoll
+	uploadSettlePoll = time.Millisecond
+	t.Cleanup(func() { uploadSettlePoll = previous })
+	upload := func(state orthancAPITypes.StudyUploadState) orthancAPITypes.StudyStoredFacts {
+		return orthancAPITypes.StudyStoredFacts{LocalSeries: 1, LocalInstances: 4, Upload: state}
+	}
+
+	t.Run("no request follows: the run waits and starts", func(t *testing.T) {
+		fixture, orthanc := gatedViewerRunFixture(t, upload(orthancAPITypes.UploadSettling))
+		orthanc.facts = append(orthanc.facts, upload(orthancAPITypes.UploadSettling), upload(orthancAPITypes.UploadFinished))
+
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+
+		require.NoError(t, err)
+		<-fixture.dispatchCalls
+	})
+
+	t.Run("another request follows: nothing starts", func(t *testing.T) {
+		fixture, orthanc := gatedViewerRunFixture(t, upload(orthancAPITypes.UploadSettling))
+		orthanc.facts = append(orthanc.facts, upload(orthancAPITypes.UploadUnderWay))
+
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+
+		require.EqualError(t, err, apiError.StudyStillBeingRetrieved)
+		require.Empty(t, fixture.dispatchCalls)
+	})
+
+	t.Run("it never settles: refused after the settle time", func(t *testing.T) {
+		settle := orthancEntity.UploadSettleAfter
+		orthancEntity.UploadSettleAfter = 20 * time.Millisecond
+		t.Cleanup(func() { orthancEntity.UploadSettleAfter = settle })
+		fixture, _ := gatedViewerRunFixture(t, upload(orthancAPITypes.UploadSettling))
+
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+
+		require.EqualError(t, err, apiError.StudyStillBeingRetrieved)
+		require.Empty(t, fixture.dispatchCalls)
+	})
 }
 
 func TestAViewerRunOnAnExamThatIsNotStoredKeepsItsCode(t *testing.T) {

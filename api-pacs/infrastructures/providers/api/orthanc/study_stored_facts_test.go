@@ -342,6 +342,37 @@ func TestStudyStoredFactsKeepsAnAnswerAcrossTwoWorkerPassesAndAsksAgainAfterward
 	require.Equal(t, 2, fake.queries("pacs"))
 }
 
+// Third review, minor: "the PACS does not list the exam" is not kept as long
+// as an answer. An exam that reaches the PACS is seen within a quarter of a
+// minute, not a minute and a half.
+func TestStudyStoredFactsSeesAnExamThatHasJustReachedThePACS(t *testing.T) {
+	fake := &factsOrthanc{pacsSeries: map[string][]map[string]string{}}
+	api := factsAPI(t, fake)
+	now := time.Unix(5000, 0)
+	studySeriesAnswers.now = func() time.Time { return now }
+	t.Cleanup(func() { studySeriesAnswers.now = time.Now })
+
+	facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+	require.NoError(t, err)
+	require.False(t, facts.PACSSource)
+
+	// The exam arrives on the PACS. Decisions made in a row still share the
+	// first answer; the one after unstableSeriesAnswerLifetime asks again.
+	fake.mu.Lock()
+	fake.pacsSeries["pacs"] = []map[string]string{pacsSeries("s1", "10")}
+	fake.mu.Unlock()
+	now = now.Add(unstableSeriesAnswerLifetime)
+	_, err = api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, fake.queries("pacs"))
+
+	now = now.Add(time.Second)
+	facts, err = api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+	require.NoError(t, err)
+	require.True(t, facts.PACSSource)
+	require.Equal(t, 1, facts.Missing)
+}
+
 // Review major 5: the modality asked first does not have the study, the
 // second does. The exam is compared with the one that has it.
 func TestStudyStoredFactsComparesWithWhicheverPACSHasTheStudy(t *testing.T) {

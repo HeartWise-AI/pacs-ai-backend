@@ -908,11 +908,14 @@ func TestValidateReconciledAutomaticJobRequiresExactBackendBindingForCrossRunReu
 func TestReconciliationWorkerDoesNotCallAnExecutionMissingWhileItsExamIsRetrieved(t *testing.T) {
 	t.Setenv(reconciliationPendingStaleMinutesEnv, "2")
 	t.Setenv("INFERENCE_INGESTION_RECONCILIATION_STALE_MINUTES", "")
+	var lastRuns *reconciliationWorkerRunRepository
+	trigger := entity.InferenceIngestionProcessingRunTriggerAuto
 	reasons := func(status entity.InferenceIngestionCandidateStatus) []string {
 		now := time.Now()
 		runRepository := &reconciliationWorkerRunRepository{
 			runs: []entity.InferenceIngestionProcessingRun{{
 				ID: "run-waiting", TenantID: "tenant-a", Phase: entity.InferenceIngestionProcessingRunPhaseQueued,
+				RunTrigger: trigger,
 			}},
 			executions: map[string][]entity.InferenceIngestionProcessingJob{
 				"run-waiting": {{
@@ -929,6 +932,7 @@ func TestReconciliationWorkerDoesNotCallAnExecutionMissingWhileItsExamIsRetrieve
 			ProcessingDispatcherInterface: &reconciliationWorkerDispatcher{},
 		}
 		require.NoError(t, service.ExecuteInferenceIngestionReconciliationWorker(context.Background()))
+		lastRuns = runRepository
 		var codes []string
 		for _, update := range runRepository.aggregateUpdates {
 			for _, reason := range update.AttentionReasons {
@@ -951,6 +955,19 @@ func TestReconciliationWorkerDoesNotCallAnExecutionMissingWhileItsExamIsRetrieve
 	liveStudyServiceDispatches.end(key)
 	require.NotContains(t, sending, entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
 
+	// Third review, minor: a run asked by a user that waits for its exam is
+	// not reported stale either, and its execution is not closed as stuck.
+	trigger = entity.InferenceIngestionProcessingRunTriggerManualReprocess
+	t.Setenv(reconciliationStuckCloseMinutesEnv, "1")
+	waiting := reasons(entity.InferenceIngestionCandidateStatusRetrievalQueued)
+	require.NotContains(t, waiting, entity.InferenceIngestionProcessingRunAttentionPendingStale)
+	require.NotContains(t, waiting, entity.InferenceIngestionProcessingRunAttentionDispatchFailed)
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusPending, lastRuns.executions["run-waiting"][0].Status)
+	// One that does not wait for its exam is closed, as before.
+	require.Contains(t, reasons(entity.InferenceIngestionCandidateStatusRetrieved), entity.InferenceIngestionProcessingRunAttentionDispatchFailed)
+	trigger = entity.InferenceIngestionProcessingRunTriggerAuto
+
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
 	require.Contains(t, reasons(entity.InferenceIngestionCandidateStatusRetrievalQueued), entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
+	require.Contains(t, reasons(entity.InferenceIngestionCandidateStatusRetrievalQueued), entity.InferenceIngestionProcessingRunAttentionPendingStale)
 }

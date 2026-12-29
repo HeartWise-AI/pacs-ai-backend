@@ -16,6 +16,7 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/logredact"
 	"api-pacs/module/inference/domain/entity"
+	orthancEntity "api-pacs/module/orthanc/domain/entity"
 	orthancServiceTypes "api-pacs/module/orthanc/infrastructure/service/types"
 )
 
@@ -243,7 +244,7 @@ func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts) examDecision
 		}
 		return examDecision{Reason: examNotStored}
 	}
-	if facts.Upload == orthancAPITypes.UploadUnderWay {
+	if facts.Upload == orthancAPITypes.UploadUnderWay || facts.Upload == orthancAPITypes.UploadSettling {
 		return examDecision{Reason: examUploadUnderWay}
 	}
 	if facts.MovesActive {
@@ -311,6 +312,9 @@ func candidateExamIsEmpty(decision examDecision, facts orthancAPITypes.StudyStor
 		!facts.PACSSource && !facts.SourceUnanswered && announcedNothing
 }
 
+// uploadSettlePoll is how often a run asked on a settling upload looks again.
+var uploadSettlePoll = 500 * time.Millisecond
+
 // candidateRetrievalStateWaiting starts the retrieval state of a queued
 // candidate whose exam is not complete yet; the reason follows.
 const candidateRetrievalStateWaiting = "waiting_"
@@ -363,9 +367,24 @@ func (service *InferenceCommandService) requireCompleteExam(ctx context.Context,
 		return err
 	}
 	query.series = pickedSeries
-	decision, _, err := service.examCompleteness(ctx, query)
+	decision, facts, err := service.examCompleteness(ctx, query)
 	if err != nil {
 		return err
+	}
+	// An upload whose last request just ended: the run asked right after an
+	// upload waits the short time it takes to know that no request follows,
+	// instead of being refused. A request that does follow makes the upload
+	// under way, and the run is refused.
+	for waited := time.Duration(0); examCompleteGateEnabled() && !decision.Complete &&
+		facts.Upload == orthancAPITypes.UploadSettling && waited < orthancEntity.UploadSettleAfter+time.Second; waited += uploadSettlePoll {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(uploadSettlePoll):
+		}
+		if decision, facts, err = service.examCompleteness(ctx, query); err != nil {
+			return err
+		}
 	}
 	if !decision.Complete {
 		if examCompleteGateEnabled() {
