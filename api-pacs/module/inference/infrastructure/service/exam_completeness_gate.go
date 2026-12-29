@@ -5,13 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"expvar"
-	"fmt"
 	"log"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
@@ -35,15 +32,15 @@ import (
 //  2. Every series a PACS of the tenant announces with at least one image is
 //     stored with at least the announced image count. A series announced
 //     with no image is not required.
-//  3. The stored copy is at rest: the store says so itself, or the same copy
-//     was read twice, examStableWindow apart on this clock. The store's
-//     clock is never compared with this one.
-//  4. What the counts cannot show is accepted only on a copy read twice
-//     unchanged, and recorded as not verifiable: a stored series without an
-//     announced count, and counts that stay short after the mover compared
-//     the exam image by image and found nothing to move, or after
-//     examShortCountRounds retrievals that ended well and changed nothing.
-//     An exam no PACS lists is recorded the same way.
+//  3. The stored copy is at rest: the store itself says no series of it
+//     received an image lately (Orthanc's IsStable). Nothing is remembered
+//     in this process, and the store's clock is never compared with this one.
+//  4. What the counts cannot show is accepted only on a copy at rest, and
+//     recorded as not verifiable: a stored series without an announced
+//     count, an exam no PACS lists, and series stored with fewer images than
+//     announced when the PACS, asked image by image, lists no image of them
+//     that is not stored. An empty or failed answer to that question is
+//     "not known": the exam stays incomplete.
 //  5. A finished upload of the tenant that no PACS lists is complete as it
 //     is; for a run someone asks on their upload, no PACS is asked.
 //  6. A run on series someone picked needs those series only: each stored
@@ -67,18 +64,17 @@ const (
 	examNotStored     examIncompleteReason = "not_stored"
 	examImagesMissing examIncompleteReason = "images_missing"
 	// Needs time: the exam is asked about again later.
-	examMoveUnderWay    examIncompleteReason = "move_under_way"
-	examUploadUnderWay  examIncompleteReason = "upload_under_way"
-	examStillArriving   examIncompleteReason = "still_arriving"
-	examAwaitingRecount examIncompleteReason = "awaiting_second_count"
-	examCannotVerify    examIncompleteReason = "cannot_verify"
+	examMoveUnderWay   examIncompleteReason = "move_under_way"
+	examUploadUnderWay examIncompleteReason = "upload_under_way"
+	examStillArriving  examIncompleteReason = "still_arriving"
+	examCannotVerify   examIncompleteReason = "cannot_verify"
 )
 
 // Why a complete exam is recorded as not verifiable by PACS image counts.
 const (
 	examBasisNoPACSSource     = "no_pacs_source"
 	examBasisSeriesNotCounted = "series_without_count"
-	examBasisCountsShort      = "counts_short_stable"
+	examBasisCountsShort      = "counts_short_images_match"
 )
 
 // examDecision is the gate's answer for one exam at one moment.
@@ -90,14 +86,12 @@ type examDecision struct {
 	// gave. Basis says why.
 	NotVerifiable bool
 	Basis         string
-	// RetryIn is how long until an exam that needs time may be complete.
-	RetryIn time.Duration
 }
 
 // waits reports whether time alone, not a retrieval, can complete the exam.
 func (decision examDecision) waits() bool {
 	switch decision.Reason {
-	case examMoveUnderWay, examUploadUnderWay, examStillArriving, examAwaitingRecount, examCannotVerify:
+	case examMoveUnderWay, examUploadUnderWay, examStillArriving, examCannotVerify:
 		return true
 	}
 	return false
@@ -108,25 +102,7 @@ func examCompleteGateEnabled() bool {
 	return err != nil || enabled
 }
 
-const (
-	defaultExamStableWindow = 20 * time.Second
-	defaultExamGateMaxWait  = 2 * time.Hour
-	// examShortCountRounds is how many retrievals in a row must end well and
-	// leave the same stored and announced counts before counts that stay
-	// short are accepted as not verifiable.
-	examShortCountRounds = 3
-	// examMemoryLifetime is how long an exam nobody asked about is remembered.
-	examMemoryLifetime = 24 * time.Hour
-)
-
-// examStableWindow is how long the stored copy of an exam must be seen
-// unchanged (EXAM_COMPLETE_STABLE_SECONDS).
-func examStableWindow() time.Duration {
-	if seconds, err := strconv.Atoi(strings.TrimSpace(os.Getenv("EXAM_COMPLETE_STABLE_SECONDS"))); err == nil && seconds >= 0 {
-		return time.Duration(seconds) * time.Second
-	}
-	return defaultExamStableWindow
-}
+const defaultExamGateMaxWait = 2 * time.Hour
 
 // examGateMaxWait is how long a candidate queued for retrieval may wait for
 // its exam to become complete before it is marked failed
@@ -151,16 +127,6 @@ type examQuery struct {
 	series []string
 }
 
-func (query examQuery) key() string {
-	key := query.tenantID + "\x00" + query.studyInstanceUID
-	if len(query.series) > 0 {
-		picked := slices.Clone(query.series)
-		slices.Sort(picked)
-		key += "\x00" + strings.Join(picked, "\x00")
-	}
-	return key
-}
-
 // examSource is the modality an exam of the job is compared with; empty for
 // a job that has none (a run asked from the viewer).
 func examSource(job entity.InferenceIngestionJob) string {
@@ -183,7 +149,8 @@ func candidateExamQuery(job entity.InferenceIngestionJob, studyInstanceUID strin
 
 // requestedExamQuery is the question when someone asks for a run on a stored
 // exam and no single ingestion job stands for it: the exam is compared with
-// every modality the tenant's ingestion jobs read. Jobs that cannot be read
+// every modality the tenant's ingestion jobs that are not stopped read. Jobs
+// that cannot be read
 // are an error: the exam is not judged without its sources.
 func (service *InferenceCommandService) requestedExamQuery(tenantID, studyInstanceUID string) (examQuery, error) {
 	query := examQuery{tenantID: tenantID, studyInstanceUID: studyInstanceUID, uploadStandsAlone: true}
@@ -196,6 +163,10 @@ func (service *InferenceCommandService) requestedExamQuery(tenantID, studyInstan
 	}
 	seen := map[string]bool{}
 	for _, job := range jobs {
+		// A stopped job reads no PACS: the modality it names may be gone.
+		if job.Status != entity.InferenceIngestionJobStatusRunning && job.Status != entity.InferenceIngestionJobStatusPausedForDeploy {
+			continue
+		}
 		source := examSource(job)
 		if job.TenantID != tenantID || source == "" || seen[source] {
 			continue
@@ -206,93 +177,12 @@ func (service *InferenceCommandService) requestedExamQuery(tenantID, studyInstan
 	return query, nil
 }
 
-// examMemory remembers, per exam, the stored copy as it was last read and
-// the retrievals that left its counts short. It lives in this process: after
-// a restart an exam is simply read once more.
-type examMemory struct {
-	mu    sync.Mutex
-	exams map[string]examSighting
-}
-
-type examSighting struct {
-	fingerprint string
-	since       time.Time // first read of this fingerprint
-	seen        time.Time // last read
-	// short counts: the counts last left short by a retrieval that ended
-	// well, how many in a row, and whether they are accepted.
-	shortCounts   string
-	shortRounds   int
-	shortAccepted bool
-}
-
-var examSightings = &examMemory{exams: map[string]examSighting{}}
-
-// unchangedFor returns how long the exam has been read with this
-// fingerprint; a new fingerprint starts at zero. Every reading counts,
-// whoever asks: the candidates of one exam do not start each other over.
-func (memory *examMemory) unchangedFor(key, fingerprint string, now time.Time) time.Duration {
-	memory.mu.Lock()
-	defer memory.mu.Unlock()
-	for kept, sighting := range memory.exams {
-		if now.Sub(sighting.seen) > examMemoryLifetime {
-			delete(memory.exams, kept)
-		}
-	}
-	sighting := memory.exams[key]
-	if sighting.since.IsZero() || sighting.fingerprint != fingerprint {
-		sighting.fingerprint, sighting.since = fingerprint, now
-	}
-	sighting.seen = now
-	memory.exams[key] = sighting
-	return now.Sub(sighting.since)
-}
-
-// shortRound records a retrieval that ended well and left these counts
-// short, and returns how many did so in a row. accept is for the mover
-// having compared the exam image by image and found nothing to move.
-func (memory *examMemory) shortRound(key, counts string, accept bool, now time.Time) int {
-	memory.mu.Lock()
-	defer memory.mu.Unlock()
-	sighting := memory.exams[key]
-	if sighting.shortCounts != counts {
-		sighting.shortCounts, sighting.shortRounds, sighting.shortAccepted = counts, 0, false
-	}
-	sighting.shortRounds++
-	if accept || sighting.shortRounds >= examShortCountRounds {
-		sighting.shortAccepted = true
-	}
-	sighting.seen = now
-	memory.exams[key] = sighting
-	return sighting.shortRounds
-}
-
-// shortAccepted reports whether these short counts were accepted.
-func (memory *examMemory) shortAccepted(key, counts string) bool {
-	memory.mu.Lock()
-	defer memory.mu.Unlock()
-	sighting := memory.exams[key]
-	return sighting.shortAccepted && sighting.shortCounts == counts
-}
-
-func (memory *examMemory) forgetAll() {
-	memory.mu.Lock()
-	memory.exams = map[string]examSighting{}
-	memory.mu.Unlock()
-}
-
-// examCounts is what must stay identical, in the store and on the PACS, for
-// short counts to be accepted. The store's last-update mark is left out: a
-// retrieval of images already stored may move it.
-func examCounts(facts orthancAPITypes.StudyStoredFacts) string {
-	return fmt.Sprintf("%d/%d/%d/%d/%d", facts.LocalSeries, facts.LocalInstances, facts.Series, facts.Missing, facts.Announced)
-}
-
 var examGateDecisionsTotal = expvar.NewMap("exam_completeness_gate_decisions_total")
 
 var examGateOutcomes = map[string]struct{}{
 	"complete": {}, "complete_not_verifiable": {},
 	string(examEmpty): {}, string(examNotStored): {}, string(examImagesMissing): {}, string(examMoveUnderWay): {}, string(examUploadUnderWay): {},
-	string(examStillArriving): {}, string(examAwaitingRecount): {}, string(examCannotVerify): {},
+	string(examStillArriving): {}, string(examCannotVerify): {},
 }
 
 // examCompleteness is the gate. An error means the local store or the
@@ -317,7 +207,7 @@ func (service *InferenceCommandService) examCompleteness(ctx context.Context, qu
 		examGateDecisionsTotal.Add(string(examCannotVerify), 1)
 		return examDecision{Reason: examCannotVerify}, facts, err
 	}
-	decision := decideExamCompleteness(facts, query.key(), time.Now(), examStableWindow())
+	decision := decideExamCompleteness(facts)
 	outcome := string(decision.Reason)
 	if decision.Complete {
 		outcome = "complete"
@@ -332,7 +222,7 @@ func (service *InferenceCommandService) examCompleteness(ctx context.Context, qu
 }
 
 // decideExamCompleteness applies the gate's rule to the facts.
-func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts, key string, now time.Time, window time.Duration) examDecision {
+func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts) examDecision {
 	if facts.LocalInstances == 0 {
 		if facts.PACSSource && !facts.Picked && facts.Series == 0 {
 			// Listed, and every series of it announced with no image.
@@ -340,16 +230,14 @@ func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts, key string, 
 		}
 		return examDecision{Reason: examNotStored}
 	}
-	// Every reading is remembered, so a later one can tell a copy at rest.
-	unchanged := examSightings.unchangedFor(key, facts.Fingerprint, now)
 	if facts.Upload == orthancAPITypes.UploadUnderWay {
-		return examDecision{Reason: examUploadUnderWay, RetryIn: window}
+		return examDecision{Reason: examUploadUnderWay}
 	}
 	if facts.MovesActive {
-		return examDecision{Reason: examMoveUnderWay, RetryIn: window}
+		return examDecision{Reason: examMoveUnderWay}
 	}
 	if facts.SourceUnanswered {
-		return examDecision{Reason: examCannotVerify, RetryIn: window}
+		return examDecision{Reason: examCannotVerify}
 	}
 	if !facts.PACSSource && facts.Upload == orthancAPITypes.UploadFinished {
 		// The upload's own record says every image of it is stored.
@@ -361,7 +249,7 @@ func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts, key string, 
 	case !facts.PACSSource:
 		basis = examBasisNoPACSSource
 	case facts.Missing > 0:
-		if !examSightings.shortAccepted(key, examCounts(facts)) {
+		if !facts.ShortVerified {
 			return examDecision{Reason: examImagesMissing}
 		}
 		basis = examBasisCountsShort
@@ -374,22 +262,23 @@ func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts, key string, 
 		// none being moved: nothing more of them can arrive.
 		return examDecision{Complete: true}
 	}
-	if basis == examBasisCountsShort || basis == examBasisSeriesNotCounted {
-		// Counts cannot show the exam whole: the same copy read twice.
-		if unchanged < window {
-			return examDecision{Reason: examAwaitingRecount, RetryIn: window - unchanged}
-		}
-	} else if !facts.Stable && unchanged < window {
-		return examDecision{Reason: examStillArriving, RetryIn: window - unchanged}
+	if !facts.Stable {
+		return examDecision{Reason: examStillArriving}
 	}
 	return examDecision{Complete: true, NotVerifiable: basis != "", Basis: basis}
 }
 
-// noteShortRetrieval records that a retrieval ended well and the exam's
-// counts are still short. found nothing: the mover compared the exam with
-// the PACS image by image and had nothing to move.
-func noteShortRetrieval(query examQuery, facts orthancAPITypes.StudyStoredFacts, foundNothing bool) int {
-	return examSightings.shortRound(query.key(), examCounts(facts), foundNothing, time.Now())
+// candidateExamIsEmpty reports whether the exam of an automatic candidate
+// holds no image on its PACS: every series announced with no image, or no
+// series at all for an exam the PACS announced with none.
+func candidateExamIsEmpty(decision examDecision, facts orthancAPITypes.StudyStoredFacts, query examQuery, candidate entity.InferenceIngestionCandidate) bool {
+	if decision.Reason == examEmpty {
+		return true
+	}
+	announcedNothing := candidate.InstanceCount != nil && *candidate.InstanceCount == 0 ||
+		candidate.SeriesCount != nil && *candidate.SeriesCount == 0
+	return decision.Reason == examNotStored && len(query.sources) > 0 &&
+		!facts.PACSSource && !facts.SourceUnanswered && announcedNothing
 }
 
 // examRetrievalDetails is stored with a candidate taken as retrieved: the

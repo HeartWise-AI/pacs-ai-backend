@@ -629,19 +629,19 @@ func (o *OrthancAPI) RetrieveModalityStudyBySeries(ctx context.Context, modality
 
 // StudyStoredFacts gathers what decides whether every image of a study has
 // arrived: the series the modalities announce against the stored ones,
-// whether the stored copy is at rest, and whether a move of it is under way.
-// A modality that does not list the study is not a source of it; one that
-// cannot answer is told apart (SourceUnanswered). Each modality's answer is
-// kept for studySeriesAnswerLifetime, so the decisions made for one study in
-// a row cost one series-level query, and a modality that failed is not asked
-// again for modalityFailureLifetime. The whole reading is bounded by
-// studyFactsTimeout. Only the local store failing is an error.
+// whether the store calls the stored copy stable, and whether a move of it
+// is under way. A modality that does not list the study is not a source of
+// it; one that cannot answer is told apart (SourceUnanswered). Each
+// modality's answer is kept for studySeriesAnswerLifetime, so the decisions
+// made for one study in a row cost one series-level query, and a modality
+// that failed is not asked again for modalityFailureLifetime. Each modality
+// has modalityQueryTimeout of its own to answer, and the local store
+// localStoreReadTimeout: a modality that hangs costs the others nothing.
+// Only the local store failing, or the caller leaving, is an error.
 func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityIDs []string, localAet, studyInstanceUID string, seriesInstanceUIDs []string) (types.StudyStoredFacts, error) {
-	ctx, cancel := context.WithTimeout(ctx, studyFactsTimeout)
-	defer cancel()
-
 	var remote []types.QueryModalitySeriesAnswersResponse
-	listed, unanswered := false, false
+	var sources []string
+	unanswered := false
 	asked := map[string]bool{}
 	for _, modalityID := range modalityIDs {
 		modalityID = strings.TrimSpace(modalityID)
@@ -649,12 +649,14 @@ func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityIDs []string,
 			continue
 		}
 		asked[modalityID] = true
-		answers, err := studySeriesAnswers.get(modalityID, studyInstanceUID, func() ([]types.QueryModalitySeriesAnswersResponse, error) {
-			return o.findModalitySeries(ctx, modalityID, localAet, studyInstanceUID)
+		answers, err := studySeriesAnswers.get(ctx, modalityID, studyInstanceUID, func() ([]types.QueryModalitySeriesAnswersResponse, error) {
+			modalityCtx, cancel := context.WithTimeout(ctx, modalityQueryTimeout)
+			defer cancel()
+			return o.findModalitySeries(modalityCtx, modalityID, localAet, studyInstanceUID)
 		})
 		switch {
 		case err == nil:
-			listed = true
+			sources = append(sources, modalityID)
 			remote = append(remote, answers...)
 		case err.Error() == apiError.MissingRecord:
 			// The modality does not have the study.
@@ -662,41 +664,154 @@ func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityIDs []string,
 			unanswered = true
 		}
 	}
-	local, err := o.storedSeriesOfStudy(ctx, studyInstanceUID)
+	localCtx, cancel := context.WithTimeout(ctx, localStoreReadTimeout)
+	defer cancel()
+	local, err := o.storedSeriesOfStudy(localCtx, studyInstanceUID)
 	if err != nil {
 		return types.StudyStoredFacts{}, err
 	}
-	facts := studyStoredFacts(remote, local, seriesInstanceUIDs)
-	facts.PACSSource = listed
-	facts.SourceUnanswered = !listed && unanswered
+	facts, short := studyStoredFacts(remote, local, seriesInstanceUIDs)
+	facts.PACSSource = len(sources) > 0
+	facts.SourceUnanswered = len(sources) == 0 && unanswered
 	// Read last: a move that started while the store was read is seen.
 	facts.MovesActive = seriesMoves.unfinishedForStudy(studyInstanceUID, seriesInstanceUIDs)
+
+	// Every series that is short of its announced count is stored in part,
+	// the store calls the copy stable and nothing is moving: the count may
+	// be wrong. The PACS is asked for the images of those series, one by one.
+	if len(short) > 0 && len(short) == facts.Missing && len(short) <= maxShortSeriesChecked &&
+		facts.Stable && !facts.MovesActive && !unanswered {
+		facts.ShortVerified = true
+		for _, uid := range short {
+			if !o.seriesHoldsEveryListedInstance(ctx, sources, localAet, studyInstanceUID, uid, local[uid].orthancID) {
+				facts.ShortVerified = false
+				break
+			}
+		}
+	}
 	return facts, nil
+}
+
+// seriesHoldsEveryListedInstance reports whether the stored series holds
+// every image the modalities list for it, image by image. Each modality that
+// lists the study must answer, and together they must list at least one
+// image: an empty answer is "not known", never "nothing is missing".
+func (o *OrthancAPI) seriesHoldsEveryListedInstance(ctx context.Context, modalityIDs []string, localAet, studyInstanceUID, seriesInstanceUID, orthancID string) bool {
+	var listed []string
+	for _, modalityID := range modalityIDs {
+		modalityCtx, cancel := context.WithTimeout(ctx, modalityQueryTimeout)
+		answers, err := o.listedSeriesInstances(modalityCtx, modalityID, localAet, studyInstanceUID, seriesInstanceUID)
+		cancel()
+		if err != nil {
+			return false
+		}
+		listed = append(listed, answers...)
+	}
+	if len(listed) == 0 || orthancID == "" {
+		return false
+	}
+	localCtx, cancel := context.WithTimeout(ctx, localStoreReadTimeout)
+	defer cancel()
+	stored, err := o.storedSeriesInstances(localCtx, orthancID)
+	if err != nil {
+		return false
+	}
+	return len(missingInstances(listed, stored)) == 0
+}
+
+// listedSeriesInstances asks a modality for the images of one series.
+func (o *OrthancAPI) listedSeriesInstances(ctx context.Context, modalityID, localAet, studyInstanceUID, seriesInstanceUID string) ([]string, error) {
+	var query types.QueryModalityResponse
+	err := o.queryModalitiesContext(ctx, modalityID, map[string]interface{}{
+		"Level":     "Instance",
+		"LocalAet":  localAet,
+		"Normalize": true,
+		"Query": map[string]string{
+			"StudyInstanceUID":  studyInstanceUID,
+			"SeriesInstanceUID": seriesInstanceUID,
+			"SOPInstanceUID":    "",
+		},
+		"Timeout": 0,
+	}, &query)
+	if err != nil || query.ID == "" {
+		return nil, err
+	}
+	var answers []struct {
+		SOPInstanceUID string `json:"SOPInstanceUID"`
+	}
+	if err := o.findQueryAnswersContext(ctx, query.ID, &answers); err != nil {
+		if err.Error() == apiError.MissingRecord {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var listed []string
+	for _, answer := range answers {
+		if uid := strings.TrimSpace(answer.SOPInstanceUID); uid != "" {
+			listed = append(listed, uid)
+		}
+	}
+	return listed, nil
+}
+
+// storedSeriesInstances lists the images of one stored series.
+func (o *OrthancAPI) storedSeriesInstances(ctx context.Context, orthancID string) ([]string, error) {
+	endpoint, err := o.resourceURL("/series/%s/instances", orthancID)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, errors.New(apiError.OrthancError)
+	}
+	var answers []struct {
+		MainDicomTags struct {
+			SOPInstanceUID string `json:"SOPInstanceUID"`
+		} `json:"MainDicomTags"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&answers); err != nil {
+		return nil, err
+	}
+	stored := make([]string, 0, len(answers))
+	for _, answer := range answers {
+		stored = append(stored, answer.MainDicomTags.SOPInstanceUID)
+	}
+	return stored, nil
 }
 
 // storedSeries is one stored series as StudyStoredFacts reads it.
 type storedSeries struct {
-	instances  int
-	lastUpdate string // Orthanc's mark, compared as text only
-	stable     bool   // Orthanc says the series received nothing lately
+	orthancID string
+	instances int
+	stable    bool // Orthanc says the series received nothing lately
 }
 
 // studyStoredFacts compares the series the modalities announce with the
 // stored ones. A series announced with no image (an empty stub) is not
 // required. A series several modalities announce takes the highest count.
 // With picked series, only those are described: each is required, announced
-// or not.
-func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local map[string]storedSeries, picked []string) types.StudyStoredFacts {
+// or not. short lists the required series stored in part: with at least
+// one image and fewer than announced.
+func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local map[string]storedSeries, picked []string) (facts types.StudyStoredFacts, short []string) {
 	if len(picked) > 0 {
 		chosen := map[string]bool{}
 		for _, uid := range picked {
 			chosen[strings.TrimSpace(uid)] = true
 		}
 		var keptRemote []types.QueryModalitySeriesAnswersResponse
+		announcedPicked := map[string]bool{}
 		for _, series := range remote {
 			if uid := strings.TrimSpace(series.SeriesInstanceUID); chosen[uid] {
 				keptRemote = append(keptRemote, series)
-				delete(chosen, uid)
+				announcedPicked[uid] = true
 			}
 		}
 		keptLocal := map[string]storedSeries{}
@@ -704,7 +819,8 @@ func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local m
 			uid = strings.TrimSpace(uid)
 			if series, stored := local[uid]; stored {
 				keptLocal[uid] = series
-			} else if chosen[uid] {
+			} else if !announcedPicked[uid] {
+				announcedPicked[uid] = true
 				// Picked, neither stored nor announced: required all the same.
 				keptRemote = append(keptRemote, types.QueryModalitySeriesAnswersResponse{SeriesInstanceUID: uid})
 			}
@@ -712,18 +828,13 @@ func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local m
 		remote, local = keptRemote, keptLocal
 	}
 
-	facts := types.StudyStoredFacts{LocalSeries: len(local), Stable: len(local) > 0, Picked: len(picked) > 0}
-	lastUpdate := ""
+	facts = types.StudyStoredFacts{LocalSeries: len(local), Stable: len(local) > 0, Picked: len(picked) > 0}
 	for _, series := range local {
 		facts.LocalInstances += series.instances
-		if series.lastUpdate > lastUpdate {
-			lastUpdate = series.lastUpdate
-		}
 		if !series.stable {
 			facts.Stable = false
 		}
 	}
-	facts.Fingerprint = fmt.Sprintf("%d/%d/%s", len(local), facts.LocalInstances, lastUpdate)
 
 	type announced struct {
 		images int
@@ -764,15 +875,16 @@ func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local m
 			facts.Uncounted++
 		case stored < want.images:
 			facts.Missing++
+			short = append(short, uid)
 		}
 	}
-	return facts
+	return facts, short
 }
 
 const (
-	// studyFactsTimeout bounds one reading of StudyStoredFacts, the queries
-	// to the modalities included.
-	studyFactsTimeout = 30 * time.Second
+	// maxShortSeriesChecked bounds the series compared image by image with
+	// the PACS in one reading of StudyStoredFacts.
+	maxShortSeriesChecked = 20
 	// studySeriesAnswerLifetime is how long a modality's series-level answer
 	// for a study serves StudyStoredFacts: longer than the minute between two
 	// passes of the ingestion workers, far below the minutes a candidate
@@ -785,6 +897,13 @@ const (
 	// LimitFindResults does not cut the list.
 	storedSeriesPage     = 100
 	storedSeriesMaxPages = 200
+)
+
+// How long one modality has to answer one query of StudyStoredFacts, and the
+// local store to be read. Variables for the tests.
+var (
+	modalityQueryTimeout  = 10 * time.Second
+	localStoreReadTimeout = 20 * time.Second
 )
 
 type seriesAnswer struct {
@@ -805,8 +924,9 @@ var studySeriesAnswers = &seriesAnswerCache{answers: map[string]seriesAnswer{}, 
 // get returns the kept answer, or asks. An answer and "the modality does not
 // have the study" are kept for the study; a failed query is kept for the
 // modality, shortly, so a modality that is down is not asked study after
-// study.
-func (c *seriesAnswerCache) get(modalityID, studyInstanceUID string, ask func() ([]types.QueryModalitySeriesAnswersResponse, error)) ([]types.QueryModalitySeriesAnswersResponse, error) {
+// study. A caller that left (its request was cancelled) says nothing about
+// the modality: nothing is kept then.
+func (c *seriesAnswerCache) get(ctx context.Context, modalityID, studyInstanceUID string, ask func() ([]types.QueryModalitySeriesAnswersResponse, error)) ([]types.QueryModalitySeriesAnswersResponse, error) {
 	key := modalityID + "\x00" + studyInstanceUID
 	c.mu.Lock()
 	now := c.now()
@@ -831,6 +951,9 @@ func (c *seriesAnswerCache) get(modalityID, studyInstanceUID string, ask func() 
 	c.mu.Unlock()
 
 	series, err := ask()
+	if err != nil && ctx.Err() != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	if err == nil || err.Error() == apiError.MissingRecord {
 		c.answers[key] = seriesAnswer{series: series, err: err, at: c.now()}
@@ -855,8 +978,8 @@ func (o *OrthancAPI) storedSeriesOfStudy(ctx context.Context, studyInstanceUID s
 	stored := map[string]storedSeries{}
 	for page := 0; page < storedSeriesMaxPages; page++ {
 		var series []struct {
+			ID            string   `json:"ID"`
 			Instances     []string `json:"Instances"`
-			LastUpdate    string   `json:"LastUpdate"`
 			IsStable      *bool    `json:"IsStable"`
 			MainDicomTags struct {
 				SeriesInstanceUID string `json:"SeriesInstanceUID"`
@@ -879,9 +1002,9 @@ func (o *OrthancAPI) storedSeriesOfStudy(ctx context.Context, studyInstanceUID s
 				added++
 			}
 			stored[uid] = storedSeries{
-				instances:  len(item.Instances),
-				lastUpdate: strings.TrimSpace(item.LastUpdate),
-				stable:     item.IsStable != nil && *item.IsStable,
+				orthancID: item.ID,
+				instances: len(item.Instances),
+				stable:    item.IsStable != nil && *item.IsStable,
 			}
 		}
 		// A short page is the last one; a page that brings nothing new comes

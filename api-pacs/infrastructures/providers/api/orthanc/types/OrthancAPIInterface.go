@@ -78,11 +78,10 @@ type StudyStoredFacts struct {
 	// Stable: the store itself says no stored series of the study received
 	// an image lately (Orthanc's IsStable). False when it does not say.
 	Stable bool
-	// Fingerprint changes whenever the stored copy changes (series, images,
-	// the store's last-update mark). Two equal fingerprints read a while
-	// apart on the reader's own clock show a copy at rest, whatever the
-	// store's clock or time zone.
-	Fingerprint string
+	// ShortVerified: some series hold fewer images than announced, and the
+	// PACS, asked image by image, lists no image of them that is not stored.
+	// An empty or failed answer leaves it false.
+	ShortVerified bool
 	// MovesActive: a move of a series of the study, sent or waiting, started
 	// by the viewer or in the background, has no final state yet.
 	MovesActive bool

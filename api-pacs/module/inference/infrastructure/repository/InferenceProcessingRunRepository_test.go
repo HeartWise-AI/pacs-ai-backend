@@ -709,3 +709,38 @@ func TestProcessingRunRepositoryMapsDatabaseFailure(t *testing.T) {
 	_, err := repository.SelectLatestProcessingRun(context.Background(), "tenant-a", "1.2.3")
 	require.EqualError(t, err, apiError.DatabaseError)
 }
+
+// A new automatic plan is refused, under the study's lock, while a viewer
+// run of one of its models is active: one model is never sent twice at once.
+func TestCreateProcessingRunPlanRefusesAnAutomaticPlanWhileTheViewerRunsItsModel(t *testing.T) {
+	plan := func(refuse bool) types.CreateInferenceIngestionProcessingRunPlan {
+		return types.CreateInferenceIngestionProcessingRunPlan{
+			Run: types.CreateInferenceIngestionProcessingRun{
+				ID: "run-auto", TenantID: "tenant-a", StudyInstanceUID: "1.2.3",
+				RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto,
+				Phase:      entity.InferenceIngestionProcessingRunPhaseQueued,
+			},
+			Executions: []types.CreateInferenceIngestionProcessingExecution{{
+				ID: "execution-1", CandidateID: "candidate-1", ModelName: "EchoPrime",
+			}},
+			RefuseWhileViewerRunsModel: refuse,
+		}
+	}
+	database, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { database.Close() })
+
+	mock.ExpectBegin()
+	mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery("SELECT \\* FROM ingestion_processing_runs").WithArgs("tenant-a", "1.2.3").WillReturnError(sql.ErrNoRows)
+	mock.ExpectQuery("CAST\\(runs.run_trigger AS text\\) = 'VIEWER_REQUEST'").
+		WithArgs("tenant-a", "1.2.3", "EchoPrime", "diagnostic").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	mock.ExpectRollback()
+
+	repository := InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: &processingRunTestHandler{db: sqlx.NewDb(database, "sqlmock")}}
+	_, err = repository.CreateProcessingRunPlan(context.Background(), plan(true))
+
+	require.EqualError(t, err, apiError.RunAlreadyActive)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

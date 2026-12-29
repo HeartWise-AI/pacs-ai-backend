@@ -180,7 +180,9 @@ func (state *realtimeWorklistE2EState) MarkCandidateRetrievalQueued(id string) e
 		return errors.New(apiError.MissingRecord)
 	}
 	queued := "queued"
+	queuedAt := time.Now()
 	candidate.Status = entity.InferenceIngestionCandidateStatusRetrievalQueued
+	candidate.RetrievalQueuedAt = &queuedAt // as the repository does
 	candidate.OrthancJobIDs = nil
 	candidate.LastRetrievalState = &queued
 	candidate.LastRetrievalError = nil

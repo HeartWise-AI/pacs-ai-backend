@@ -694,7 +694,41 @@ func (repository *InferenceProcessingRunRepository) CreateProcessingRunPlan(ctx 
 		return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
 	}
 
+	if data.RefuseWhileViewerRunsModel {
+		if err = ensureNoActiveViewerExecution(ctx, tx, data); err != nil {
+			return types.CreateInferenceIngestionProcessingRunPlanResult{}, err
+		}
+	}
 	return insertProcessingRunPlan(ctx, tx, data)
+}
+
+// ensureNoActiveViewerExecution refuses a plan while a viewer run of one of
+// its models, in the same procedure phase, is active on the study. It runs
+// under the study's lock, like the viewer run's own check, so of a viewer
+// run and an automatic one asked at once only one starts the model.
+func ensureNoActiveViewerExecution(ctx context.Context, tx *sqlx.Tx, data types.CreateInferenceIngestionProcessingRunPlan) error {
+	for _, execution := range data.Executions {
+		var active int
+		if err := tx.GetContext(ctx, &active, `
+			SELECT COUNT(*) FROM ingestion_processing_jobs jobs
+			JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
+			WHERE runs.tenant_id = $1
+			  AND jobs.tenant_id = $1
+			  AND runs.study_instance_uid = $2
+			  AND runs.phase <> 'TERMINAL'
+			  AND CAST(runs.run_trigger AS text) = 'VIEWER_REQUEST'
+			  AND jobs.model_name = $3
+			  AND jobs.status IN ('pending', 'queued', 'running')
+			  AND jobs.procedure_phase = $4
+		`, data.Run.TenantID, data.Run.StudyInstanceUID, execution.ModelName,
+			types.ExecutionProcedurePhase(execution.ProcedurePhase)); err != nil {
+			return processingRunError(err)
+		}
+		if active > 0 {
+			return errors.New(apiError.RunAlreadyActive)
+		}
+	}
+	return nil
 }
 
 // diagnosticRunsOnly leaves out the run of another procedure phase than the

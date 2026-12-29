@@ -889,3 +889,47 @@ func TestValidateReconciledAutomaticJobRequiresExactBackendBindingForCrossRunReu
 	job.JobID = boundJobID
 	require.NoError(t, validateReconciledStudyServiceJob(run, execution, job))
 }
+
+// Second review, major 7. A run whose candidate is queued for retrieval is
+// waiting for its exam, not missing a job: it is not reported as
+// EXPECTED_JOB_MISSING, which would let a viewer run start the same model
+// just as the retrieval worker sends it.
+func TestReconciliationWorkerDoesNotCallAnExecutionMissingWhileItsExamIsRetrieved(t *testing.T) {
+	t.Setenv(reconciliationPendingStaleMinutesEnv, "2")
+	t.Setenv("INFERENCE_INGESTION_RECONCILIATION_STALE_MINUTES", "")
+	reasons := func(status entity.InferenceIngestionCandidateStatus) []string {
+		now := time.Now()
+		runRepository := &reconciliationWorkerRunRepository{
+			runs: []entity.InferenceIngestionProcessingRun{{
+				ID: "run-waiting", TenantID: "tenant-a", Phase: entity.InferenceIngestionProcessingRunPhaseQueued,
+			}},
+			executions: map[string][]entity.InferenceIngestionProcessingJob{
+				"run-waiting": {{
+					ID: "execution-waiting", CandidateID: "candidate-waiting", ModelName: "EchoPrime",
+					Status: entity.InferenceIngestionProcessingJobStatusPending, UpdatedAt: now.Add(-3 * time.Minute),
+				}},
+			},
+		}
+		service := &InferenceCommandService{
+			InferenceProcessingRunRepositoryInterface: runRepository,
+			InferenceQueryRepositoryInterface: &reconciliationWorkerQueryRepository{candidates: map[string]entity.InferenceIngestionCandidate{
+				"candidate-waiting": {ID: "candidate-waiting", TenantID: "tenant-a", Status: status},
+			}},
+			ProcessingDispatcherInterface: &reconciliationWorkerDispatcher{},
+		}
+		require.NoError(t, service.ExecuteInferenceIngestionReconciliationWorker(context.Background()))
+		var codes []string
+		for _, update := range runRepository.aggregateUpdates {
+			for _, reason := range update.AttentionReasons {
+				codes = append(codes, reason.Code)
+			}
+		}
+		return codes
+	}
+
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
+	require.NotContains(t, reasons(entity.InferenceIngestionCandidateStatusRetrievalQueued), entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
+	require.Contains(t, reasons(entity.InferenceIngestionCandidateStatusRetrieved), entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
+	require.Contains(t, reasons(entity.InferenceIngestionCandidateStatusRetrievalQueued), entity.InferenceIngestionProcessingRunAttentionExpectedJobMissing)
+}

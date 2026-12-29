@@ -343,7 +343,15 @@ func (service *InferenceCommandService) bootstrapLocalManualStudyCandidates(
 			InstanceCount:     instanceCount,
 		})
 	}
-	if err := service.InferenceCommandRepositoryInterface.UpsertRetrievedIngestionCandidates(ctx, upserts); err != nil {
+	// The candidates are taken as retrieved only once the gate has found the
+	// exam complete and the run exists (createStudyProcessingRun): a stored
+	// exam may hold one series of twenty (exam_completeness_gate.go).
+	gated := examCompleteGateEnabled()
+	upsert := service.InferenceCommandRepositoryInterface.UpsertRetrievedIngestionCandidates
+	if gated {
+		upsert = service.InferenceCommandRepositoryInterface.UpsertIngestionCandidates
+	}
+	if err := upsert(ctx, upserts); err != nil {
 		return nil, err
 	}
 
@@ -365,7 +373,7 @@ func (service *InferenceCommandService) bootstrapLocalManualStudyCandidates(
 		if candidate.TenantID != tenantID || strings.TrimSpace(candidate.StudyInstanceUID) != studyInstanceUID {
 			return nil, errors.New(apiError.DatabaseError)
 		}
-		if candidate.Status != entity.InferenceIngestionCandidateStatusRetrieved {
+		if !gated && candidate.Status != entity.InferenceIngestionCandidateStatusRetrieved {
 			return nil, errors.New(apiError.DatabaseError)
 		}
 		ready = append(ready, candidate)

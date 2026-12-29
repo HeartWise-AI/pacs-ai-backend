@@ -629,16 +629,21 @@ type plannedMove struct {
 // store and keeps only what must move: a series that is not stored is moved
 // whole; one with fewer local images than the PACS announces has its missing
 // images moved; a complete series is skipped. When the PACS does not give an
-// image count, a series that is stored at all counts as complete.
+// image count, a series that is stored at all counts as complete. A series
+// announced with no image is never moved.
 func planStudyMoves(remote []types.QueryModalitySeriesAnswersResponse, local map[string]localSeries) []plannedMove {
 	var plan []plannedMove
 	for _, series := range remote {
+		expected, known := parseDICOMInt(series.NumberOfSeriesRelatedInstances)
+		if known && expected == 0 {
+			// Announced with no image: there is nothing to move.
+			continue
+		}
 		stored, ok := local[series.SeriesInstanceUID]
 		if !ok || stored.instances == 0 {
 			plan = append(plan, plannedMove{series: series, kind: moveWholeSeries})
 			continue
 		}
-		expected, known := parseDICOMInt(series.NumberOfSeriesRelatedInstances)
 		if known && stored.instances < expected {
 			plan = append(plan, plannedMove{series: series, kind: moveMissingInstances, local: stored})
 		}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,7 +23,7 @@ func storedCounts(remote []types.QueryModalitySeriesAnswersResponse, counts ...i
 	local := map[string]storedSeries{}
 	for index, count := range counts {
 		if count > 0 {
-			local[remote[index].SeriesInstanceUID] = storedSeries{instances: count, lastUpdate: "20260102T030405", stable: true}
+			local[remote[index].SeriesInstanceUID] = storedSeries{instances: count, stable: true}
 		}
 	}
 	return local
@@ -36,9 +35,9 @@ func TestStudyStoredFactsComparesEverySeriesWithThePACS(t *testing.T) {
 	}
 	withStub := []types.QueryModalitySeriesAnswersResponse{series("s1", "1", "10"), series("s2", "2", "0")}
 	withExtra := storedCounts(remote, 10, 4, 7)
-	withExtra["report"] = storedSeries{instances: 1, lastUpdate: "20260102T040000", stable: true}
+	withExtra["report"] = storedSeries{instances: 1, stable: true}
 	arriving := storedCounts(remote, 10, 4, 7)
-	arriving["s3"] = storedSeries{instances: 7, lastUpdate: "20260102T050000"}
+	arriving["s3"] = storedSeries{instances: 7}
 
 	for name, tc := range map[string]struct {
 		remote []types.QueryModalitySeriesAnswersResponse
@@ -47,52 +46,74 @@ func TestStudyStoredFactsComparesEverySeriesWithThePACS(t *testing.T) {
 		want   types.StudyStoredFacts
 	}{
 		"every series with every image": {remote, storedCounts(remote, 10, 4, 7), nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 3, LocalInstances: 21, Stable: true, Fingerprint: "3/21/20260102T030405"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 3, LocalInstances: 21, Stable: true}},
 		"one image short in one series": {remote, storedCounts(remote, 10, 3, 7), nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, Missing: 1, LocalSeries: 3, LocalInstances: 20, Stable: true, Fingerprint: "3/20/20260102T030405"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, Missing: 1, LocalSeries: 3, LocalInstances: 20, Stable: true}},
 		"one series not stored": {remote, storedCounts(remote, 10, 4, 0), nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, Missing: 1, LocalSeries: 2, LocalInstances: 14, Stable: true, Fingerprint: "2/14/20260102T030405"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, Missing: 1, LocalSeries: 2, LocalInstances: 14, Stable: true}},
 		"nothing stored": {remote, storedCounts(remote), nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, Missing: 3, Fingerprint: "0/0/"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, Missing: 3}},
 		"more stored than announced is enough": {remote, storedCounts(remote, 10, 5, 7), nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 3, LocalInstances: 22, Stable: true, Fingerprint: "3/22/20260102T030405"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 3, LocalInstances: 22, Stable: true}},
 		"a stored series the PACS does not list (a report written back) is not counted against it": {remote, withExtra, nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 4, LocalInstances: 22, Stable: true, Fingerprint: "4/22/20260102T040000"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 4, LocalInstances: 22, Stable: true}},
 		"a series that received an image lately: the store does not call the exam stable": {remote, arriving, nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 3, LocalInstances: 21, Fingerprint: "3/21/20260102T050000"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 3, LocalInstances: 21}},
 		"a stored series without an announced count": {
 			[]types.QueryModalitySeriesAnswersResponse{series("s1", "1", "10"), series("s2", "2", "")},
 			storedCounts(remote, 10, 4), nil,
-			types.StudyStoredFacts{Series: 2, AnnouncedSeries: 2, Announced: 10, Uncounted: 1, LocalSeries: 2, LocalInstances: 14, Stable: true, Fingerprint: "2/14/20260102T030405"}},
+			types.StudyStoredFacts{Series: 2, AnnouncedSeries: 2, Announced: 10, Uncounted: 1, LocalSeries: 2, LocalInstances: 14, Stable: true}},
 		"a series without a count that is not stored is missing": {
 			[]types.QueryModalitySeriesAnswersResponse{series("s1", "1", "10"), series("s2", "2", "")},
 			storedCounts(remote, 10), nil,
-			types.StudyStoredFacts{Series: 2, AnnouncedSeries: 2, Announced: 10, Missing: 1, LocalSeries: 1, LocalInstances: 10, Stable: true, Fingerprint: "1/10/20260102T030405"}},
+			types.StudyStoredFacts{Series: 2, AnnouncedSeries: 2, Announced: 10, Missing: 1, LocalSeries: 1, LocalInstances: 10, Stable: true}},
 		// Review blocker 1: the complete exam below used to count one series missing, for ever.
 		"a series announced with no image is not required, stored or not": {withStub, storedCounts(withStub, 10, 0), nil,
-			types.StudyStoredFacts{Series: 1, AnnouncedSeries: 2, Announced: 10, LocalSeries: 1, LocalInstances: 10, Stable: true, Fingerprint: "1/10/20260102T030405"}},
+			types.StudyStoredFacts{Series: 1, AnnouncedSeries: 2, Announced: 10, LocalSeries: 1, LocalInstances: 10, Stable: true}},
 		"an exam announced with no image at all requires no series": {
 			[]types.QueryModalitySeriesAnswersResponse{series("s1", "1", "0"), series("s2", "2", "0")}, storedCounts(remote), nil,
-			types.StudyStoredFacts{AnnouncedSeries: 2, Fingerprint: "0/0/"}},
+			types.StudyStoredFacts{AnnouncedSeries: 2}},
 		"a series listed twice counts once, with its highest count": {
 			append([]types.QueryModalitySeriesAnswersResponse{series("s1", "1", "8")}, remote...), storedCounts(remote, 9, 4, 7), nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, Missing: 1, LocalSeries: 3, LocalInstances: 20, Stable: true, Fingerprint: "3/20/20260102T030405"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, Missing: 1, LocalSeries: 3, LocalInstances: 20, Stable: true}},
 		"an entry without a series identifier is ignored": {
 			append([]types.QueryModalitySeriesAnswersResponse{series("", "9", "5")}, remote...), storedCounts(remote, 10, 4, 7), nil,
-			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 3, LocalInstances: 21, Stable: true, Fingerprint: "3/21/20260102T030405"}},
+			types.StudyStoredFacts{Series: 3, AnnouncedSeries: 3, Announced: 21, LocalSeries: 3, LocalInstances: 21, Stable: true}},
 		"no PACS answer: the store alone": {nil, storedCounts(remote, 10, 4), nil,
-			types.StudyStoredFacts{LocalSeries: 2, LocalInstances: 14, Stable: true, Fingerprint: "2/14/20260102T030405"}},
+			types.StudyStoredFacts{LocalSeries: 2, LocalInstances: 14, Stable: true}},
 		"picked series: only those are described, the missing rest is not held against them": {remote, storedCounts(remote, 10, 4, 0), []string{"s1", "s2"},
-			types.StudyStoredFacts{Picked: true, Series: 2, AnnouncedSeries: 2, Announced: 14, LocalSeries: 2, LocalInstances: 14, Stable: true, Fingerprint: "2/14/20260102T030405"}},
+			types.StudyStoredFacts{Picked: true, Series: 2, AnnouncedSeries: 2, Announced: 14, LocalSeries: 2, LocalInstances: 14, Stable: true}},
 		"a picked series short of its count": {remote, storedCounts(remote, 10, 3, 7), []string{"s2"},
-			types.StudyStoredFacts{Picked: true, Series: 1, AnnouncedSeries: 1, Announced: 4, Missing: 1, LocalSeries: 1, LocalInstances: 3, Stable: true, Fingerprint: "1/3/20260102T030405"}},
+			types.StudyStoredFacts{Picked: true, Series: 1, AnnouncedSeries: 1, Announced: 4, Missing: 1, LocalSeries: 1, LocalInstances: 3, Stable: true}},
 		"a picked series neither stored nor announced is required": {remote, storedCounts(remote, 10, 4, 7), []string{"s1", "s9"},
-			types.StudyStoredFacts{Picked: true, Series: 2, AnnouncedSeries: 2, Announced: 10, Missing: 1, LocalSeries: 1, LocalInstances: 10, Stable: true, Fingerprint: "1/10/20260102T030405"}},
+			types.StudyStoredFacts{Picked: true, Series: 2, AnnouncedSeries: 2, Announced: 10, Missing: 1, LocalSeries: 1, LocalInstances: 10, Stable: true}},
 		"a picked series stored and not announced (written here) is fine": {remote, withExtra, []string{"report"},
-			types.StudyStoredFacts{Picked: true, LocalSeries: 1, LocalInstances: 1, Stable: true, Fingerprint: "1/1/20260102T040000"}},
+			types.StudyStoredFacts{Picked: true, LocalSeries: 1, LocalInstances: 1, Stable: true}},
 	} {
-		require.Equal(t, tc.want, studyStoredFacts(tc.remote, tc.local, tc.picked), name)
+		facts, _ := studyStoredFacts(tc.remote, tc.local, tc.picked)
+		require.Equal(t, tc.want, facts, name)
 	}
+
+	// The series stored in part are named: only those can be compared with
+	// the PACS image by image.
+	_, short := studyStoredFacts(remote, storedCounts(remote, 10, 3, 0), nil)
+	require.Equal(t, []string{"s2"}, short)
+
+	// A picked series two modalities announce keeps its highest count.
+	twice := []types.QueryModalitySeriesAnswersResponse{series("s1", "1", "8"), series("s1", "1", "10")}
+	facts, _ := studyStoredFacts(twice, storedCounts(remote, 9), []string{"s1"})
+	require.Equal(t, 1, facts.Missing)
+}
+
+// A series announced with no image is never moved: a PACS that refuses to
+// move an empty series must not fail the exam (review major 8).
+func TestPlanStudyMovesNeverMovesASeriesAnnouncedWithNoImage(t *testing.T) {
+	plan := planStudyMoves([]types.QueryModalitySeriesAnswersResponse{
+		series("s1", "1", "10"), series("stub", "2", "0"), series("s3", "3", ""),
+	}, map[string]localSeries{})
+	require.Len(t, plan, 2)
+	require.Equal(t, "s1", plan[0].series.SeriesInstanceUID)
+	require.Equal(t, "s3", plan[1].series.SeriesInstanceUID)
 }
 
 func TestUnfinishedForStudyReadsTheMovesWithoutAFinalState(t *testing.T) {
@@ -111,18 +132,26 @@ func TestUnfinishedForStudyReadsTheMovesWithoutAFinalState(t *testing.T) {
 	require.False(t, tracker.unfinishedForStudy(factsStudy, []string{"s1"}), "a move of a series nobody picked does not")
 }
 
-// factsOrthanc is an Orthanc that answers the series-level query of its
-// modalities and the stored series of a study. Like Orthanc, it returns at
-// most findLimit stored series for one request and pages with Limit and Since.
+// factsOrthanc is an Orthanc that answers the series-level and the
+// instance-level queries of its modalities, the stored series of a study and
+// the stored images of a series. Like Orthanc, it returns at most findLimit
+// stored series for one request and pages with Limit and Since.
 type factsOrthanc struct {
 	mu          sync.Mutex
 	pacsQueries map[string]int
 	pacsSeries  map[string][]map[string]string // by modality; missing: it does not have the study
 	pacsDown    map[string]bool
 	pacsHangs   map[string]bool
-	stored      []map[string]interface{}
-	findLimit   int
-	finds       int
+	// pacsImages: the images a modality lists for a series, by
+	// "modality/series". Missing: it lists none.
+	pacsImages     map[string][]string
+	pacsImagesDown bool
+	imageQueries   int
+	stored         []map[string]interface{}
+	storedImages   map[string][]string // by series UID
+	findLimit      int
+	finds          int
+	answers        map[string]interface{}
 }
 
 func (fake *factsOrthanc) handler(t *testing.T) http.Handler {
@@ -131,28 +160,57 @@ func (fake *factsOrthanc) handler(t *testing.T) http.Handler {
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/query"):
 			modality := strings.Split(strings.TrimPrefix(r.URL.Path, "/modalities/"), "/")[0]
-			fake.pacsQueries[modality]++
-			down, hangs := fake.pacsDown[modality], fake.pacsHangs[modality]
-			fake.mu.Unlock()
-			if hangs {
-				// The server sees the caller leave only once the body is read.
-				_, _ = io.Copy(io.Discard, r.Body)
-				<-r.Context().Done()
-				return
+			var request struct {
+				Level string
+				Query map[string]string
 			}
-			if down {
-				http.Error(w, "the modality does not answer", http.StatusInternalServerError)
-				return
+			_ = json.NewDecoder(r.Body).Decode(&request)
+			if fake.answers == nil {
+				fake.answers = map[string]interface{}{}
 			}
-			_ = json.NewEncoder(w).Encode(map[string]string{"ID": "query-" + modality, "Path": "/queries/query-" + modality})
-			return
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/queries/query-"):
-			modality := strings.Split(strings.TrimPrefix(r.URL.Path, "/queries/query-"), "/")[0]
-			answers := fake.pacsSeries[modality]
-			if answers == nil {
-				answers = []map[string]string{}
+			id := fmt.Sprintf("query-%d", len(fake.answers))
+			if request.Level == "Instance" {
+				fake.imageQueries++
+				if fake.pacsImagesDown {
+					fake.mu.Unlock()
+					http.Error(w, "no instance-level query", http.StatusInternalServerError)
+					return
+				}
+				images := []map[string]string{}
+				for _, uid := range fake.pacsImages[modality+"/"+request.Query["SeriesInstanceUID"]] {
+					images = append(images, map[string]string{"SOPInstanceUID": uid})
+				}
+				fake.answers[id] = images
+			} else {
+				fake.pacsQueries[modality]++
+				down, hangs := fake.pacsDown[modality], fake.pacsHangs[modality]
+				if hangs {
+					fake.mu.Unlock()
+					<-r.Context().Done()
+					return
+				}
+				if down {
+					fake.mu.Unlock()
+					http.Error(w, "the modality does not answer", http.StatusInternalServerError)
+					return
+				}
+				series := fake.pacsSeries[modality]
+				if series == nil {
+					series = []map[string]string{}
+				}
+				fake.answers[id] = series
 			}
-			_ = json.NewEncoder(w).Encode(answers)
+			_ = json.NewEncoder(w).Encode(map[string]string{"ID": id, "Path": "/queries/" + id})
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/queries/"):
+			id := strings.Split(strings.TrimPrefix(r.URL.Path, "/queries/"), "/")[0]
+			_ = json.NewEncoder(w).Encode(fake.answers[id])
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/series/"):
+			uid := strings.TrimPrefix(strings.Split(strings.TrimPrefix(r.URL.Path, "/series/"), "/")[0], "orthanc-")
+			images := []map[string]interface{}{}
+			for _, sop := range fake.storedImages[uid] {
+				images = append(images, map[string]interface{}{"MainDicomTags": map[string]string{"SOPInstanceUID": sop}})
+			}
+			_ = json.NewEncoder(w).Encode(images)
 		case r.Method == http.MethodPost && r.URL.Path == "/tools/find":
 			fake.finds++
 			var request struct{ Limit, Since int }
@@ -192,9 +250,9 @@ func pacsSeries(uid, count string) map[string]string {
 	return map[string]string{"StudyInstanceUID": factsStudy, "SeriesInstanceUID": uid, "NumberOfSeriesRelatedInstances": count}
 }
 
-func storedOrthancSeries(uid string, instances int, lastUpdate string, stable bool) map[string]interface{} {
+func storedOrthancSeries(uid string, instances int, _ string, stable bool) map[string]interface{} {
 	return map[string]interface{}{
-		"ID": "orthanc-" + uid, "Instances": make([]string, instances), "LastUpdate": lastUpdate, "IsStable": stable,
+		"ID": "orthanc-" + uid, "Instances": make([]string, instances), "IsStable": stable,
 		"MainDicomTags": map[string]string{"SeriesInstanceUID": uid},
 	}
 }
@@ -226,7 +284,6 @@ func TestStudyStoredFactsReadsThePACSTheStoreAndTheMoves(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, types.StudyStoredFacts{
 		PACSSource: true, Series: 2, AnnouncedSeries: 3, Announced: 14, Missing: 1, LocalSeries: 2, LocalInstances: 13,
-		Fingerprint: "2/13/20260102T030410",
 	}, facts)
 
 	// A move of the exam under way, the viewer's included, is reported.
@@ -347,20 +404,135 @@ func TestStudyStoredFactsIgnoresAFailingPACSWhenAnotherHasTheStudy(t *testing.T)
 	require.False(t, facts.SourceUnanswered)
 }
 
-// Review blocker 4: a PACS that hangs does not hold the caller for the
-// minutes of the HTTP client: the reading stops with the caller's context.
-func TestStudyStoredFactsStopsWaitingForAHangingPACS(t *testing.T) {
+// Second review, blocker 1. One modality hangs: it costs its own time only.
+// The healthy modality behind it is asked, answers and is believed, the
+// local store is read, and nothing is an error.
+func TestStudyStoredFactsAHangingPACSCostsTheOthersNothing(t *testing.T) {
 	fake := &factsOrthanc{
-		pacsHangs: map[string]bool{"pacs": true},
-		stored:    []map[string]interface{}{storedOrthancSeries("s1", 6, "20260102T030405", true)},
+		pacsHangs:  map[string]bool{"pacs-a": true},
+		pacsSeries: map[string][]map[string]string{"pacs-b": {pacsSeries("s1", "6")}},
+		stored:     []map[string]interface{}{storedOrthancSeries("s1", 6, "", true)},
 	}
 	api := factsAPI(t, fake)
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+	previous := modalityQueryTimeout
+	modalityQueryTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { modalityQueryTimeout = previous })
 
 	started := time.Now()
-	_, _ = api.StudyStoredFacts(ctx, []string{"pacs"}, "LOCAL", factsStudy, nil)
+	facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs-a", "pacs-b"}, "LOCAL", factsStudy, nil)
+	require.NoError(t, err)
 	require.Less(t, time.Since(started), 5*time.Second)
+	require.True(t, facts.PACSSource)
+	require.Equal(t, 6, facts.LocalInstances)
+
+	// The modality that hung is the one not asked again for a while.
+	_, err = api.StudyStoredFacts(context.Background(), []string{"pacs-a", "pacs-b"}, "LOCAL", factsStudy+".2", nil)
+	require.NoError(t, err)
+	require.Equal(t, 1, fake.queries("pacs-a"))
+	require.Equal(t, 2, fake.queries("pacs-b"))
+}
+
+// Second review, blocker 1. Someone leaves while the PACS is being asked:
+// that says nothing about the PACS, which is asked again by the next caller.
+func TestStudyStoredFactsACallerWhoLeavesDoesNotMarkThePACSAsFailing(t *testing.T) {
+	fake := &factsOrthanc{
+		pacsHangs: map[string]bool{"pacs": true},
+		stored:    []map[string]interface{}{storedOrthancSeries("s1", 6, "", true)},
+	}
+	api := factsAPI(t, fake)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+
+	_, err := api.StudyStoredFacts(ctx, []string{"pacs"}, "LOCAL", factsStudy, nil)
+	require.Error(t, err, "the caller left: there is no answer for them")
+
+	fake.mu.Lock()
+	fake.pacsHangs, fake.pacsSeries = nil, map[string][]map[string]string{"pacs": {pacsSeries("s1", "6")}}
+	fake.mu.Unlock()
+	facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+	require.NoError(t, err)
+	require.True(t, facts.PACSSource, "the PACS was asked again at once, and answered")
+	require.False(t, facts.SourceUnanswered)
+	require.Equal(t, 2, fake.queries("pacs"))
+}
+
+// Second review, blocker 3 and major 6. A series holds fewer images than
+// announced, the store calls it stable and nothing moves: the PACS is asked
+// for its images one by one. Only a list in which every image is stored
+// shows that the count was wrong. No list, an empty list or a failed query
+// is "not known".
+func TestStudyStoredFactsChecksAShortSeriesImageByImage(t *testing.T) {
+	nine := []string{"i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9"}
+	for name, tc := range map[string]struct {
+		listed   map[string][]string
+		down     bool
+		stable   bool
+		moving   bool
+		verified bool
+		asked    bool
+	}{
+		"the PACS lists nine images, all stored: the count of ten was wrong": {
+			listed: map[string][]string{"pacs/s2": nine}, stable: true, verified: true, asked: true},
+		"the PACS lists a tenth image that is not stored": {
+			listed: map[string][]string{"pacs/s2": append([]string{"i10"}, nine...)}, stable: true, asked: true},
+		"the PACS lists no image (no instance-level answers)": {stable: true, asked: true},
+		"the instance-level query fails":                      {down: true, stable: true, asked: true},
+		"the stored copy is not stable: not asked":            {listed: map[string][]string{"pacs/s2": nine}},
+		"a move of the exam is under way: not asked":          {listed: map[string][]string{"pacs/s2": nine}, stable: true, moving: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := &factsOrthanc{
+				pacsSeries:   map[string][]map[string]string{"pacs": {pacsSeries("s1", "10"), pacsSeries("s2", "10")}},
+				pacsImages:   tc.listed,
+				stored:       []map[string]interface{}{storedOrthancSeries("s1", 10, "", true), storedOrthancSeries("s2", 9, "", tc.stable)},
+				storedImages: map[string][]string{"s2": nine},
+			}
+			fake.pacsImagesDown = tc.down
+			api := factsAPI(t, fake)
+			if tc.moving {
+				trackMove("job-other", types.QueryModalitySeriesAnswersResponse{StudyInstanceUID: factsStudy, SeriesInstanceUID: "s1"})
+			}
+
+			facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+			require.NoError(t, err)
+			require.Equal(t, 1, facts.Missing)
+			require.Equal(t, tc.verified, facts.ShortVerified)
+			require.Equal(t, tc.asked, fake.imageQueries > 0)
+		})
+	}
+
+	t.Run("a series that is not stored at all is never explained by a wrong count", func(t *testing.T) {
+		fake := &factsOrthanc{
+			pacsSeries:   map[string][]map[string]string{"pacs": {pacsSeries("s1", "10"), pacsSeries("s2", "10"), pacsSeries("s3", "5")}},
+			pacsImages:   map[string][]string{"pacs/s2": nine},
+			stored:       []map[string]interface{}{storedOrthancSeries("s1", 10, "", true), storedOrthancSeries("s2", 9, "", true)},
+			storedImages: map[string][]string{"s2": nine},
+		}
+		api := factsAPI(t, fake)
+		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+		require.NoError(t, err)
+		require.Equal(t, 2, facts.Missing)
+		require.False(t, facts.ShortVerified)
+		require.Zero(t, fake.imageQueries)
+	})
+
+	t.Run("two PACS list the series: both must answer, and every image either lists must be stored", func(t *testing.T) {
+		fake := &factsOrthanc{
+			pacsSeries: map[string][]map[string]string{
+				"pacs": {pacsSeries("s2", "10")}, "pacs-b": {pacsSeries("s2", "9")},
+			},
+			pacsImages:   map[string][]string{"pacs/s2": append([]string{"i10"}, nine...), "pacs-b/s2": nine},
+			stored:       []map[string]interface{}{storedOrthancSeries("s2", 9, "", true)},
+			storedImages: map[string][]string{"s2": nine},
+		}
+		api := factsAPI(t, fake)
+		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs-b", "pacs"}, "LOCAL", factsStudy, nil)
+		require.NoError(t, err)
+		require.False(t, facts.ShortVerified)
+	})
 }
 
 // Review major 6: Orthanc returns at most its LimitFindResults (200) series

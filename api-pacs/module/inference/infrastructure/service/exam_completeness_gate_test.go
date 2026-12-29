@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 	orthancApplication "api-pacs/module/orthanc/application"
 	orthancServiceTypes "api-pacs/module/orthanc/infrastructure/service/types"
@@ -79,7 +81,7 @@ func (orthanc *gateOrthanc) retrieved() int {
 func storedFacts(change func(*orthancAPITypes.StudyStoredFacts)) orthancAPITypes.StudyStoredFacts {
 	facts := orthancAPITypes.StudyStoredFacts{
 		PACSSource: true, Series: 3, AnnouncedSeries: 3, Announced: 30, LocalSeries: 3, LocalInstances: 30,
-		Stable: true, Fingerprint: "3/30/20260101T000000",
+		Stable: true,
 	}
 	if change != nil {
 		change(&facts)
@@ -91,19 +93,19 @@ var (
 	wholeExam = storedFacts(nil)
 	// One series of three arrived; nothing is moving.
 	partExam = storedFacts(func(facts *orthancAPITypes.StudyStoredFacts) {
-		facts.Missing, facts.LocalSeries, facts.LocalInstances, facts.Fingerprint = 2, 1, 10, "1/10/20260101T000000"
+		facts.Missing, facts.LocalSeries, facts.LocalInstances = 2, 1, 10
 	})
 	// Whole, its last image stored a moment ago: the store does not call it stable yet.
 	freshExam = storedFacts(func(facts *orthancAPITypes.StudyStoredFacts) { facts.Stable = false })
 	// One series announced with ten images holds nine, and nothing moves.
 	shortExam = storedFacts(func(facts *orthancAPITypes.StudyStoredFacts) {
-		facts.Missing, facts.LocalInstances, facts.Fingerprint = 1, 29, "3/29/20260101T000000"
+		facts.Missing, facts.LocalInstances = 1, 29
 	})
 	nothingStored = storedFacts(func(facts *orthancAPITypes.StudyStoredFacts) {
-		facts.Missing, facts.LocalSeries, facts.LocalInstances, facts.Stable, facts.Fingerprint = 3, 0, 0, false, "0/0/"
+		facts.Missing, facts.LocalSeries, facts.LocalInstances, facts.Stable = 3, 0, 0, false
 	})
 	// The PACS lists the exam and announces no image for any series of it.
-	emptyExam = orthancAPITypes.StudyStoredFacts{PACSSource: true, AnnouncedSeries: 2, Fingerprint: "0/0/"}
+	emptyExam = orthancAPITypes.StudyStoredFacts{PACSSource: true, AnnouncedSeries: 2}
 )
 
 type gateFixture struct {
@@ -121,9 +123,6 @@ type gateFixture struct {
 func newGateFixture(t *testing.T, status entity.InferenceIngestionCandidateStatus, facts ...orthancAPITypes.StudyStoredFacts) *gateFixture {
 	t.Helper()
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
-	t.Setenv("EXAM_COMPLETE_STABLE_SECONDS", "1")
-	examSightings.forgetAll()
-	t.Cleanup(examSightings.forgetAll)
 
 	job := entity.InferenceIngestionJob{
 		ID: "job-a", TenantID: "tenant-a", ContainerID: "container-a", ModelName: "EchoModel", ModelVersion: "v1",
@@ -199,8 +198,6 @@ func (fixture *gateFixture) reprocess() (serviceTypes.CreateStudyProcessingRunRe
 // --- the rule ---
 
 func TestGateRule(t *testing.T) {
-	now := time.Now()
-	window := 20 * time.Second
 	for name, tc := range map[string]struct {
 		facts         orthancAPITypes.StudyStoredFacts
 		complete      bool
@@ -211,6 +208,10 @@ func TestGateRule(t *testing.T) {
 		"every announced series stored, nothing under way, at rest": {facts: wholeExam, complete: true},
 		"nothing stored":                         {facts: nothingStored, reason: examNotStored},
 		"a series short of its announced images": {facts: shortExam, reason: examImagesMissing},
+		"a series short, and the PACS lists no image of it that is not stored": {
+			facts:    storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Missing, f.ShortVerified = 1, true }),
+			complete: true, notVerifiable: true,
+		},
 		"a series short while a move is under way": {
 			facts:  storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Missing, f.MovesActive = 1, true }),
 			reason: examMoveUnderWay, waits: true,
@@ -218,15 +219,13 @@ func TestGateRule(t *testing.T) {
 		"whole but a move is under way": {
 			facts: storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.MovesActive = true }), reason: examMoveUnderWay, waits: true,
 		},
-		"whole but the store does not call it stable, first reading": {facts: freshExam, reason: examStillArriving, waits: true},
+		"whole but the store does not call it stable": {facts: freshExam, reason: examStillArriving, waits: true},
 		"an upload of the exam is receiving images or being deleted": {
 			facts:  storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Upload = orthancAPITypes.UploadUnderWay }),
 			reason: examUploadUnderWay, waits: true,
 		},
 		"a finished upload of the tenant that no PACS lists, stored a moment ago": {
-			facts: orthancAPITypes.StudyStoredFacts{
-				LocalSeries: 1, LocalInstances: 4, Fingerprint: "1/4/x", Upload: orthancAPITypes.UploadFinished,
-			},
+			facts:    orthancAPITypes.StudyStoredFacts{LocalSeries: 1, LocalInstances: 4, Upload: orthancAPITypes.UploadFinished},
 			complete: true,
 		},
 		"a finished upload the PACS lists with more series is compared with the PACS": {
@@ -237,22 +236,31 @@ func TestGateRule(t *testing.T) {
 		},
 		"a finished upload while the PACS cannot answer is not judged": {
 			facts: orthancAPITypes.StudyStoredFacts{
-				LocalSeries: 1, LocalInstances: 4, Stable: true, Fingerprint: "1/4/x",
-				Upload: orthancAPITypes.UploadFinished, SourceUnanswered: true,
+				LocalSeries: 1, LocalInstances: 4, Stable: true, Upload: orthancAPITypes.UploadFinished, SourceUnanswered: true,
 			},
 			reason: examCannotVerify, waits: true,
 		},
 		"no PACS can answer": {
-			facts:  orthancAPITypes.StudyStoredFacts{LocalSeries: 3, LocalInstances: 30, Stable: true, Fingerprint: "3/30/x", SourceUnanswered: true},
+			facts:  orthancAPITypes.StudyStoredFacts{LocalSeries: 3, LocalInstances: 30, Stable: true, SourceUnanswered: true},
 			reason: examCannotVerify, waits: true,
 		},
 		"no PACS lists the exam, at rest": {
-			facts:    orthancAPITypes.StudyStoredFacts{LocalSeries: 3, LocalInstances: 30, Stable: true, Fingerprint: "3/30/x"},
+			facts:    orthancAPITypes.StudyStoredFacts{LocalSeries: 3, LocalInstances: 30, Stable: true},
 			complete: true, notVerifiable: true,
 		},
-		"a stored series without an announced count, first reading, even at rest": {
-			facts:  storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Uncounted = 1 }),
-			reason: examAwaitingRecount, waits: true,
+		"no PACS lists the exam, not at rest": {
+			facts:  orthancAPITypes.StudyStoredFacts{LocalSeries: 3, LocalInstances: 30},
+			reason: examStillArriving, waits: true,
+		},
+		// Second review, major 6: the store's own word is enough, at the
+		// first question, in any process.
+		"a stored series without an announced count, at rest": {
+			facts:    storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Uncounted = 1 }),
+			complete: true, notVerifiable: true,
+		},
+		"a stored series without an announced count, not at rest": {
+			facts:  storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Uncounted, f.Stable = 1, false }),
+			reason: examStillArriving, waits: true,
 		},
 		"the PACS announces no image at all": {facts: emptyExam, reason: examEmpty},
 		"picked series whole, stored a moment ago": {
@@ -263,126 +271,45 @@ func TestGateRule(t *testing.T) {
 			facts:  storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Picked, f.Missing = true, 1 }),
 			reason: examImagesMissing,
 		},
+		"a picked series short, and the PACS lists no image of it that is not stored": {
+			facts:    storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Picked, f.Missing, f.ShortVerified = true, 1, true }),
+			complete: true, notVerifiable: true,
+		},
 		"a picked series being moved": {
 			facts:  storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Picked, f.MovesActive = true, true }),
 			reason: examMoveUnderWay, waits: true,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			examSightings.forgetAll()
-			decision := decideExamCompleteness(tc.facts, "tenant-a\x00rule", now, window)
+			decision := decideExamCompleteness(tc.facts)
 			require.Equal(t, tc.complete, decision.Complete)
 			require.Equal(t, tc.reason, decision.Reason)
 			require.Equal(t, tc.waits, decision.waits())
 			require.Equal(t, tc.notVerifiable, decision.NotVerifiable)
 		})
 	}
-	examSightings.forgetAll()
-}
-
-// The store's clock and time zone play no part: a copy is at rest when the
-// store says so, or when it was read twice unchanged, a window apart on this
-// clock. A last-update mark hours in the past or in the future changes
-// nothing (review major 9).
-func TestGateRuleNeverComparesTheStoresClock(t *testing.T) {
-	const key = "tenant-a\x00clock"
-	now := time.Now()
-	window := 20 * time.Second
-	for _, mark := range []string{"19990101T000000", "20991231T235959", ""} {
-		examSightings.forgetAll()
-		facts := storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Stable, f.Fingerprint = false, "3/30/"+mark })
-
-		require.Equal(t, examStillArriving, decideExamCompleteness(facts, key, now, window).Reason, mark)
-		require.Equal(t, examStillArriving, decideExamCompleteness(facts, key, now.Add(19*time.Second), window).Reason, mark)
-		require.True(t, decideExamCompleteness(facts, key, now.Add(20*time.Second), window).Complete, mark)
-
-		// An image arrives: the copy changed, the window starts again.
-		grown := storedFacts(func(f *orthancAPITypes.StudyStoredFacts) {
-			f.Stable, f.LocalInstances, f.Fingerprint = false, 31, "3/31/"+mark
-		})
-		require.Equal(t, examStillArriving, decideExamCompleteness(grown, key, now.Add(21*time.Second), window).Reason, mark)
-	}
-	examSightings.forgetAll()
-}
-
-// The candidates of one exam read it one after the other. The reading of one
-// counts for the next: they do not start each other over (review blocker 4).
-func TestGateRuleSiblingReadingsDoNotResetEachOther(t *testing.T) {
-	examSightings.forgetAll()
-	defer examSightings.forgetAll()
-	const key = "tenant-a\x00siblings"
-	now := time.Now()
-	window := 20 * time.Second
-	uncounted := storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Uncounted = 3 })
-
-	first := decideExamCompleteness(uncounted, key, now, window)
-	require.Equal(t, examAwaitingRecount, first.Reason)
-
-	later := now.Add(window)
-	for sibling := 0; sibling < 5; sibling++ {
-		decision := decideExamCompleteness(uncounted, key, later.Add(time.Duration(sibling)*time.Millisecond), window)
-		require.True(t, decision.Complete, "candidate %d of the same exam", sibling)
-		require.True(t, decision.NotVerifiable)
-		require.Equal(t, examBasisSeriesNotCounted, decision.Basis)
-	}
-}
-
-// Counts that stay short are accepted only after the mover found nothing to
-// move, or after examShortCountRounds retrievals that ended well and changed
-// nothing, and then only on a copy read twice unchanged (review major 7).
-func TestGateRuleShortCountsAreAcceptedOnlyAfterRetrievalsThatChangeNothing(t *testing.T) {
-	defer examSightings.forgetAll()
-	now := time.Now()
-	window := 20 * time.Second
-	query := examQuery{tenantID: "tenant-a", studyInstanceUID: "short"}
-
-	t.Run("retrievals that end well and change nothing", func(t *testing.T) {
-		examSightings.forgetAll()
-		for round := 1; round < examShortCountRounds; round++ {
-			require.Equal(t, examImagesMissing, decideExamCompleteness(shortExam, query.key(), now, window).Reason)
-			require.Equal(t, round, noteShortRetrieval(query, shortExam, false))
-		}
-		require.Equal(t, examImagesMissing, decideExamCompleteness(shortExam, query.key(), now, window).Reason)
-		require.Equal(t, examShortCountRounds, noteShortRetrieval(query, shortExam, false))
-
-		decision := decideExamCompleteness(shortExam, query.key(), now.Add(window), window)
-		require.True(t, decision.Complete)
-		require.True(t, decision.NotVerifiable)
-		require.Equal(t, examBasisCountsShort, decision.Basis)
-	})
-
-	t.Run("a retrieval that brought images starts the count again", func(t *testing.T) {
-		examSightings.forgetAll()
-		noteShortRetrieval(query, partExam, false)
-		noteShortRetrieval(query, partExam, false)
-		require.Equal(t, 1, noteShortRetrieval(query, shortExam, false))
-		require.Equal(t, examImagesMissing, decideExamCompleteness(shortExam, query.key(), now.Add(window), window).Reason)
-	})
-
-	t.Run("the mover compared image by image and found nothing to move", func(t *testing.T) {
-		examSightings.forgetAll()
-		require.Equal(t, examImagesMissing, decideExamCompleteness(shortExam, query.key(), now, window).Reason)
-		noteShortRetrieval(query, shortExam, true)
-		require.Equal(t, examAwaitingRecount, decideExamCompleteness(shortExam, query.key(), now.Add(time.Second), window).Reason)
-		require.True(t, decideExamCompleteness(shortExam, query.key(), now.Add(window), window).Complete)
-		// Other counts were never accepted.
-		require.Equal(t, examImagesMissing, decideExamCompleteness(partExam, query.key(), now.Add(2*window), window).Reason)
-	})
 }
 
 func TestGateSettings(t *testing.T) {
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "")
+	t.Setenv("ORTHANC_BACKGROUND_MOVE_SLOTS", "")
+	t.Setenv("INGESTION_RETRIEVAL_WORKERS", "")
 	require.True(t, examCompleteGateEnabled(), "the gate is on unless switched off")
 	require.Equal(t, defaultRetrievalWorkers, retrievalWorkers())
-	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
-	require.False(t, examCompleteGateEnabled())
-	require.Equal(t, 1, retrievalWorkers(), "gate off and nothing set: one worker, as before the gate")
-	t.Setenv("INGESTION_RETRIEVAL_WORKERS", "40")
-	require.Equal(t, maxRetrievalWorkers, retrievalWorkers())
 	t.Setenv("INGESTION_RETRIEVAL_WORKERS", "0")
+	require.Equal(t, defaultRetrievalWorkers, retrievalWorkers())
+	// Second review, blocker 2: never more exams at once than the background
+	// move slots can serve.
+	t.Setenv("INGESTION_RETRIEVAL_WORKERS", "40")
+	require.Equal(t, 3, retrievalWorkers(), "three slots by default")
+	t.Setenv("ORTHANC_BACKGROUND_MOVE_SLOTS", "12")
+	require.Equal(t, maxRetrievalWorkers, retrievalWorkers())
+	t.Setenv("ORTHANC_BACKGROUND_MOVE_SLOTS", "1")
 	require.Equal(t, 1, retrievalWorkers())
-	t.Setenv("EXAM_COMPLETE_STABLE_SECONDS", "45")
-	require.Equal(t, 45*time.Second, examStableWindow())
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
+	t.Setenv("ORTHANC_BACKGROUND_MOVE_SLOTS", "12")
+	require.False(t, examCompleteGateEnabled())
+	require.Equal(t, 1, retrievalWorkers(), "gate off: one worker, as before the gate, whatever is set")
 	t.Setenv("EXAM_COMPLETE_MAX_WAIT_MINUTES", "5")
 	require.Equal(t, 5*time.Minute, examGateMaxWait())
 }
@@ -416,7 +343,6 @@ func TestAPartlyStoredExamIsRetrievedBeforeItsModelsStart(t *testing.T) {
 func TestTheWorkerYieldsInsteadOfWaitingForAnExamToComeToRest(t *testing.T) {
 	t.Run("an exam that is still arriving", func(t *testing.T) {
 		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, freshExam)
-		t.Setenv("EXAM_COMPLETE_STABLE_SECONDS", "3600")
 
 		started := time.Now()
 		result, err := fixture.service.retrieveStableCandidate(context.Background(), fixture.job, fixture.stored())
@@ -431,7 +357,6 @@ func TestTheWorkerYieldsInsteadOfWaitingForAnExamToComeToRest(t *testing.T) {
 	t.Run("after its own moves ended well", func(t *testing.T) {
 		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
 		fixture.orthanc.afterRetrieve = &freshExam
-		t.Setenv("EXAM_COMPLETE_STABLE_SECONDS", "3600")
 
 		started := time.Now()
 		fixture.workerPass()
@@ -470,27 +395,20 @@ func TestACandidateThatWaitedTooLongFails(t *testing.T) {
 	fixture.requireNoModelStarted()
 }
 
-// Review major 7: a series announced with ten images holds the nine the PACS
-// really has. The moves end well and change nothing. The candidate is not
-// failed: it is retrieved again on later passes, and after
-// examShortCountRounds such retrievals the exam is accepted, recorded as not
-// verifiable with the jobs of the retrieval.
-func TestAnInflatedAnnouncedCountDoesNotFailTheExamForever(t *testing.T) {
-	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, shortExam)
-	t.Setenv("EXAM_COMPLETE_STABLE_SECONDS", "0")
-
-	for round := 1; round <= examShortCountRounds; round++ {
-		fixture.workerPass()
-		require.Equal(t, round, fixture.orthanc.retrieved())
-		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status, "round %d", round)
-		fixture.requireNoModelStarted()
-	}
+// A series announced with ten images holds the nine the PACS really has, and
+// the PACS, asked image by image, lists no other: the exam is accepted at
+// once, by any path and in any process, and recorded as not verifiable.
+func TestAnInflatedAnnouncedCountIsAcceptedWhenThePACSListsNoOtherImage(t *testing.T) {
+	inflated := storedFacts(func(f *orthancAPITypes.StudyStoredFacts) {
+		f.Missing, f.LocalInstances, f.ShortVerified = 1, 29, true
+	})
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, inflated)
 
 	fixture.workerPass()
-	require.Equal(t, examShortCountRounds, fixture.orthanc.retrieved(), "accepted: nothing is retrieved again")
+
+	require.Zero(t, fixture.orthanc.retrieved())
 	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.stored().Status)
 	fixture.requireModelsStarted()
-
 	var details struct {
 		Completeness string `json:"completeness"`
 		Basis        string `json:"basis"`
@@ -500,18 +418,45 @@ func TestAnInflatedAnnouncedCountDoesNotFailTheExamForever(t *testing.T) {
 	require.Equal(t, examBasisCountsShort, details.Basis)
 }
 
-// The mover compared the exam with the PACS image by image and found
-// nothing to move although a count is short: accepted, as not verifiable.
-func TestTheMoverFindsNothingMissingAlthoughACountIsShort(t *testing.T) {
+// Images are missing and the PACS does not show otherwise. Retrievals that
+// end well and bring nothing never make the exam complete: it is retrieved
+// again on each pass, the time it has been queued keeps running, and it
+// fails once it has waited long enough.
+func TestAnExamThatStaysShortIsNeverRunAndFailsInTheEnd(t *testing.T) {
 	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, shortExam)
-	t.Setenv("EXAM_COMPLETE_STABLE_SECONDS", "0")
+	queuedAt := *fixture.stored().RetrievalQueuedAt
+
+	for pass := 1; pass <= 5; pass++ {
+		fixture.workerPass()
+		require.Equal(t, pass, fixture.orthanc.retrieved())
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status, "pass %d", pass)
+		require.Empty(t, fixture.stored().OrthancJobIDs, "the finished moves are not read again")
+		require.Equal(t, queuedAt, *fixture.stored().RetrievalQueuedAt, "a retrieval does not start the wait over")
+	}
+	fixture.requireNoModelStarted()
+
+	t.Setenv("EXAM_COMPLETE_MAX_WAIT_MINUTES", "1")
+	candidate := fixture.stored()
+	long := time.Now().Add(-2 * time.Minute)
+	candidate.RetrievalQueuedAt = &long
+	fixture.state.candidates[candidate.ID] = candidate
+	fixture.workerPass()
+	require.Equal(t, entity.InferenceIngestionCandidateStatusFailed, fixture.stored().Status)
+	fixture.requireNoModelStarted()
+}
+
+// Second review, blocker 3. One image of twenty is stored. The mover asks
+// the PACS for the images of the series, gets no list, moves nothing and
+// says "nothing to move". That proves nothing: no model starts.
+func TestTheMoverFindingNothingToMoveDoesNotMakeAShortExamComplete(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, shortExam)
 	fixture.orthanc.retrieveErr = errors.New(apiError.DuplicateRecord)
 
-	fixture.workerPass()
-
-	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.stored().Status)
-	require.Contains(t, *fixture.stored().LastRetrievalErrorDetails, `"completeness":"not_verifiable"`)
-	fixture.requireModelsStarted()
+	for pass := 0; pass < 4; pass++ {
+		fixture.workerPass()
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+	}
+	fixture.requireNoModelStarted()
 }
 
 // Review major 8: the record that completeness was not verifiable is kept
@@ -520,7 +465,6 @@ func TestTheNotVerifiableRecordIsKeptWithTheJobsOfTheRetrieval(t *testing.T) {
 	uncounted := storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Uncounted = 3 })
 	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
 	fixture.orthanc.afterRetrieve = &uncounted
-	t.Setenv("EXAM_COMPLETE_STABLE_SECONDS", "0")
 
 	fixture.workerPass()
 
@@ -537,18 +481,20 @@ func TestTheNotVerifiableRecordIsKeptWithTheJobsOfTheRetrieval(t *testing.T) {
 	require.Equal(t, "move-1", details.Jobs[0].ID)
 }
 
-// A stored series without an announced count needs the same copy read twice,
-// even when the store calls it stable: not on the first pass.
-func TestASeriesWithoutACountNeedsTwoReadings(t *testing.T) {
-	uncounted := storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Uncounted = 3 })
-	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, uncounted)
+// A stored series without an announced count: the exam runs as soon as the
+// store calls it stable, on the first pass, and not before.
+func TestASeriesWithoutACountRunsOnceTheStoreCallsTheExamStable(t *testing.T) {
+	arriving := storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Uncounted, f.Stable = 3, false })
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, arriving)
 
 	fixture.workerPass()
 	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
 	fixture.requireNoModelStarted()
 	require.Zero(t, fixture.orthanc.retrieved())
 
-	time.Sleep(1100 * time.Millisecond)
+	fixture.orthanc.mu.Lock()
+	fixture.orthanc.facts = []orthancAPITypes.StudyStoredFacts{storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Uncounted = 3 })}
+	fixture.orthanc.mu.Unlock()
 	fixture.workerPass()
 	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.stored().Status)
 	fixture.requireModelsStarted()
@@ -577,6 +523,153 @@ func TestAnEmptyExamIsClosedAndNeverRetrievedOrRun(t *testing.T) {
 		require.Zero(t, fixture.orthanc.retrieved())
 		fixture.requireNoModelStarted()
 	})
+}
+
+// Second review, major 8. The usual empty exam: the PACS announced it with
+// no image and lists no series of it at all.
+func TestAnExamAnnouncedWithNoImageAndNoSeriesIsClosedAsEmpty(t *testing.T) {
+	noSeries := orthancAPITypes.StudyStoredFacts{}
+	zero, some := 0, 12
+	for name, tc := range map[string]struct {
+		instances *int
+		facts     orthancAPITypes.StudyStoredFacts
+		empty     bool
+	}{
+		"announced with no image, no series listed": {instances: &zero, facts: noSeries, empty: true},
+		"announced with images: it is retrieved":    {instances: &some, facts: noSeries},
+		"no count announced: it is retrieved":       {facts: noSeries},
+		"the PACS could not answer: not judged":     {instances: &zero, facts: orthancAPITypes.StudyStoredFacts{SourceUnanswered: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusStable, tc.facts)
+			candidate := fixture.stored()
+			candidate.InstanceCount = tc.instances
+			fixture.state.candidates[candidate.ID] = candidate
+
+			fixture.service.finishOrQueueStableCandidate(context.Background(), fixture.job, fixture.stored())
+
+			if !tc.empty {
+				require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+				return
+			}
+			require.Equal(t, entity.InferenceIngestionCandidateStatusFailed, fixture.stored().Status)
+			require.Equal(t, "empty_exam", *fixture.stored().LastRetrievalState)
+			require.Zero(t, fixture.orthanc.retrieved())
+		})
+	}
+
+	t.Run("at the retrieval worker", func(t *testing.T) {
+		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, noSeries)
+		candidate := fixture.stored()
+		candidate.SeriesCount = &zero
+		fixture.state.candidates[candidate.ID] = candidate
+
+		fixture.workerPass()
+
+		require.Equal(t, "empty_exam", *fixture.stored().LastRetrievalState)
+		require.Zero(t, fixture.orthanc.retrieved())
+	})
+}
+
+// Second review, blocker 2. A move that waits for a slot is not being
+// transferred: the candidate is not failed for it. It stays queued with its
+// moves, and the transfer has its full time once it starts.
+func TestAMoveWaitingForASlotIsNotARetrievalTimeout(t *testing.T) {
+	shortTimeouts := func(t *testing.T) {
+		timeout, poll := inferenceIngestionRetrievalTimeout, inferenceIngestionRetrievalPollInterval
+		inferenceIngestionRetrievalTimeout, inferenceIngestionRetrievalPollInterval = 150*time.Millisecond, 10*time.Millisecond
+		t.Cleanup(func() { inferenceIngestionRetrievalTimeout, inferenceIngestionRetrievalPollInterval = timeout, poll })
+	}
+	jobsIn := func(states ...orthancAPITypes.JobStatus) *manualRetrievalOrthancQuery {
+		query := &manualRetrievalOrthancQuery{}
+		for index, state := range states {
+			query.jobs = append(query.jobs, orthancAPITypes.GetJobResponse{ID: fmt.Sprintf("move-%d", index), State: string(state)})
+		}
+		return query
+	}
+
+	t.Run("still waiting for a slot when the time is up: left queued with its moves", func(t *testing.T) {
+		shortTimeouts(t)
+		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
+		fixture.service.OrthancQueryServiceInterface = jobsIn(orthancAPITypes.JobSuccess, orthancAPITypes.JobPending)
+
+		fixture.workerPass()
+
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+		require.Equal(t, []string{"move-1"}, []string(fixture.stored().OrthancJobIDs), "its moves are read again on the next pass")
+
+		// Next pass: the moves ended, the exam is whole.
+		fixture.service.OrthancQueryServiceInterface = jobsIn(orthancAPITypes.JobSuccess)
+		fixture.orthanc.mu.Lock()
+		fixture.orthanc.facts = []orthancAPITypes.StudyStoredFacts{wholeExam}
+		fixture.orthanc.mu.Unlock()
+		fixture.workerPass()
+		require.Equal(t, 1, fixture.orthanc.retrieved(), "nothing is retrieved twice")
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.stored().Status)
+		fixture.requireModelsStarted()
+	})
+
+	t.Run("a transfer that runs past its time is a timeout, as before", func(t *testing.T) {
+		shortTimeouts(t)
+		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
+		fixture.service.OrthancQueryServiceInterface = jobsIn(orthancAPITypes.JobRunning)
+
+		fixture.workerPass()
+
+		require.Equal(t, entity.InferenceIngestionCandidateStatusFailed, fixture.stored().Status)
+		require.Equal(t, "timeout", *fixture.stored().LastRetrievalState)
+	})
+
+	t.Run("gate off: waiting for a slot counts, as before the gate", func(t *testing.T) {
+		shortTimeouts(t)
+		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
+		t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
+		fixture.service.OrthancAPIInterface = &manualReprocessOrthancAPI{}
+		fixture.service.OrthancQueryServiceInterface = jobsIn(orthancAPITypes.JobPending)
+
+		fixture.workerPass()
+
+		require.Equal(t, "timeout", *fixture.stored().LastRetrievalState)
+	})
+}
+
+// Second review, major 7. The viewer is running a model of the exam when its
+// automatic run would start: the plan is refused where executions are
+// created, the candidate goes back to the queue, and nothing is sent twice.
+func TestAnAutomaticRunWaitsForAViewerRunOfTheSameModel(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, wholeExam)
+	plans := &viewerRunningPlans{realtimeWorklistE2EState: fixture.state, viewerRuns: true}
+	fixture.service.InferenceProcessingRunRepositoryInterface = plans
+
+	fixture.workerPass()
+
+	require.True(t, plans.asked, "the automatic plan asks to be refused while the viewer runs one of its models")
+	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+	fixture.requireNoModelStarted()
+
+	// The viewer run ended: the next pass starts the automatic run.
+	plans.viewerRuns = false
+	fixture.workerPass()
+	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.stored().Status)
+	fixture.requireModelsStarted()
+}
+
+// viewerRunningPlans refuses a new automatic plan the way the repository
+// does while a viewer run of one of its models is active.
+type viewerRunningPlans struct {
+	*realtimeWorklistE2EState
+	viewerRuns bool
+	asked      bool
+}
+
+func (plans *viewerRunningPlans) CreateProcessingRunPlan(ctx context.Context, data repositoryTypes.CreateInferenceIngestionProcessingRunPlan) (repositoryTypes.CreateInferenceIngestionProcessingRunPlanResult, error) {
+	if data.Run.RunTrigger == entity.InferenceIngestionProcessingRunTriggerAuto {
+		plans.asked = data.RefuseWhileViewerRunsModel
+		if plans.viewerRuns && data.RefuseWhileViewerRunsModel {
+			return repositoryTypes.CreateInferenceIngestionProcessingRunPlanResult{}, errors.New(apiError.RunAlreadyActive)
+		}
+	}
+	return plans.realtimeWorklistE2EState.CreateProcessingRunPlan(ctx, data)
 }
 
 // The local store or the database failing: the candidate is neither
@@ -695,7 +788,6 @@ func TestTheRetrievalWorkerHandlesSeveralExamsAtOnceButOneExamByOneWorker(t *tes
 		t.Run(name, func(t *testing.T) {
 			fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, freshExam)
 			t.Setenv("INGESTION_RETRIEVAL_WORKERS", tc.workers)
-			t.Setenv("EXAM_COMPLETE_STABLE_SECONDS", "3600")
 			traffic := &examTraffic{inStudy: map[string]int{}}
 			fixture.service.OrthancCommandServiceInterface = traffic
 			var queued []entity.InferenceIngestionCandidate
@@ -722,8 +814,6 @@ func TestTheRetrievalWorkerHandlesSeveralExamsAtOnceButOneExamByOneWorker(t *tes
 func gatedViewerRunFixture(t *testing.T, facts orthancAPITypes.StudyStoredFacts) (*viewerRunFixture, *gateOrthanc) {
 	t.Helper()
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
-	examSightings.forgetAll()
-	t.Cleanup(examSightings.forgetAll)
 	fixture := newViewerRunFixture(t)
 	orthanc := &gateOrthanc{facts: []orthancAPITypes.StudyStoredFacts{facts}}
 	fixture.service.OrthancCommandServiceInterface = orthanc
@@ -767,6 +857,23 @@ func TestAViewerRunOnAnExamStillBeingRetrievedIsRefused(t *testing.T) {
 			require.Empty(t, fixture.dispatchCalls)
 		})
 	}
+}
+
+// Second review, major 4. A stopped job may name a modality that is gone:
+// it is not a source of the tenant's exams, and does not make every run on
+// an exam no PACS lists "still being retrieved".
+func TestAViewerRunIsNotComparedWithTheModalityOfAStoppedJob(t *testing.T) {
+	fixture, orthanc := gatedViewerRunFixture(t, wholeExam)
+	fixture.query.jobs = append(fixture.query.jobs,
+		entity.InferenceIngestionJob{ID: "old", TenantID: "tenant-a", DICOMModality: "OLD_PACS", Status: entity.InferenceIngestionJobStatusStopped},
+		entity.InferenceIngestionJob{ID: "paused", TenantID: "tenant-a", DICOMModality: "PACS_B", Status: entity.InferenceIngestionJobStatusPausedForDeploy},
+	)
+
+	_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+
+	require.NoError(t, err)
+	<-fixture.dispatchCalls
+	require.Equal(t, []string{"PACS", "PACS_B"}, orthanc.lastQuery().ModalityIDs)
 }
 
 // Ruling 3(a): on a complete exam the run takes a candidate of its own under
@@ -818,7 +925,7 @@ func TestAViewerRunOnPickedSeriesNeedsThoseSeriesOnly(t *testing.T) {
 // gate is told the upload stands alone, and the run starts at once.
 func TestAViewerRunOnAFinishedUploadStartsAtOnce(t *testing.T) {
 	fixture, orthanc := gatedViewerRunFixture(t, orthancAPITypes.StudyStoredFacts{
-		LocalSeries: 1, LocalInstances: 4, Fingerprint: "1/4/x", Upload: orthancAPITypes.UploadFinished,
+		LocalSeries: 1, LocalInstances: 4, Upload: orthancAPITypes.UploadFinished,
 	})
 
 	_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
@@ -840,8 +947,6 @@ func TestAViewerRunOnAnExamThatIsNotStoredKeepsItsCode(t *testing.T) {
 // (review blocker 3): a retrieved candidate is not enough.
 func TestAnOrphanedExecutionIsNotSentAgainOnAnExamThatIsNotComplete(t *testing.T) {
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
-	examSightings.forgetAll()
-	defer examSightings.forgetAll()
 	fixture := newRecoveryFixture(t)
 	orthanc := &gateOrthanc{facts: []orthancAPITypes.StudyStoredFacts{partExam}}
 	fixture.service.OrthancCommandServiceInterface = orthanc
@@ -863,8 +968,6 @@ func TestAnOrphanedExecutionIsNotSentAgainOnAnExamThatIsNotComplete(t *testing.T
 // are not complete.
 func TestADirectPredictionIsRefusedOnSeriesThatAreNotComplete(t *testing.T) {
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
-	examSightings.forgetAll()
-	defer examSightings.forgetAll()
 	orthanc := &gateOrthanc{facts: []orthancAPITypes.StudyStoredFacts{
 		storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Picked, f.MovesActive = true, true }),
 	}}

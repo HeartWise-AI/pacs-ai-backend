@@ -421,6 +421,17 @@ func hasOrthancSuccess(jobs []orthancAPITypes.GetJobResponse) bool {
 	return true
 }
 
+// hasOrthancJobNotStarted reports whether a move still waits for a slot, in
+// api-pacs or in Orthanc.
+func hasOrthancJobNotStarted(jobs []orthancAPITypes.GetJobResponse) bool {
+	for _, job := range jobs {
+		if job.State == string(orthancAPITypes.JobPending) {
+			return true
+		}
+	}
+	return false
+}
+
 func failedOrthancJobs(jobs []orthancAPITypes.GetJobResponse) []orthancAPITypes.GetJobResponse {
 	failedJobs := make([]orthancAPITypes.GetJobResponse, 0, len(jobs))
 

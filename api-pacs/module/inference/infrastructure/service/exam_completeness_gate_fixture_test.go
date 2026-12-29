@@ -36,7 +36,7 @@ func (orthanc storedExamGateOrthanc) StudyStoredFacts(ctx context.Context, data 
 	if len(resources) == 0 {
 		return orthancAPITypes.StudyStoredFacts{}, nil
 	}
-	return orthancAPITypes.StudyStoredFacts{LocalSeries: 1, LocalInstances: 1, Stable: true, Fingerprint: "1/1/"}, nil
+	return orthancAPITypes.StudyStoredFacts{LocalSeries: 1, LocalInstances: 1, Stable: true}, nil
 }
 
 // completeExamGate is for a test of what happens after the gate (a direct
@@ -50,5 +50,5 @@ type completeExamGateOrthanc struct {
 }
 
 func (completeExamGateOrthanc) StudyStoredFacts(context.Context, orthancServiceTypes.StudyStoredFactsQuery) (orthancAPITypes.StudyStoredFacts, error) {
-	return orthancAPITypes.StudyStoredFacts{LocalSeries: 1, LocalInstances: 1, Stable: true, Fingerprint: "1/1/"}, nil
+	return orthancAPITypes.StudyStoredFacts{LocalSeries: 1, LocalInstances: 1, Stable: true}, nil
 }
