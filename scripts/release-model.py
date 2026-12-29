@@ -690,14 +690,16 @@ def verify_same_outputs(
 
 
 def runtime_probe(model_dir: Path) -> Callable[[str], None]:
-    """Refuse an image that serves other resources than its manifest, or whose report endpoint rejects a result as
-    the platform stores it."""
+    """Refuse an image that serves other resources than its manifest, another start rule than its facts
+    (input_requirements), or whose report endpoint rejects a result as the platform stores it."""
 
     def probe(base_url: str) -> None:
         manifest = json.loads((model_dir / "data" / "model_info.json").read_text(encoding="utf-8"))
         try:
             info = report_chain.served_model_info(base_url)
             log(report_chain.check_resources(info, manifest))
+            facts = json.loads((model_dir / "data" / "model_facts.json").read_text(encoding="utf-8"))
+            log(report_chain.check_input_requirements(report_chain.served_model_facts(base_url), facts))
             log(report_chain.check_report(base_url, info, model_dir) or "The model has no report endpoint")
         except report_chain.ReportChainError as exc:
             raise ReleaseError(str(exc)) from exc

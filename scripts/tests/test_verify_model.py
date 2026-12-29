@@ -99,6 +99,198 @@ class VerifyModelTests(unittest.TestCase):
         self.assertEqual("FAIL", evidence["overall"])
         self.assertEqual("FAIL", evidence["checks"][0]["status"])
 
+    def test_model_facts_partial_exam(self):
+        """input_requirements.partial_exam: optional; minimum_series is required in it, a whole number from 1 to 50."""
+        def check(rule):
+            return VERIFY.validate_partial_exam({"en": {}, "input_requirements": {"partial_exam": rule}})
+
+        self.assertIn("whole exam", VERIFY.validate_partial_exam({"en": {}}))
+        for good in (1, 2, 4, 50):
+            self.assertIn(f"once {good} series", check({"minimum_series": good}))
+        for bad in (0, -1, 51, 2.0, 2.5, "2", True, False, None, [2], {"min": 2}):
+            with self.assertRaises(VERIFY.VerificationError, msg=repr(bad)):
+                check({"minimum_series": bad})
+        # A misspelled or missing key would silently mean "the whole exam": refused.
+        for bad in ({}, {"minimumSeries": 2}, {"minimum_series": 2, "minimum_views": 2}, {"eligible_views": ["LV"]},
+                    {"timeout_seconds": 300, "minimum_series_after_timeout": 1}, [], 2, None):
+            with self.assertRaises(VERIFY.VerificationError, msg=repr(bad)):
+                check(bad)
+        for bad in ({}, {"minimum_series": 2}, {"partial_exam": {"minimum_series": 2}, "minimum_series": 2},
+                    {"partial_exam": {"minimum_series": 2}, "partialExam": {}}, [], 2, None):
+            with self.assertRaises(VERIFY.VerificationError, msg=repr(bad)):
+                VERIFY.validate_partial_exam({"en": {}, "input_requirements": bad})
+
+    def test_a_misspelled_or_misplaced_block_is_not_read_as_the_whole_exam(self):
+        block = {"partial_exam": {"minimum_series": 2}}
+        for key, value in (("inputRequirements", block), ("InputRequirements", block), ("input-requirements", block),
+                           ("inputrequirements", block), ("input_requirement", block), ("input_requirments", block),
+                           ("input_requirements ", block), ("partial_exam", block["partial_exam"]),
+                           ("partial_exams", block["partial_exam"]), ("partialExam", block["partial_exam"]),
+                           ("minimum_series", 2), ("min_series", 2), ("minimumSeries", 2),
+                           ("eligible_views", ["Left Coronary"]), ("timeout_seconds", 300),
+                           ("minimumSeriesAfterTimeout", 1), ("requiredInferenceViewLabels", []), ("EN", {}), (1, {})):
+            with self.subTest(key), self.assertRaisesRegex(VERIFY.VerificationError, "not a facts key"):
+                VERIFY.validate_partial_exam({"en": {}, key: value})
+        VERIFY.validate_partial_exam({"en": {}, "fr": {}, "es": {}, "automaticRunLabels": [], "qc": {}})
+
+    def test_every_model_uses_known_facts_keys_only(self):
+        for facts_path in sorted((REPOSITORY_ROOT / "inference-models").glob("**/data/model_facts.json")):
+            with self.subTest(facts_path.parent.parent.name):
+                self.assertEqual([], VERIFY._unknown_facts_keys(json.loads(facts_path.read_text(encoding="utf-8"))))
+
+    def test_partial_exam_eligible_views_are_labels_of_one_view_classifier(self):
+        def check(views):
+            return VERIFY.validate_partial_exam(
+                {"input_requirements": {"partial_exam": {"minimum_series": 4, "eligible_views": views}}})
+
+        labels = VERIFY.view_labels()
+        self.assertEqual(
+            ("Left Coronary", "Right Coronary", "Other", "Graft", "Catheter", "Femoral", "LV", "TAVR", "Aorta",
+             "Radial", "TEE probe", "Pigtail"), labels["angiogram"])
+        self.assertEqual(20, len(labels["echocardiogram"]))
+        self.assertTrue({"A4C", "A2C", "PLAX", "PSAX"} <= set(labels["echocardiogram"]))
+        self.assertIn("Left Coronary, Right Coronary", check(["Left Coronary", "Right Coronary"]))
+        check(["Left Coronary"])
+        check(["A4C", "PLAX"])
+        for bad in ([], "Left Coronary", ["left coronary"], ["Left Coronary", "LCA"], ["Left Coronary", "Left Coronary"],
+                    ["Left Coronary", "A4C"], [1], [None], [True], {"Left Coronary": True}, None):
+            with self.assertRaises(VERIFY.VerificationError, msg=repr(bad)):
+                check(bad)
+
+    def test_partial_exam_timeout(self):
+        """timeout_seconds and minimum_series_after_timeout come together, and the second is below minimum_series."""
+        def check(minimum=4, **rule):
+            return VERIFY.validate_partial_exam({"input_requirements": {"partial_exam": {"minimum_series": minimum, **rule}}})
+
+        self.assertIn("or 1 after 300 seconds", check(timeout_seconds=300, minimum_series_after_timeout=1))
+        check(timeout_seconds=60, minimum_series_after_timeout=3)
+        check(timeout_seconds=3600, minimum_series_after_timeout=1, minimum=2)
+        for bad in (59, 3601, 0, -300, 300.0, "300", True, None):
+            with self.assertRaises(VERIFY.VerificationError, msg=repr(bad)):
+                check(timeout_seconds=bad, minimum_series_after_timeout=1)
+        for bad in (0, -1, 4, 5, 51, 1.0, "1", True, None):  # 4 = minimum_series: the wait would change nothing
+            with self.assertRaises(VERIFY.VerificationError, msg=repr(bad)):
+                check(timeout_seconds=300, minimum_series_after_timeout=bad)
+        with self.assertRaisesRegex(VERIFY.VerificationError, "go together"):  # the smaller number needs the wait
+            check(minimum_series_after_timeout=1)
+        with self.assertRaisesRegex(VERIFY.VerificationError, "go together"):  # a wait alone says nothing
+            check(timeout_seconds=300)
+        with self.assertRaises(VERIFY.VerificationError):  # nothing is below a minimum of 1
+            check(minimum=1, timeout_seconds=300, minimum_series_after_timeout=1)
+
+    def test_partial_exam_agrees_with_what_the_model_reads(self):
+        """Against data/model_info.json and the qc policy of the facts."""
+        def check(rule, manifest=None, qc=None):
+            facts = {"input_requirements": {"partial_exam": rule}, **({"qc": qc} if qc is not None else {})}
+            return VERIFY.validate_partial_exam(facts, {"supportedDicomModalities": ["XA"], "dicomUploadMax": 4, **(manifest or {})})
+
+        left, both = ["Left Coronary"], ["Left Coronary", "Right Coronary"]
+        check({"minimum_series": 2})
+        check({"minimum_series": 4, "eligible_views": both})
+        check({"minimum_series": 2, "eligible_views": left}, qc={"requiredViews": left, "maxSeries": 4})
+        check({"minimum_series": 2, "eligible_views": left}, qc={"requiredViews": both})
+        check({"minimum_series": 2, "eligible_views": ["A4C"]}, {"supportedDicomModalities": ["US"]})
+        check({"minimum_series": 3}, {"dicomUploadMin": 3, "dicomUploadMax": 6})
+        check({"minimum_series": 4, "timeout_seconds": 300, "minimum_series_after_timeout": 3}, {"dicomUploadMin": 3})
+        check({"minimum_series": 2}, {"dicomUploadMin": True})  # not a number: nothing to compare
+        refused = (
+            ({"minimum_series": 2, "eligible_views": ["A4C", "PLAX"]}, None, None, "no series of the model"),  # echo labels, XA model
+            ({"minimum_series": 2, "eligible_views": left}, {"supportedDicomModalities": ["US"]}, None, "no series of the model"),
+            ({"minimum_series": 2, "eligible_views": left}, {"supportedDicomModalities": ["ECG"]}, None, "no series of the model"),
+            ({"minimum_series": 5}, None, None, "dicomUploadMax"),
+            ({"minimum_series": 4, "eligible_views": left}, None, {"requiredViews": left, "maxSeries": 3}, "qc.maxSeries"),
+            ({"minimum_series": 2}, {"dicomUploadMin": 3, "dicomUploadMax": 6}, None, "dicomUploadMin"),
+            ({"minimum_series": 4, "timeout_seconds": 300, "minimum_series_after_timeout": 1},
+             {"dicomUploadMin": 3, "dicomUploadMax": 6}, None, "dicomUploadMin"),
+            ({"minimum_series": 2}, None, {"requiredViews": left}, "qc.requiredViews"),               # views left out
+            ({"minimum_series": 2, "eligible_views": both}, None, {"requiredViews": left}, "qc.requiredViews"),  # wider than the QC
+            ({"minimum_series": 2, "eligible_views": ["Right Coronary"]}, None, {"requiredViews": left}, "qc.requiredViews"),
+        )
+        for rule, manifest, qc, message in refused:
+            with self.subTest(rule=rule, manifest=manifest, qc=qc), self.assertRaisesRegex(VERIFY.VerificationError, message):
+                check(rule, manifest, qc)
+
+    def test_model_facts_reports_both_optional_keys(self):
+        def check(facts, manifest=None):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "data").mkdir()
+                (root / "data" / "model_facts.json").write_text(json.dumps(facts), encoding="utf-8")
+                if manifest is not None:
+                    (root / "data" / "model_info.json").write_text(json.dumps(manifest), encoding="utf-8")
+                return VERIFY.validate_model_facts(root)
+
+        def partial(minimum):
+            return {"partial_exam": {"minimum_series": minimum}}
+
+        both = check({"en": {}, "automaticRunLabels": ["DIAGNOSTIC"], "input_requirements": partial(4)})
+        self.assertIn("DIAGNOSTIC", both)
+        self.assertIn("once 4 series", both)
+        self.assertIn("once 2 series", check({"en": {}, "input_requirements": partial(2)}))
+        with self.assertRaises(VERIFY.VerificationError):
+            check({"en": {}, "automaticRunLabels": ["DIAGNOSTIC"], "input_requirements": partial(0)})
+        with self.assertRaises(VERIFY.VerificationError):
+            check({"en": {}, "input_requirements": partial(0)})
+        with self.assertRaises(VERIFY.VerificationError):
+            check({"en": {}, "input_requirements": None})
+        with self.assertRaisesRegex(VERIFY.VerificationError, "not a facts key"):
+            check({"en": {}, "automaticRunLabels": [], "inputRequirements": partial(2)})
+        # The source check reads the manifest of the model too.
+        with self.assertRaisesRegex(VERIFY.VerificationError, "dicomUploadMax"):
+            check({"en": {}, "input_requirements": partial(4)}, {"supportedDicomModalities": ["XA"], "dicomUploadMax": 3})
+
+    def test_the_models_with_a_partial_exam_give_one_version_everywhere(self):
+        """A release that changes the facts only changes the version in every file that shows it. The version is read
+        from the manifest: a later bump that is consistent passes without touching this test."""
+        root = REPOSITORY_ROOT / "inference-models"
+        checked = []
+        for facts_path in sorted(root.glob("**/data/model_facts.json")):
+            facts = json.loads(facts_path.read_text(encoding="utf-8"))
+            if "input_requirements" not in facts:
+                continue
+            folder = facts_path.parent.parent
+            with self.subTest(folder.name):
+                version = json.loads((folder / "data" / "model_info.json").read_text(encoding="utf-8"))["version"]
+                manifest = json.loads((folder / "data" / "model_info.json").read_text(encoding="utf-8"))
+                schemas = json.loads((folder / "docs" / "openapi.json").read_text(encoding="utf-8"))["components"]["schemas"]
+                info = schemas["GetModelInfoResponse"]["properties"]
+                self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+                self.assertEqual(version, facts["en"]["Summary"]["Version"].split()[0])
+                self.assertEqual(version, info["version"]["example"])
+                self.assertEqual(manifest["modelName"], info["modelName"]["example"])
+                rendered = schemas.get("RenderReportResponse", {}).get("properties", {}).get("modelVersion")
+                if rendered is not None:
+                    self.assertEqual(version, rendered["example"])
+                local = folder / "Dockerfile.local"
+                if local.exists():
+                    self.assertIn(f'ARG PACS_AI_MODEL_VERSION="{version}"', local.read_text(encoding="utf-8"))
+                self.assertIn(f"- {version}:", (folder / "README.md").read_text(encoding="utf-8"))
+                checked.append(folder.name)
+        self.assertLessEqual({"CATH-EF", "CathEF-CLIP"}, set(checked))
+
+    def test_partial_exam_of_the_models(self):
+        """The owner's values (2026-12-29): CathEF models start on 2 left coronary series. Every other model waits
+        for the whole exam. The DeepCORO models that score both coronary arteries without checking that both were
+        filmed (CLIP generic, SYNTAX, SCAD) have no block on purpose. DeepCORO-JEPA gets the block below with its
+        own release (2.3.1): until then it has none, and no other block is accepted for it."""
+        cathef = {"minimum_series": 2, "eligible_views": ["Left Coronary"]}
+        expected = {"CATH-EF": cathef, "CathEF-CLIP": cathef}
+        jepa = {"minimum_series": 4, "eligible_views": ["Left Coronary", "Right Coronary"],
+                "timeout_seconds": 300, "minimum_series_after_timeout": 1}
+        declared = {}
+        for facts_path in sorted((REPOSITORY_ROOT / "inference-models").glob("**/data/model_facts.json")):
+            facts = json.loads(facts_path.read_text(encoding="utf-8"))
+            manifest = json.loads((facts_path.parent / "model_info.json").read_text(encoding="utf-8"))
+            VERIFY.validate_partial_exam(facts, manifest)
+            if "input_requirements" in facts:
+                model = facts_path.parent.parent.relative_to(REPOSITORY_ROOT / "inference-models").as_posix()
+                declared[model] = facts["input_requirements"]["partial_exam"]
+        if "DeepCORO-JEPA" in declared:
+            self.assertEqual(jepa, declared.pop("DeepCORO-JEPA"))
+        self.assertEqual(expected, declared)
+        VERIFY.validate_partial_exam({"input_requirements": {"partial_exam": jepa}},
+                                     {"supportedDicomModalities": ["XA"], "dicomUploadMax": 12})
+
     def test_model_facts_automatic_run_labels(self):
         def check(facts):
             with tempfile.TemporaryDirectory() as directory:
@@ -320,11 +512,20 @@ class VerifyModelTests(unittest.TestCase):
         self.assertNotEqual("FAIL", statuses["release-contract"])
 
 
+ABSENT = object()
+
+
 @contextlib.contextmanager
-def served_model(directory: Path, *, info_changes=None, accepted_keys=None, follows_language=True):
-    """A model container: its manifest with a source revision, and a report endpoint that refuses other keys and
-    follows ?language=."""
+def served_model(directory: Path, *, info_changes=None, accepted_keys=None, follows_language=True, facts_changes=None):
+    """A model container: its manifest with a source revision, its facts, and a report endpoint that refuses other
+    keys and follows ?language=. `facts_changes`: top-level facts keys to set (None is served as null), or to drop
+    when the value is ABSENT."""
     info = json.loads((directory / "data" / "model_info.json").read_text(encoding="utf-8"))
+    facts = json.loads((directory / "data" / "model_facts.json").read_text(encoding="utf-8"))
+    for key, value in (facts_changes or {}).items():
+        facts.pop(key, None)
+        if value is not ABSENT:
+            facts[key] = value
     if "provenance" in info:
         info["provenance"]["sourceRevision"] = "a" * 40
     for path, value in (info_changes or {}).items():
@@ -343,7 +544,7 @@ def served_model(directory: Path, *, info_changes=None, accepted_keys=None, foll
             self.wfile.write(raw)
 
         def do_GET(self):
-            self.answer(200, {"success": True, "data": info})
+            self.answer(200, {"success": True, "data": facts if self.path.endswith("/model-facts") else info})
 
         def do_POST(self):
             result = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["result"]
@@ -397,7 +598,29 @@ class ServedModelTests(unittest.TestCase):
             checks = self.checks(**expected)
             self.assertEqual({"PASS"}, {check["status"] for check in checks.values()}, checks)
             self.assertEqual(
-                {"runtime-identity", "runtime-provenance", "runtime-resources", "report-chain"}, set(checks))
+                {"runtime-identity", "runtime-provenance", "runtime-resources", "runtime-input-requirements",
+                 "report-chain"}, set(checks))
+
+    def test_the_container_serves_the_start_rule_of_its_source(self):
+        """input_requirements.partial_exam: a container that lost, gained or changed it is not the release."""
+        name = "runtime-input-requirements"
+        clip = REPOSITORY_ROOT / "inference-models" / "CathEF-CLIP"  # 2 left coronary series
+        waits = self.model                                            # DeepRV-CLIP declares none: the whole exam
+        self.assertIn("minimum_series", self.checks(model=clip, entry=catalog_entry(clip))[name]["detail"])
+        self.assertIn("whole exam", self.checks()[name]["detail"])
+        left = ["Left Coronary"]
+        for model, served in (
+                (clip, ABSENT), (clip, None), (clip, {"partial_exam": None}),
+                (clip, {"partial_exam": {"minimum_series": 1, "eligible_views": left}}),
+                (clip, {"partial_exam": {"minimum_series": 3, "eligible_views": left}}),
+                (clip, {"partial_exam": {"minimum_series": 2.0, "eligible_views": left}}),
+                (clip, {"partial_exam": {"minimum_series": 2}}),
+                (clip, {"partial_exam": {"minimum_series": 2, "eligible_views": ["Left Coronary", "Right Coronary"]}}),
+                (waits, {"partial_exam": {"minimum_series": 2}}),
+                (waits, None)):  # null is not "left out": the validator refuses it, so the container must not serve it
+            with self.subTest(model=model.name, served=served):
+                checks = self.checks(model=model, entry=catalog_entry(model), facts_changes={"input_requirements": served})
+                self.assertEqual("FAIL", checks[name]["status"], checks)
 
     def test_a_platform_key_that_reaches_a_strict_model_fails(self):
         with mock.patch.object(VERIFY.report_chain, "sent_to_model", side_effect=lambda stored: stored):
@@ -603,9 +826,22 @@ class ServedModelTests(unittest.TestCase):
         with served_model(self.model) as url:
             probe(url)
         for served in ({"accepted_keys": ("predictions",)}, {"info_changes": {"resources.idleTimeoutSeconds": 0}},
-                       {"info_changes": {"resources": None}}):
+                       {"info_changes": {"resources": None}},
+                       {"facts_changes": {"input_requirements": {"partial_exam": {"minimum_series": 2}}}}):
             with self.subTest(served), served_model(self.model, **served) as url:
                 with self.assertRaises(VERIFY.RELEASE.ReleaseError):
+                    probe(url)
+
+    def test_release_refuses_an_image_that_serves_another_start_rule(self):
+        """An image built without the model's facts, or with other ones, is not published."""
+        clip = REPOSITORY_ROOT / "inference-models" / "CathEF-CLIP"  # declares a partial_exam block
+        probe = VERIFY.RELEASE.runtime_probe(clip)
+        with served_model(clip) as url:
+            probe(url)
+        for served in (ABSENT, None, {"partial_exam": {"minimum_series": 1, "eligible_views": ["Left Coronary"]}},
+                       {"partial_exam": {"minimum_series": 2}}):
+            with self.subTest(served), served_model(clip, facts_changes={"input_requirements": served}) as url:
+                with self.assertRaisesRegex(VERIFY.RELEASE.ReleaseError, "input_requirements"):
                     probe(url)
 
     def test_every_report_model_meets_the_static_report_contract(self):
