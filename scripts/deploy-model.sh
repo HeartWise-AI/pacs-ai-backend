@@ -101,6 +101,7 @@ else
 fi
 
 command -v jq >/dev/null || die "jq is required"
+command -v python3 >/dev/null || die "python3 is required"
 command -v docker >/dev/null || die "docker is required"
 
 # ---------------------------------------------------------------- config
@@ -195,14 +196,17 @@ deploy_model() {
   local model_info="$model_dir/data/model_info.json"
   [[ -f "$model_info" ]] || die "No data/model_info.json in $model_dir (needed for model name/version)"
 
-  # A deprecated model (any "deprecated" key, null included) is not built, pushed or registered unless forced.
-  if [[ "$(jq -r 'if type == "object" then has("deprecated") else false end' "$model_info")" == "true" ]]; then
-    local replaced_by
-    replaced_by="$(jq -r '(.deprecated | objects | .replacedBy) // "another model"' "$model_info")"
+  # The deprecated entry is read by scripts/model_deprecation.py, the validation every tool shares: an unreadable
+  # manifest, a null or malformed entry or a misspelled key stops here, with --allow-deprecated too.
+  local deprecation deprecated_since replaced_by
+  deprecation="$(python3 "$SCRIPT_DIR/model_deprecation.py" "$model_info")" \
+    || die "$(basename "$model_dir"): data/model_info.json is not valid (see above): not built, pushed or registered"
+  if [[ "$deprecation" != "current" ]]; then
+    IFS=$'\t' read -r _ deprecated_since replaced_by <<<"$deprecation"
     if ! $ALLOW_DEPRECATED; then
-      die "$(basename "$model_dir") is deprecated (replaced by $replaced_by): not built, pushed or registered. Give --allow-deprecated to force it"
+      die "$(basename "$model_dir") is deprecated since $deprecated_since (replaced by $replaced_by): not built, pushed or registered. Give --allow-deprecated to force it"
     fi
-    warn "$(basename "$model_dir") is deprecated (replaced by $replaced_by): deployed anyway (--allow-deprecated)."
+    warn "$(basename "$model_dir") is deprecated since $deprecated_since (replaced by $replaced_by): deployed anyway (--allow-deprecated)."
   fi
 
   local model_name version image_repo image
@@ -401,7 +405,11 @@ for dir in "$MODELS_ROOT"/*/; do
     continue
   fi
 
-  if ! $ALLOW_DEPRECATED && [[ "$(jq -r 'if type == "object" then has("deprecated") else false end' "$dir/data/model_info.json" 2>/dev/null)" == "true" ]]; then
+  # Skipped only when the shared validator says the model is validly deprecated. An invalid manifest is not skipped:
+  # it goes to deploy_model, fails there and makes the batch fail.
+  if ! $ALLOW_DEPRECATED \
+      && batch_deprecation="$(python3 "$SCRIPT_DIR/model_deprecation.py" "$dir/data/model_info.json" 2>/dev/null)" \
+      && [[ "$batch_deprecation" == deprecated* ]]; then
     warn "Skipping $name (deprecated; --allow-deprecated deploys it)."
     SKIPPED+=("$name")
     continue

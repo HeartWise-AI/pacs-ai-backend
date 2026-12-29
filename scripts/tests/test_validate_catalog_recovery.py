@@ -145,11 +145,16 @@ class ValidateCatalogRecoveryTests(unittest.TestCase):
         self.validate()
 
     def test_a_model_deprecated_since_its_release_is_not_registered(self):
-        for entry in ({"since": "2026-12-29", "replacedBy": "Other", "reason": "Replaced."}, None):
-            with self.subTest(entry):
-                self.model_info["deprecated"] = entry
-                (self.model_directory / "data" / "model_info.json").write_text(json.dumps(self.model_info), encoding="utf-8")
-                with self.assertRaisesRegex(RECOVERY.CatalogRecoveryValidationError, "deprecated"):
+        good = {"since": "2026-12-29", "replacedBy": "Other", "reason": "Replaced."}
+        cases = (("deprecated", good, "deprecated \\(since 2026-12-29, replaced by Other\\)"),
+                 ("deprecated", None, "leave it out"), ("deprecated", {}, "non-empty text"),
+                 ("deprecated", {**good, "since": "2026-02-30"}, "YYYY-MM-DD"),
+                 ("Deprecated", good, "not a manifest key"), ("isDeprecated", True, "not a manifest key"))
+        for key, entry, message in cases:
+            with self.subTest(key=key, entry=entry):
+                model_info = {**self.model_info, key: entry}
+                (self.model_directory / "data" / "model_info.json").write_text(json.dumps(model_info), encoding="utf-8")
+                with self.assertRaisesRegex(RECOVERY.CatalogRecoveryValidationError, message):
                     self.validate()
 
     def test_source_run_must_be_the_protected_master_workflow(self):

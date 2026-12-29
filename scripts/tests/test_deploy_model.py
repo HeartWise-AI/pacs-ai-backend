@@ -256,71 +256,154 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         self.assertIn("scripts/release-model.py", result.stderr)
         self.assertIsNone(docker_args)
 
-    def deprecated_copy(self, entry) -> Path:
-        """A copy of the legacy model's Dockerfile and manifest, with a `deprecated` key."""
-        temp_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(temp_dir.cleanup)
-        model = Path(temp_dir.name) / "models" / "Legacy"
+    GOOD_DEPRECATION = {"since": "2026-12-29", "replacedBy": "Newer", "reason": "Replaced by Newer."}
+
+    def model_copy(self, root: Path, name: str, changes=None, text=None) -> Path:
+        """A copy of the legacy model's Dockerfile and manifest under ``root``, with top-level manifest ``changes``,
+        or with ``text`` as the whole manifest file."""
+        model = root / name
         (model / "data").mkdir(parents=True)
         (model / "Dockerfile").write_text((LEGACY_MODEL_PATH / "Dockerfile").read_text(encoding="utf-8"), encoding="utf-8")
         manifest = json.loads((LEGACY_MODEL_PATH / "data" / "model_info.json").read_text(encoding="utf-8"))
-        manifest["deprecated"] = entry
-        (model / "data" / "model_info.json").write_text(json.dumps(manifest), encoding="utf-8")
+        manifest.update(changes or {})
+        (model / "data" / "model_info.json").write_text(text if text is not None else json.dumps(manifest), encoding="utf-8")
         return model
 
+    def models_root(self) -> Path:
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root = Path(temp_dir.name) / "models"
+        root.mkdir()
+        return root
+
+    INVALID_MANIFESTS = (
+        ({"deprecated": None}, "leave it out"),
+        ({"deprecated": True}, "must be an object"),
+        ({"deprecated": {}}, "non-empty text"),
+        ({"deprecated": {"since": "2026-02-30", "replacedBy": "", "reason": 3}}, "non-empty text"),
+        ({"deprecated": {**GOOD_DEPRECATION, "since": "2026-02-30"}}, "YYYY-MM-DD"),
+        ({"Deprecated": GOOD_DEPRECATION}, "not a manifest key"),
+        ({"isDeprecated": True}, "not a manifest key"),
+    )
+
     def test_a_deprecated_model_is_not_built_unless_forced(self):
-        entry = {"since": "2026-12-29", "replacedBy": "Newer", "reason": "Replaced by Newer."}
-        for value in (entry, None):  # a null entry is not "current"
-            with self.subTest(value):
-                model = self.deprecated_copy(value)
-                result, docker_args, _ = self.run_build_script(model_path=model)
-                self.assertNotEqual(0, result.returncode)
-                self.assertIn("is deprecated", result.stderr)
-                self.assertIn("--allow-deprecated", result.stderr)
-                self.assertIsNone(docker_args)
-        model = self.deprecated_copy(entry)
-        self.assertIn("replaced by Newer", self.run_build_script(model_path=model)[0].stderr)
+        model = self.model_copy(self.models_root(), "Legacy", {"deprecated": self.GOOD_DEPRECATION})
+        result, docker_args, _ = self.run_build_script(model_path=model)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Legacy is deprecated since 2026-12-29 (replaced by Newer)", result.stderr)
+        self.assertIn("--allow-deprecated", result.stderr)
+        self.assertIsNone(docker_args)
         result, docker_args, _ = self.run_build_script(model_path=model, extra=("--allow-deprecated",))
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual("build", docker_args[0])
         self.assertIn("deployed anyway", result.stderr)
 
+    def test_an_invalid_deprecation_is_never_deployed_and_never_forced(self):
+        """null, a malformed entry and a misspelled key: refused with and without --allow-deprecated, and the message
+        does not offer the flag."""
+        for changes, message in self.INVALID_MANIFESTS:
+            for extra in ((), ("--allow-deprecated",)):
+                with self.subTest(changes=changes, extra=extra):
+                    model = self.model_copy(self.models_root(), "Legacy", changes)
+                    result, docker_args, _ = self.run_build_script(model_path=model, extra=extra)
+                    self.assertNotEqual(0, result.returncode)
+                    self.assertIn(message, result.stderr)
+                    self.assertIn("not built, pushed or registered", result.stderr)
+                    self.assertNotIn("Give --allow-deprecated", result.stderr)
+                    self.assertNotIn("deployed anyway", result.stderr)
+                    self.assertIsNone(docker_args)
+
+    def test_a_manifest_that_is_not_json_is_not_built_even_with_name_and_version_given(self):
+        model = self.model_copy(self.models_root(), "Legacy", text='{"modelName": "Legacy", ')
+        for extra in (("1.6.4", "--name", "Legacy"), ("1.6.4", "--name", "Legacy", "--allow-deprecated")):
+            with self.subTest(extra):
+                result, docker_args, _ = self.run_build_script(model_path=model, extra=extra)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("Invalid JSON", result.stderr)
+                self.assertIsNone(docker_args)
+
+    def test_register_only_refuses_a_deprecated_model(self):
+        model = self.model_copy(self.models_root(), "Legacy", {"deprecated": self.GOOD_DEPRECATION})
+        result, docker_args, _ = self.run_build_script(model_path=model, extra=("--register-only",))
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Legacy is deprecated since 2026-12-29", result.stderr)
+        self.assertIsNone(docker_args)
+
     def test_the_legacy_cathef_is_refused(self):
         result, docker_args, _ = self.run_build_script(model_path=REPO_ROOT / "inference-models" / "CATH-EF")
         self.assertNotEqual(0, result.returncode)
-        self.assertIn("CATH-EF is deprecated (replaced by CathEF-CLIP)", result.stderr)
+        self.assertIn("CATH-EF is deprecated since 2026-12-29 (replaced by CathEF-CLIP)", result.stderr)
         self.assertIsNone(docker_args)
 
-    def test_all_skips_a_deprecated_model(self):
-        model = self.deprecated_copy({"since": "2026-12-29", "replacedBy": "Newer", "reason": "Replaced by Newer."})
-        environment = {"MODELS_ROOT": str(model.parent)}
-        result, docker_args, _ = self.run_all(environment)
+    def test_all_skips_a_deprecated_model_and_builds_the_others(self):
+        root = self.models_root()
+        self.model_copy(root, "Current")
+        self.model_copy(root, "Legacy", {"deprecated": self.GOOD_DEPRECATION})
+        result, builds = self.run_all(root)
+        self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("Skipping Legacy (deprecated", result.stderr)
-        self.assertIsNone(docker_args)
+        self.assertEqual([str(root / "Current")], [build[-1] for build in builds])
+        self.assertIn("Deployed: 1 (Current)", result.stdout)
+        self.assertIn("Skipped:  1 (Legacy)", result.stdout)
+        # Forced: both are built.
+        result, builds = self.run_all(root, "--allow-deprecated")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([str(root / "Current"), str(root / "Legacy")], [build[-1] for build in builds])
 
-    def run_all(self, extra_environment):
+    def test_all_fails_on_an_invalid_deprecation_instead_of_skipping_it(self):
+        for changes, message in self.INVALID_MANIFESTS:
+            for extra in ((), ("--allow-deprecated",)):
+                with self.subTest(changes=changes, extra=extra):
+                    root = self.models_root()
+                    self.model_copy(root, "Current")
+                    self.model_copy(root, "Broken", changes)
+                    self.model_copy(root, "Legacy", {"deprecated": self.GOOD_DEPRECATION})
+                    result, builds = self.run_all(root, *extra)
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(message, result.stderr)
+                    self.assertNotIn("Skipping Broken", result.stderr)
+                    self.assertIn("(Broken)", result.stderr)  # the Failed line of the summary
+                    built = [Path(build[-1]).name for build in builds]
+                    self.assertNotIn("Broken", built)
+                    self.assertIn("Current", built)  # the batch goes on with the other models
+
+    def test_all_reports_a_failing_model_beside_a_skipped_one(self):
+        root = self.models_root()
+        self.model_copy(root, "Legacy", {"deprecated": self.GOOD_DEPRECATION})
+        self.model_copy(root, "Unreadable", text="not json")
+        result, builds = self.run_all(root)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("Skipping Legacy (deprecated", result.stderr)
+        self.assertIn("Failed:   1 (Unreadable)", result.stderr)
+        self.assertEqual([], builds)
+
+    def run_all(self, models_root, *extra):
+        """--all --build-only over ``models_root``: the result and every `docker` call, in order."""
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         root = Path(temp_dir.name)
         fake_bin = root / "bin"
         fake_bin.mkdir()
-        docker_log = root / "docker.json"
+        docker_log = root / "docker.jsonl"
         fake_docker = fake_bin / "docker"
         fake_docker.write_text(
-            "#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
-            "Path(os.environ['FAKE_DOCKER_LOG']).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+            "#!/usr/bin/env python3\nimport json, os, sys\n"
+            "open(os.environ['FAKE_DOCKER_LOG'], 'a', encoding='utf-8').write(json.dumps(sys.argv[1:]) + '\\n')\n",
             encoding="utf-8",
         )
         fake_docker.chmod(0o755)
         env_file = root / ".env.deploy"
         env_file.write_text("DOCKERHUB_USER=heartwisehub\n", encoding="utf-8")
+        token_file = root / "hf_token.txt"
+        token_file.write_text("test-token\n", encoding="utf-8")
         environment = os.environ.copy()
         environment.update({"DEPLOY_ENV_FILE": str(env_file), "FAKE_DOCKER_LOG": str(docker_log),
-                            "PATH": f"{fake_bin}:{environment['PATH']}", **extra_environment})
-        result = subprocess.run([str(SCRIPT_PATH), "--all", "--build-only"], cwd=REPO_ROOT, env=environment,
-                                text=True, capture_output=True, check=False)
-        docker_args = json.loads(docker_log.read_text(encoding="utf-8")) if docker_log.exists() else None
-        return result, docker_args, None
+                            "PATH": f"{fake_bin}:{environment['PATH']}", "MODELS_ROOT": str(models_root)})
+        result = subprocess.run(
+            [str(SCRIPT_PATH), "--all", "--build-only", "--hf-token-file", str(token_file), *extra],
+            cwd=REPO_ROOT, env=environment, text=True, capture_output=True, check=False)
+        calls = [json.loads(line) for line in docker_log.read_text(encoding="utf-8").splitlines()] if docker_log.exists() else []
+        return result, [call for call in calls if call and call[0] == "build"]
 
 
 if __name__ == "__main__":

@@ -90,13 +90,10 @@ jobs:
                   file=sys.stderr,
               )
               raise SystemExit(1)
-          if "deprecated" in manifest:
-              print(
-                  "Deprecated model (data/model_info.json has \"deprecated\") is not published or registered by this workflow",
-                  file=sys.stderr,
-              )
-              raise SystemExit(1)
           PY
+          # One validation for every tool (scripts/model_deprecation.py): a deprecated model, a null or malformed
+          # entry and a misspelled key are all refused here, before any credential is used and on the recovery path.
+          python3 scripts/model_deprecation.py "$MODEL_DIRECTORY" --refuse-deprecated
 
       - name: Resolve approved image repository
         shell: bash

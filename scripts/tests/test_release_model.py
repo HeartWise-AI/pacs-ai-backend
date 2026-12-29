@@ -874,9 +874,11 @@ class ReleaseModelTests(unittest.TestCase):
         self.assertIn("catalog_recovery_run_id:", workflow)
         # A deprecated model is refused before the registry login, on the recovery path too, and nothing forces it.
         self.assertNotIn("allow-deprecated", workflow)
-        self.assertIn('if "deprecated" in manifest:', workflow)
-        self.assertLess(workflow.index('if "deprecated" in manifest:'), workflow.index("docker login"))
-        self.assertLess(workflow.index('if "deprecated" in manifest:'), workflow.index("Validate existing release evidence"))
+        guard = 'python3 scripts/model_deprecation.py "$MODEL_DIRECTORY" --refuse-deprecated'
+        self.assertEqual(1, workflow.count(guard))
+        self.assertNotIn('"deprecated" in manifest', workflow)  # no second implementation of the check
+        for later in ("docker login", "Validate existing release evidence", "Validate catalog credentials"):
+            self.assertLess(workflow.index(guard), workflow.index(later), later)
         self.assertIn("catalog_recovery_run_attempt:", workflow)
         self.assertIn("actions: read", workflow)
         self.assertIn("group: pacs-model-release-approved", workflow)

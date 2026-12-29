@@ -20,13 +20,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 try:
-    from scripts import report_chain, same_outputs
+    from scripts import model_deprecation, report_chain, same_outputs
     from scripts.model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
         resolve_image_repository,
     )
 except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, to sys.path.
+    import model_deprecation
     import report_chain
     import same_outputs
     from model_image_repository import (
@@ -258,49 +259,15 @@ def refuse_local_only_manifest(manifest: Mapping[str, Any]) -> None:
         raise ReleaseError('releaseChannel must be "local" when set')
 
 
-DEPRECATED_FIELD = "deprecated"
-DEPRECATED_KEYS = ("since", "replacedBy", "reason")
-_DEPRECATED_SINCE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-
-
-def misspelled_deprecation_keys(manifest: Mapping[str, Any]) -> list[str]:
-    """Top-level manifest keys that look like ``deprecated`` and are not it: read as "current" otherwise."""
-    return sorted(
-        str(key) for key in manifest
-        if key != DEPRECATED_FIELD and isinstance(key, str) and "deprecat" in key.lower()
-    )
+DEPRECATED_FIELD = model_deprecation.DEPRECATED_FIELD
 
 
 def deprecation_entry(manifest: Mapping[str, Any]) -> dict[str, str] | None:
-    """The ``deprecated`` entry of a manifest, checked: {since: YYYY-MM-DD, replacedBy, reason}. None when the key is
-    absent (a current model). A key that is present is never "current": null, true or a malformed entry is an error."""
-    misspelled = misspelled_deprecation_keys(manifest)
-    if misspelled:
-        raise ReleaseError(f"{', '.join(misspelled)}: not a manifest key; the key is {DEPRECATED_FIELD}")
-    if DEPRECATED_FIELD not in manifest:
-        return None
-    entry = manifest[DEPRECATED_FIELD]
-    if not isinstance(entry, dict):
-        raise ReleaseError(
-            f"{DEPRECATED_FIELD} must be an object with {', '.join(DEPRECATED_KEYS)}; leave it out (not null) for a current model"
-        )
-    unknown = sorted(str(key) for key in set(entry) - set(DEPRECATED_KEYS))
-    if unknown:
-        raise ReleaseError(f"{DEPRECATED_FIELD} has unknown keys: {', '.join(unknown)}")
-    for key in DEPRECATED_KEYS:
-        value = entry.get(key)
-        if not isinstance(value, str) or not value or value.strip() != value:
-            raise ReleaseError(f"{DEPRECATED_FIELD}.{key} must be a non-empty text")
-    since = entry["since"]
+    """The checked ``deprecated`` entry of a manifest (scripts/model_deprecation.py), or None for a current model."""
     try:
-        valid = bool(_DEPRECATED_SINCE.fullmatch(since)) and bool(datetime.strptime(since, "%Y-%m-%d"))
-    except ValueError:
-        valid = False
-    if not valid:
-        raise ReleaseError(f"{DEPRECATED_FIELD}.since must be a date written YYYY-MM-DD, got {since!r}")
-    if entry["replacedBy"] in (manifest.get("modelName"), manifest.get("modelId")):
-        raise ReleaseError(f"{DEPRECATED_FIELD}.replacedBy names the model itself")
-    return dict(entry)
+        return model_deprecation.deprecation_entry(manifest)
+    except model_deprecation.DeprecationError as exc:
+        raise ReleaseError(str(exc)) from exc
 
 
 def refuse_deprecated_model(model_dir: Path, allow_deprecated: bool = False) -> str | None:
