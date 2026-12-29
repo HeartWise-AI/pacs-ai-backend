@@ -33,7 +33,7 @@ inference-models/<ModelName>/
   download_model.py   # snapshot_download(repo_id=…) — YOU set this model's HF repo_id
   data/
     model_info.json   # PACS-AI UI/ingestion contract  ← drives upload rules + Step-2 page
-    model_facts.json  # {"en": "...model card text...", "automaticRunLabels": [...], "qc": {...input QC policy, see pacs-ai-model-deployment "Input contract and QC"}}
+    model_facts.json  # {"en": "...model card text...", "automaticRunLabels": [...], "input_requirements": {"partial_exam": {"minimum_series": N, ...}} (absent = needs the whole exam), "qc": {...input QC policy, see pacs-ai-model-deployment "Input contract and QC"}}
   models/
     config.json       # architecture + checkpoint filename + normalization  ← YOU write
     class_mapping.json# head → {head_dim, task, name, threshold?, min?, max?}  ← YOU write
@@ -182,6 +182,7 @@ zero-padding content must shift the logit by **exactly 0.0**.
 - [ ] `dataset_mean`/`dataset_std` match training (per model).
 - [ ] `dicomUploadMax` == `num_videos`; `dicomUploadMin` is usually `1`; head names match checkpoint.
 - [ ] SeriesTime sort happens in `logic.py`.
+- [ ] `input_requirements.partial_exam` is declared in `data/model_facts.json` (CathEF models: 2 left coronary series; checked against how `logic.py` chooses its series), or the README says why the model needs the whole exam. Absent means the model waits for the complete exam. Declare it only for a model that is safe on a subset: it filters or requires its views itself and never reports an unfilmed side or structure as normal (DeepCoro_CLIP generic, DeepCORO-SYNTAX and DeepCORO-SCAD are not: they need the whole exam).
 - [ ] `model_path` matches the `.pt` in the HF repo; weights gated behind `hf_token`.
 - [ ] Official image built after merge from the intended `master` commit (deployment skew hides config fixes).
 - [ ] Protected workflow recorded matching runtime provenance, OCI labels, and immutable registry digest.

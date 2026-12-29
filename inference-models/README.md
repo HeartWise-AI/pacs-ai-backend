@@ -42,6 +42,68 @@ Labels are free text, 1–40 characters. A model image released before this key 
 `DIAGNOSTIC` for angiogram models and no label otherwise, so the key takes effect only once the image
 is rebuilt and released (`scripts/verify-model.py` checks the key).
 
+`input_requirements.partial_exam` says when the model may start on an exam that is still arriving
+(owner's decision, 2026-12-29). api-pacs reads it:
+
+```json
+"input_requirements": {
+  "partial_exam": {
+    "minimum_series": 4,
+    "eligible_views": ["Left Coronary", "Right Coronary"],
+    "timeout_seconds": 300,
+    "minimum_series_after_timeout": 1
+  }
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `minimum_series` | whole number, 1 to 50, required | The smallest number of fully stored eligible series with which the model may run before the whole exam has arrived. A series counts once all its images are stored. For an angiogram a series is one filmed run; for an echocardiogram, one clip. |
+| `eligible_views` | list of view labels, optional | The views that count towards the minimum. Absent: any series of the model's input modality counts. |
+| `timeout_seconds` | whole number, 60 to 3600, optional | How long to wait for `minimum_series` before the smaller number below is enough. Given with `minimum_series_after_timeout` or not at all. |
+| `minimum_series_after_timeout` | whole number, 1 to `minimum_series` - 1, optional | The number of eligible series that is enough after the wait. Given with `timeout_seconds` or not at all. |
+
+- **Absent `partial_exam`:** the model waits for the whole exam. This is the default, and the right
+  choice for a model whose answer is only meaningful on the complete exam (an echo report) or that
+  reads a single image, an ECG, a structured report or the results of other models.
+- **View labels** are those of the two view classifiers, read from their class mappings, and all the
+  labels of one model come from one classifier. Angiogram
+  (`DeepCoro_CLIP/procedure_view_classifier/models/class_mapping.json`, `main_structure`):
+  `Left Coronary`, `Right Coronary`, `Other`, `Graft`, `Catheter`, `Femoral`, `LV`, `TAVR`, `Aorta`,
+  `Radial`, `TEE probe`, `Pigtail`. Echocardiogram (`ECHO-PRIME/view_classifier/models/class_mapping.json`):
+  `A4C`, `A2C`, `PLAX`, `PSAX` and the 16 other labels of that file. Spelling and capitals count.
+- **Who may declare it:** only a model that is safe on a subset of the exam. It filters or requires
+  its views itself, and it never reports a side or a structure that was not filmed yet as normal.
+  A model that scores both coronary arteries without checking that both were filmed needs the whole
+  exam.
+- **Refused by `scripts/verify-model.py`:** `0`, a negative number, `2.0`, `"2"`, `true`, a number out
+  of range, an unknown key under `input_requirements` or `partial_exam`, a misspelled or misplaced
+  block (`inputRequirements`, a top-level `partial_exam` or `minimum_series`), `null`, an unknown or
+  repeated view label, an empty `eligible_views`, `timeout_seconds` without
+  `minimum_series_after_timeout` or the reverse, a `minimum_series_after_timeout` that is not below
+  `minimum_series`, and `input_requirements` without `partial_exam`. A misspelled key would otherwise
+  mean "the whole exam" without anyone noticing.
+- **Compared with the model:** `eligible_views` are labels of the classifier of the model's modality
+  (`supportedDicomModalities`: XA angiogram, US echocardiogram). When the facts have
+  `qc.requiredViews`, `eligible_views` is given and among them. `minimum_series` is not above
+  `dicomUploadMax` or `qc.maxSeries`.
+- **What it is not:** it does not change which series the model reads, how many it reads at most
+  (`dicomUploadMax`, `qc.maxSeries`) or which views it accepts (`qc.requiredViews`). It only says when
+  the model may start.
+- **Values today:** CathEF (1.6.4) and CathEF-CLIP (1.0.8): 2 left coronary series; both read left
+  coronary views only. DeepCORO-JEPA gets 4 left or right coronary series, or 1 after 300 seconds,
+  with its 2.3.1 release. Every other model has no `partial_exam` and waits for the whole exam.
+  DeepCoro_CLIP generic, DeepCORO-SYNTAX and DeepCORO-SCAD wait on purpose: none checks the coronary
+  side, so an early start on one side would report the unfilmed side as normal or give a SYNTAX
+  rule-out. They would need a per-side minimum in this contract and a model that masks the unfilmed
+  side.
+- api-pacs reads the block in its exam completeness gate, which ships separately. Until it is live
+  the block changes nothing.
+- The facts are part of the image: a value takes effect once the image is rebuilt and released under
+  a new patch version. `verify-model.py source` validates the block; the `image` and `container` modes
+  check that the container serves the block of its source (`runtime-input-requirements`), and
+  `scripts/release-model.py` refuses to publish an image that does not.
+
 **`data/model_info.json`** — `modelId/modelName/modality`, upload bounds, `supportedOutputModes`, feedback
 questionnaires, **`supportedAdditionalMetadata`**, and immutable model provenance when the artifact has
 been pinned. See the [model provenance contract](../docs/model-provenance-contract.md); omit provenance for

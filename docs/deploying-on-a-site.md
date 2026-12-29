@@ -142,7 +142,8 @@ Do all of these. `COMPLETED` alone does not show that the model answers.
    ```
 
    It compares the name, version and provenance (source revision, weights hash) with the catalog entry that was
-   deployed, checks the idle timeout and resources, and that the report renders the model's example bare and as the
+   deployed, checks the idle timeout and resources, that it serves the start rule of its source (`runtime-input-requirements`: `input_requirements.partial_exam`,
+   or none), and that the report renders the model's example bare and as the
    platform stores it. It loads no weights. `report-chain` says `SKIP ... NOT CHECKED` for an image whose source has no
    documented report example yet; step 3.6 then decides. For an image that is not in the catalog, give `--source-revision <commit>`
    instead. `same-outputs: SKIP` means that the model declares the same results as an earlier version

@@ -381,19 +381,185 @@ def validate_shared_helpers(directory: Path) -> str:
 
 AUTOMATIC_RUN_LABELS_FACT = "automaticRunLabels"
 RUN_LABEL_MAX_LENGTH = 40
+INPUT_REQUIREMENTS_FACT = "input_requirements"
+PARTIAL_EXAM_FACT = "partial_exam"
+PARTIAL_EXAM_KEYS = ("minimum_series", "eligible_views", "timeout_seconds", "minimum_series_after_timeout")
+MINIMUM_SERIES_RANGE = (1, 50)
+PARTIAL_EXAM_TIMEOUT_RANGE = (60, 3600)
+# The view labels are those of the two view classifiers, read from their class mappings: a label that no classifier
+# gives would never match a series.
+VIEW_LABEL_SOURCES = {
+    "angiogram": ("DeepCoro_CLIP/procedure_view_classifier/models/class_mapping.json", "main_structure", "keys"),
+    "echocardiogram": ("ECHO-PRIME/view_classifier/models/class_mapping.json", None, "values"),
+}
+
+
+def view_labels() -> dict[str, tuple[str, ...]]:
+    """The labels of each view classifier, by modality, in the order of its class mapping."""
+    labels = {}
+    for modality, (relative, key, side) in VIEW_LABEL_SOURCES.items():
+        mapping = load_json_object(MODEL_ROOT / relative)
+        mapping = mapping[key] if key else mapping
+        labels[modality] = tuple(mapping if side == "keys" else mapping.values())
+    return labels
+
+
+def _whole_number(value: Any, low: int, high: int) -> bool:
+    # bool is an int in Python, and 2.0 is not a whole number in JSON terms: both are refused.
+    return type(value) is int and low <= value <= high
+
+
+# Which view classifier labels the series of a DICOM modality.
+VIEW_CLASSIFIER_OF_MODALITY = {"XA": "angiogram", "US": "echocardiogram"}
+# Top-level facts keys that are a misspelling or a misplacement of the block: without this check they would mean
+# "the whole exam" and nobody would notice.
+_PARTIAL_EXAM_NAMES = {name.replace("_", "") for name in (INPUT_REQUIREMENTS_FACT, PARTIAL_EXAM_FACT, *PARTIAL_EXAM_KEYS)}
+
+
+def _misplaced_partial_exam_keys(facts: dict) -> list[str]:
+    return sorted(
+        key for key in facts
+        if isinstance(key, str) and key != INPUT_REQUIREMENTS_FACT
+        and key.replace("_", "").replace("-", "").lower() in _PARTIAL_EXAM_NAMES
+    )
+
+
+def validate_partial_exam(facts: dict, manifest: dict | None = None) -> str:
+    """``input_requirements.partial_exam``: when the model may start on an exam that is still arriving.
+
+    - ``minimum_series`` (required): the smallest number of fully stored eligible series with which api-pacs may
+      start the model before the whole exam has arrived. A whole number from 1 to 50.
+    - ``eligible_views``: the view labels a series must have to count, taken from one view classifier. Absent: any
+      series of the model's input modality counts.
+    - ``timeout_seconds`` (60 to 3600) and ``minimum_series_after_timeout`` (1 to ``minimum_series`` - 1): given
+      together or not at all. After that wait, the smaller number is enough.
+
+    A model without ``partial_exam`` waits for the whole exam.
+
+    ``manifest`` (``data/model_info.json``), when given, is compared with the block: the views are those of the
+    classifier of the model's modality and among ``qc.requiredViews`` when the model has them, and the minimum is
+    not above the number of series the model reads (``dicomUploadMax``, ``qc.maxSeries``).
+    """
+    misplaced = _misplaced_partial_exam_keys(facts)
+    require(
+        not misplaced,
+        f"{', '.join(misplaced)}: not a facts key. The block is {INPUT_REQUIREMENTS_FACT}.{PARTIAL_EXAM_FACT}, "
+        "spelled exactly so, at the top level of the facts",
+    )
+    if INPUT_REQUIREMENTS_FACT not in facts:
+        return "it waits for the whole exam"
+    name = f"{INPUT_REQUIREMENTS_FACT}.{PARTIAL_EXAM_FACT}"
+    requirements = facts[INPUT_REQUIREMENTS_FACT]
+    require(
+        isinstance(requirements, dict),
+        f"{INPUT_REQUIREMENTS_FACT} must be an object; leave it out (not null) for a model that needs the whole exam",
+    )
+    unknown = sorted(str(key) for key in set(requirements) - {PARTIAL_EXAM_FACT})
+    require(not unknown, f"{INPUT_REQUIREMENTS_FACT} has unknown keys: {', '.join(unknown)}")
+    require(
+        PARTIAL_EXAM_FACT in requirements,
+        f"{INPUT_REQUIREMENTS_FACT} must give {PARTIAL_EXAM_FACT}; "
+        f"leave {INPUT_REQUIREMENTS_FACT} out for a model that needs the whole exam",
+    )
+    rule = requirements[PARTIAL_EXAM_FACT]
+    require(isinstance(rule, dict), f"{name} must be an object")
+    unknown = sorted(str(key) for key in set(rule) - set(PARTIAL_EXAM_KEYS))
+    require(not unknown, f"{name} has unknown keys: {', '.join(unknown)}")
+    require("minimum_series" in rule, f"{name} must give minimum_series")
+    low, high = MINIMUM_SERIES_RANGE
+    minimum = rule["minimum_series"]
+    require(
+        _whole_number(minimum, low, high),
+        f"{name}.minimum_series must be a whole number from {low} to {high}, got {minimum!r}",
+    )
+    said = [f"it may start once {minimum} series of the exam are stored"]
+    classifier = None
+    if "eligible_views" in rule:
+        views = rule["eligible_views"]
+        require(
+            isinstance(views, list) and views and all(isinstance(view, str) for view in views),
+            f"{name}.eligible_views must be a list of view labels with at least one; leave it out to count any series",
+        )
+        require(len(set(views)) == len(views), f"{name}.eligible_views repeats a label")
+        known = view_labels()
+        classifier = next((modality for modality, labels in known.items() if set(views) <= set(labels)), None)
+        require(
+            classifier is not None,
+            f"{name}.eligible_views {views!r} are not the labels of one view classifier: "
+            + "; ".join(f"{modality}: {', '.join(labels)}" for modality, labels in known.items()),
+        )
+        said.append(f"counting the views {', '.join(views)}")
+    timed = [key for key in ("timeout_seconds", "minimum_series_after_timeout") if key in rule]
+    require(
+        len(timed) != 1,
+        f"{name}: timeout_seconds and minimum_series_after_timeout go together; {timed and timed[0]} is alone",
+    )
+    if timed:
+        short, long = PARTIAL_EXAM_TIMEOUT_RANGE
+        timeout, after = rule["timeout_seconds"], rule["minimum_series_after_timeout"]
+        require(
+            _whole_number(timeout, short, long),
+            f"{name}.timeout_seconds must be a whole number from {short} to {long}, got {timeout!r}",
+        )
+        require(
+            _whole_number(after, low, minimum - 1),
+            f"{name}.minimum_series_after_timeout must be a whole number from {low} to less than minimum_series "
+            f"({minimum}), got {after!r}",
+        )
+        said.append(f"or {after} after {timeout} seconds")
+    if manifest is not None:
+        _check_partial_exam_against_the_model(name, rule, classifier, manifest, facts.get("qc"))
+    return ", ".join(said)
+
+
+def _check_partial_exam_against_the_model(
+    name: str, rule: dict, classifier: str | None, manifest: dict, qc: Any
+) -> None:
+    """The block agrees with what the model reads (``data/model_info.json`` and the ``qc`` policy of its facts)."""
+    views = rule.get("eligible_views")
+    modalities = manifest.get("supportedDicomModalities")
+    modalities = modalities if isinstance(modalities, list) else []
+    if views is not None:
+        expected = {VIEW_CLASSIFIER_OF_MODALITY[m] for m in modalities if m in VIEW_CLASSIFIER_OF_MODALITY}
+        require(
+            classifier in expected,
+            f"{name}.eligible_views are {classifier} view labels, but the model reads {', '.join(map(str, modalities)) or 'no modality'}: "
+            "no series of the model would ever count",
+        )
+    qc = qc if isinstance(qc, dict) else {}
+    required = qc.get("requiredViews")
+    if isinstance(required, list) and required:
+        require(
+            views is not None and set(views) <= set(required),
+            f"{name}.eligible_views must be given and be among qc.requiredViews ({', '.join(map(str, required))}): "
+            "a series the input QC refuses must not count towards the start",
+        )
+    limits = {"dicomUploadMax": manifest.get("dicomUploadMax"), "qc.maxSeries": qc.get("maxSeries")}
+    for label, limit in limits.items():
+        if type(limit) is int:
+            require(
+                rule["minimum_series"] <= limit,
+                f"{name}.minimum_series ({rule['minimum_series']}) is above {label} ({limit}), the most series the model reads",
+            )
 
 
 def validate_model_facts(directory: Path) -> str:
-    """Optional top-level facts read by study-service (PACS-447).
+    """Optional top-level facts read by the platform.
 
-    ``automaticRunLabels`` names the labels study-service puts on every automatic
+    ``automaticRunLabels`` (PACS-447, read by study-service) names the labels put on every automatic
     (ingestion) run of the model, for example ["DIAGNOSTIC"]; [] means none. A
     model without the field gets DIAGNOSTIC when it reads angiograms and no
     label otherwise.
+
+    ``input_requirements.partial_exam`` (read by api-pacs): see :func:`validate_partial_exam`.
     """
     facts = load_json_object(directory / "data" / "model_facts.json")
+    manifest_path = directory / "data" / "model_info.json"
+    start = validate_partial_exam(facts, load_json_object(manifest_path) if manifest_path.exists() else None)
     if AUTOMATIC_RUN_LABELS_FACT not in facts:
-        raise SkipCheck(f"No {AUTOMATIC_RUN_LABELS_FACT}: study-service applies its modality default")
+        if INPUT_REQUIREMENTS_FACT in facts:
+            return f"No {AUTOMATIC_RUN_LABELS_FACT}: study-service applies its modality default; {start}"
+        raise SkipCheck(f"No {AUTOMATIC_RUN_LABELS_FACT}: study-service applies its modality default; {start}")
     labels = facts[AUTOMATIC_RUN_LABELS_FACT]
     require(isinstance(labels, list), f"{AUTOMATIC_RUN_LABELS_FACT} must be a list of labels")
     keys = set()
@@ -407,7 +573,7 @@ def validate_model_facts(directory: Path) -> str:
         )
         require(label.casefold() not in keys, f"{AUTOMATIC_RUN_LABELS_FACT} repeats {label!r}")
         keys.add(label.casefold())
-    return f"Automatic runs are labelled {labels or 'with nothing'}"
+    return f"Automatic runs are labelled {labels or 'with nothing'}; {start}"
 
 
 def validate_openapi(directory: Path) -> str:
@@ -615,6 +781,12 @@ def served_model_checks(
             raise SkipCheck(NO_REPORT)
         return detail
 
+    def verify_input_requirements() -> str:
+        require(base_url is not None, "The container did not start or did not serve model-facts")
+        source = load_json_object(directory / "data" / "model_facts.json")
+        validate_partial_exam(source, load_json_object(directory / "data" / "model_info.json"))
+        return report_chain.check_input_requirements(report_chain.served_model_facts(base_url), source)
+
     identity = check_result("runtime-identity", verify_identity)
     provenance = (
         check_result("runtime-provenance", verify_provenance)
@@ -625,6 +797,7 @@ def served_model_checks(
         identity,
         provenance,
         check_result("runtime-resources", verify_resources),
+        check_result("runtime-input-requirements", verify_input_requirements),
         check_result("report-chain", verify_report),
     ]
 

@@ -160,6 +160,31 @@ def served_model_info(base_url: str) -> dict[str, Any]:
     return answer["data"]
 
 
+def served_model_facts(base_url: str) -> dict[str, Any]:
+    status, answer = _request(f"{base_url}/inference/model-facts")
+    if status != 200 or not isinstance(answer.get("data"), dict):
+        raise ReportChainError(f"/inference/model-facts answered HTTP {status}")
+    return answer["data"]
+
+
+def check_input_requirements(served: dict[str, Any], source: dict[str, Any]) -> str:
+    """The container serves the start rule of its source (``input_requirements.partial_exam``, read by api-pacs). A
+    container that lost the block waits for the whole exam; one that gained or changed it starts on other series, more
+    or fewer, than released. A served ``null`` is not an omitted key."""
+    key = "input_requirements"
+    if (key in served) != (key in source):
+        raise ReportChainError(
+            f"/inference/model-facts: {key} is {'served' if key in served else 'not served'}, "
+            f"and the model's source {'has' if key in source else 'does not have'} it")
+    if key not in source:
+        return "No input_requirements.partial_exam: the model waits for the whole exam"
+    # Compared as JSON text: in Python 2 == 2.0, and the block takes whole numbers only.
+    if json.dumps(served[key], sort_keys=True) != json.dumps(source[key], sort_keys=True):
+        raise ReportChainError(
+            f"/inference/model-facts: {key} is {served[key]!r}, the model's source has {source[key]!r}")
+    return f"input_requirements is served as released: {source[key]!r}"
+
+
 def check_identity(info: dict[str, Any], expected: dict[str, Any]) -> str:
     """The container is the expected build. `expected` has the modelId, modelName, version and provenance of the
     release metadata or of the catalog entry; a value that is missing there is an error, not a skipped comparison."""

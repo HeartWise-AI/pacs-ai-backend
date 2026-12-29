@@ -53,6 +53,15 @@ python3 -m unittest scripts.tests.test_report_chain
 
 It passes what predict writes through the keys study-service adds and the api-pacs filter into the model's own report code, without a language and with `?language=en` and `fr`. A failure means stored results of this model show "The report could not be rendered". Fix the model or the filter; do not remove the key from `inference-models/tests/report_chain/platform_result_keys.json`.
 
+For a PR that adds or changes `input_requirements.partial_exam`, the verifier checks the form of the block and that it agrees with `data/model_info.json` and `qc` (views of the model's modality and among `qc.requiredViews`, minimum not above the series the model reads). It cannot tell whether the model is safe on a subset. Answer these by reading `logic.py` and the report code, and fail the review on any "no":
+
+- [ ] Does the model filter or require its views itself (it does not trust the caller to send only the right series)?
+- [ ] Run on the minimum only (for example left coronary runs and no right run): is every side or structure that was not filmed left out or marked "not imaged", and never reported as normal, 0 % or a rule-out?
+- [ ] Are `eligible_views` exactly the views the model reads, so that a series that counts is a series it uses?
+- [ ] Is there a test in the model's folder that runs it on such a subset and reads the report?
+
+A model that fails one of these keeps no block and waits for the whole exam (DeepCoro_CLIP generic, DeepCORO-SYNTAX and DeepCORO-SCAD today: none checks the coronary side).
+
 For a PR that adds or changes text a clinician reads, also go through the review checklist of `../no-ai-slop-models/SKILL.md`. The verifier does not read wording.
 
 ## Image verification
@@ -65,7 +74,7 @@ python3 scripts/verify-model.py image inference-models/<ModelName> \
   --json model-verification-evidence.json
 ```
 
-Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. On that container it also runs the three checks of `container` mode below. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
+Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. On that container it also runs the checks of `container` mode below. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
 
 When the manifest declares `provenance.sameOutputsAs`, a `same-outputs` check pulls that earlier release too and requires identical network code, packages and model files and exactly equal JSON results (`inference-models/README.md`, "A release that changes only the report"). It runs both images on the CPU and can take many minutes. In `container` mode this check is a `SKIP`.
 
@@ -79,6 +88,7 @@ python3 scripts/verify-model.py container inference-models/<ModelName> --url htt
 - `runtime-identity`: the model ID, name, version and all provenance fields equal the catalog entry (an entry of `GET /api/v1/inference/model/<id>/versions`), or the manifest with the given source revision. Without either argument it fails for a model with provenance.
 - `runtime-provenance`: `SKIP` for a model with `releaseChannel: "local"`, which declares none (a released model without provenance fails): only its name and version were compared, so check the image ID by hand.
 - `runtime-resources`: the idle timeout and GPU resources are declared and equal the manifest.
+- `runtime-input-requirements`: `/inference/model-facts` serves the `input_requirements` of the model's source (`partial_exam`: the eligible series with which the model may start on an exam that is still arriving). A container that lost the block waits for the whole exam; one that gained or changed it starts on other series than released. Both fail, and so does a served `null`. `scripts/release-model.py` runs the same comparison before it publishes an image.
 - `report-chain`: the report endpoint renders the model's example bare and with the platform's keys through the api filter, to the same HTML. `SKIP` when the model neither declares nor serves a report; one without the other fails.
 
 Use an up-to-date checkout, also for an older image: the source (manifest, report example) is read at the revision the image was built from, so that commit must be in the clone. An older source without a report example gives `report-chain: SKIP ... NOT CHECKED`; open a report in the viewer. The requests load no weights.
