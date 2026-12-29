@@ -1,4 +1,4 @@
-"""DeepCORO-JEPA 2.3.0, model v26 (average of v16, v17 and v19): the second mask decoder, the v26 display files and thresholds,
+"""DeepCORO-JEPA 2.3.1, model v26 (average of v16, v17 and v19): the second mask decoder, the v26 display files and thresholds,
 and results of v19 that keep their own. Invented values; no weights are read."""
 from __future__ import annotations
 
@@ -158,3 +158,14 @@ def test_the_lower_memory_model_gives_the_same_outputs_in_one_encoder_call_per_p
     assert len(calls) == b["encoder_passes"] == a["encoder_passes"]
     for key in ("severity", "binary_logits", "mask_logits", "mask_fractions"):
         assert torch.allclose(a[key].float(), b[key].float(), atol=1e-3, rtol=1e-3), key
+
+
+def test_the_gpu_cache_limit_is_a_share_of_the_card(monkeypatch):
+    import logic
+    seen = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", seen.append)
+    for total_mib in (22000, 8000):
+        monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _, t=total_mib: type("P", (), {"total_memory": t * 2**20}))
+        logic.limit_gpu_cache()
+    assert seen == [logic.GPU_RESERVED_LIMIT_MIB / 22000, 1.0]

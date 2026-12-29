@@ -8,7 +8,7 @@
       "name": "HeartWise AI",
       "email": "hello@heartwise.ai"
     },
-    "version": "2.3.0"
+    "version": "2.3.1"
   },
   "servers": [
     {
@@ -995,7 +995,7 @@
                   "message": "Report rendered",
                   "data": {
                     "htmlBase64": "PCFkb2N0eXBlIGh0bWw+...",
-                    "modelVersion": "2.3.0",
+                    "modelVersion": "2.3.1",
                     "reportModelVersion": "v13-cal1"
                   }
                 }
@@ -1082,7 +1082,7 @@
                     "domainName": "Cardiology",
                     "stage": "ai_inference",
                     "modality": "Angiogram",
-                    "version": "2.3.0",
+                    "version": "2.3.1",
                     "provenance": {
                       "sourceRepository": "HeartWise-AI/pacs-ai-backend",
                       "sourceRevision": null,
@@ -1094,7 +1094,7 @@
                     "resources": {
                       "gpuRequired": true,
                       "residentMemoryMiB": 1700,
-                      "peakMemoryMiB": 12500,
+                      "peakMemoryMiB": 11600,
                       "maxConcurrentInferences": 1,
                       "idleTimeoutSeconds": 600
                     },
@@ -1289,10 +1289,10 @@
                     "en": {
                       "Summary": {
                         "Name": "DeepCORO-JEPA",
-                        "Description": "One EchoJEPA video encoder (ViT-L) that segments the coronary tree into 26 SYNTAX classes itself and, from up to 12 diagnostic coronary angiography runs per study, predicts for each coronary segment the % diameter stenosis, the probability of a significant lesion, the probabilities of calcification, thrombus and chronic total occlusion (CTO) and, from model v19, the probability that the segment is 100% occluded (shown as \"100% (occluded)\" on the 12 epicardial segments above a validation threshold) and the probability that a stent is visible (annotation only); plus LAD FFR and iFR (proximal and mid LAD, value and probability of an abnormal result), study-level lesion probabilities and the coronary dominance. 17 segments are supported: the posterior left ventricular branch (lvp) has no training target, so its values are returned for compatibility but are not meaningful, never raise a flag and are never displayed. When the caller sends the view label of each run, the segments of a coronary side with no run are returned as not assessed. The encoder runs at most twice per study: full views at 224 px, then up to 4 tracked 320 px crops per segment. Version 2.3.0 serves model v26: the equal-weight average of three trained models (v16, v17 and v19) in one set of weights, with two mask decoders on one encoder: mask_decoder (trained on 9,590 images) places and weights the crops, mask_decoder_views (that of the averaged model) weights the full views. It met its pre-registered release rule on the test set. Earlier working name: DeepCORO-Integrated.",
+                        "Description": "One EchoJEPA video encoder (ViT-L) that segments the coronary tree into 26 SYNTAX classes itself and, from up to 12 diagnostic coronary angiography runs per study, predicts for each coronary segment the % diameter stenosis, the probability of a significant lesion, the probabilities of calcification, thrombus and chronic total occlusion (CTO) and, from model v19, the probability that the segment is 100% occluded (shown as \"100% (occluded)\" on the 12 epicardial segments above a validation threshold) and the probability that a stent is visible (annotation only); plus LAD FFR and iFR (proximal and mid LAD, value and probability of an abnormal result), study-level lesion probabilities and the coronary dominance. 17 segments are supported: the posterior left ventricular branch (lvp) has no training target, so its values are returned for compatibility but are not meaningful, never raise a flag and are never displayed. When the caller sends the view label of each run, the segments of a coronary side with no run are returned as not assessed. The encoder runs at most twice per study: full views at 224 px, then up to 4 tracked 320 px crops per segment. Version 2.3.1 serves model v26: the equal-weight average of three trained models (v16, v17 and v19) in one set of weights, with two mask decoders on one encoder: mask_decoder (trained on 9,590 images) places and weights the crops, mask_decoder_views (that of the averaged model) weights the full views. It met its pre-registered release rule on the test set. Earlier working name: DeepCORO-Integrated.",
                         "Developed_by": "HeartWise.AI / MHI",
                         "Development_period": "2025-2026",
-                        "Version": "2.3.0",
+                        "Version": "2.3.1",
                         "Model_version": "v26",
                         "Training_run": "Weights & Biases release run r3nr35vg of project mhi_ai/deepcoro-segmentation: https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/r3nr35vg (an average of trained models: no training run of its own; the v19 parent is run 78768630)"
                       },
@@ -1334,6 +1334,7 @@
                         "Comparison_with_v19": "Model v26 replaces v19 (v20 to v25 were never deployed). On the same 2,148 test studies, v26 minus v19: macro AUROC +0.010 (0.006 to 0.015), mean r +0.012 (0.003 to 0.021), pressure AUROC +0.016 (-0.017 to 0.050), CTO AUPRC +0.012 (-0.009 to 0.033), calcification AUPRC +0.013 (0.002 to 0.026), thrombus AUPRC +0.011 (-0.027 to 0.056). Every shown segment has the same or a higher severe-stenosis AUROC except the mid LCx (0.899 against 0.904, not significant); proximal and mid RCA, PDA, left main, mid LAD and proximal LCx are higher with a 95% interval above 0. Severe lesions shown at or above 70% (left main 50%): 59.5% against 56.9%, false displays 3.8% against 3.7%."
                       },
                       "Changelogs": {
+                        "2.3.1": "2026-12-29: same model (v26), weights, thresholds, display and rules as 2.3.0; every output number is identical (42,500 numbers of 250 validation studies, same GPU). The report quotes the FFR/iFR test AUROC of the model that made the result (v26 0.68; the 2.3.0 report also printed 0.71, the value of v19). Lower GPU memory: 11,446 MiB for the whole process on exams of 12 runs (22,226 before; this image's PyTorch, development server), reserved memory limited to 11,000 MiB, declared peak 11,600 MiB.",
                         "2.3.0": "2026-12-29: serves model v26 (Hugging Face heartwise/DeepCORO_JEPA@d06e888, branch v26, tag v26.1; weights 8e7ffaf6...2a05) instead of v19. One set of weights and still at most two encoder passes: the equal-weight average of v16, v17 and v19 with two mask decoders: mask_decoder places and weights the crops, mask_decoder_views weights the full views. It met its pre-registered release rule on the test set. New thresholds, display mapping (cal2), severe display thresholds (ppv50-2) and chance calibration (cir2), all fitted on validation; 100% (occluded) from 0.45 (was 0.50) and thrombus from 0.25 (was 0.40), chosen by the principal investigator on validation. Same request, same keys, same rules of the report and of the final reading (fr9) as 2.2.14. Results stored by earlier versions keep the mapping, figures and texts of their own model.",
                         "2.2.14": "2026-12-28: Same model, weights, thresholds, probabilities, flags, shown percentages, states, severities and colours as 2.2.13 (words only, owner's decision). Final reading rules fr9: a lesion the model flags but shows below 70% (left main 45%) reads like any other lesion, by the word of its % and its %, 'mid LCx mild to moderate ~40%' / 'Cx moyenne légère à modérée ~40 %'; the words that followed it, which said that the model flagged it and that it was to be verified, are gone from the final reading, the hover texts, the segment detail, the 'Flagged' chip of the segment table, the method details and the diagnosis. Diagnosis, which lists only the flagged segments: 'Stenosis flagged but shown below 70% (left main 45%): Mid LCx (mild to moderate, 47%, chance ≥70% 22%)'. Schema legend: 'Dashed outline: stenosis flagged but shown below 70% (left main 45%)'. Such a lesion is still named below 30%, and D1 and D2 (or OM1, OM2 and the ramus) with the same word, % and findings share one phrase, flagged or not, masculine in French with the ramus ('OM1, ramus légers à modérés ~40 %'). Kept in the result: significant, prob_significant, display_state possible, display_severity and every number. A result stored by 2.2.11, 2.2.12 or 2.2.13 (fr7, fr8) is accepted as it is and its page is drawn with the words of fr9 (the method details name both rules); earlier results render byte for byte. A 2.2.13 container refuses to draw a result stored by 2.2.14 (422, unknown rules fr9). The diagnosis text changes, so this release does not declare provenance.sameOutputsAs.",
                         "2.2.13": "2026-12-25: Corrections of the page, the model facts and the logs after a review of 2.2.12. Same model, weights, thresholds, probabilities, flags, shown percentages, states, severities, final reading (rules fr8) and diagnosis: the JSON result of a study is the one 2.2.12 writes, byte for byte. French page of an fr8 result, also when it was stored by 2.2.12: what is shown agrees with the stenosis everywhere, 'sténose affichée 47 %' and 'Occluse' ('affiché 47 %' and 'Occlus' before), and a segment shown 0% reads 'aucune sténose affichée (Normal)'. Method details: the rule of the final reading quotes the flag in full, 'flagged by the model, to verify' / 'signalée par le modèle, à vérifier'. The label of an occluded left main no longer covers the label of the proximal LAD, nor that of an occluded distal RCA the label of the posterolateral branch. Model facts: the drawing served now and the one kept for results without a final reading are described separately (2.2.12 mixed their colours, limits and words). Container log: an error, a warning or a log record of a library is logged by its type and place, without its text, which could repeat a DICOM value; the access log has no query string. Error answers: a fixed message with the type of the error and an errorCode, never its text or a part of the request; a request of another shape is answered 422 INVALID_REQUEST. Results stored by 2.2.11 or earlier render byte for byte. No provenance.sameOutputsAs: functions of logic.py that use the network changed (their log lines), which that check does not allow.",

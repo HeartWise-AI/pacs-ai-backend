@@ -28,7 +28,8 @@ The encoder runs **at most twice per study**:
 
 | Container version | Model | Hugging Face revision | Training run (Weights & Biases, `mhi_ai/deepcoro-segmentation`) |
 |---|---|---|---|
-| **2.3.0** (this one) | **v26** | `heartwise/DeepCORO_JEPA@d06e888` (branch `v26`, tag `v26.1`) | release run [`r3nr35vg`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/r3nr35vg) (an average of trained models) |
+| **2.3.1** (this one) | **v26** | same revision as 2.3.0 | release run [`r3nr35vg`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/r3nr35vg) |
+| 2.3.0 | v26 | `heartwise/DeepCORO_JEPA@d06e888` (branch `v26`, tag `v26.1`) | release run [`r3nr35vg`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/r3nr35vg) (an average of trained models) |
 | 2.2.14 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.4 to 2.2.13 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.3 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
@@ -48,6 +49,17 @@ The encoder runs **at most twice per study**:
 
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
+
+**What 2.3.1 changes against 2.3.0:** same model, weights, thresholds, display and rules; every output number is the same.
+
+- **Report.** The compact report quotes the FFR/iFR test AUROC of the model that made the result (v26: 0.68). 2.3.0 also printed 0.71, the value of v19.
+- **GPU memory.** Encoder Linear and Conv weights stored in bfloat16, 16 clips per encoder block, `expandable_segments`, and at most
+  11,000 MiB reserved by PyTorch (`logic.limit_gpu_cache`). Whole process (`nvidia-smi`, development server, three exams of 12 runs): 11,446 MiB
+  against 22,226 MiB with this image's packages (PyTorch 2.11.0+cu128). Checked bit for bit against 2.3.0 on the same GPU: 200 diagnostic and 50 post-PCI validation studies, 42,500 numbers, 0 different
+  (PyTorch 2.14); 60 diagnostic studies again with PyTorch 2.11.0+cu128, 10,200 numbers, 0 different.
+- A first attempt that also ran the mask decoders one run at a time changed the shown stenosis by more than 10 points in 0.24% of segments
+  (limit set before: 0.1%). It was rejected.
+- The report text changes, so 2.3.1 does not declare `provenance.sameOutputsAs`.
 
 **What 2.3.0 changes against 2.2.14:** it serves **model v26** (weights SHA-256 `8e7ffaf6…2a05`, release dossier `DeepCoro_Integrated/v26/`
 on the model NAS) instead of v19. The request, the keys of the result, the rules of the report and the final reading (fr9) are unchanged.
@@ -1018,11 +1030,13 @@ Notes:
   13.1 GiB during a 12-run study (the 12 longest runs of a 37-run study, 98 to 225 frames); 13.6 and 14.8 GiB were
   seen after three different 7-run studies in one process, with v15 and with v13 weights (the allocator keeps
   memory between studies of different shapes). The declared peak was **11 GB** up to 2.2.14
-  (`resources.peakMemoryMiB` 11000; for 2.3.0 see the next point):
+  (`resources.peakMemoryMiB` 11000; for 2.3.0 and 2.3.1 see the next points):
   the PACS-AI gateway reserves the declared peak times `MODEL_GPU_MEMORY_RESERVATION_PERCENT` (150% on MHI, so
   16.5 GB), which covers the process totals above. Declaring the process total itself (16000) made the gateway refuse
   every prediction on a 24 GB card ("model peak exceeds schedulable GPU budget": 24000 MiB reserved against 20468
   schedulable), which is what happened on the first deployment of 2.0.0 on 2026-11-15.
+- **Peak memory of 2.3.1: 11600 MiB declared.** This is the whole process, not the tensors alone: at most 11,000 MiB reserved by PyTorch plus about 510 MiB
+  of CUDA context (development server; 11,446 MiB seen on three exams of 12 runs with this image's packages). At 150% the gateway reserves 17,400 MiB. Not measured on the MHI card yet.
 - **Peak memory of 2.3.0: 12500 MiB declared.** The second mask decoder keeps one more set of full-view masks. Three predictions of 12 runs
   each (development server, memory allocated by PyTorch): 11,437 to 11,758 MiB with v26 against 9,626 to 10,051 MiB with v19. At 150% the
   gateway reserves 18,750 MiB, below the 20,468 schedulable on the 24 GB card. Not measured on the MHI card before the merge.

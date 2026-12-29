@@ -269,8 +269,8 @@ def reduce_inference_memory(model: MultiLayerStudyModel, clips_per_block: int = 
 
     - The encoder's Linear and Conv weights are stored in bfloat16, the type autocast converts them to at every call:
       same outputs, no second copy. Norms and embeddings stay in float32.
-    - Each encoder block runs ``clips_per_block`` clips at a time and each mask decoder one run at a time. Every clip
-      still goes once through every block of the same encoder call. Sums may round differently (last digits).
+    - Each encoder block runs ``clips_per_block`` clips at a time. Every clip still goes once through every block of the
+      same encoder call. Outputs were bit-identical on the GPU; splitting the mask decoders was not, so they stay whole.
     """
     if clips_per_block < 1:
         raise ValueError("clips_per_block must be positive")
@@ -285,13 +285,6 @@ def reduce_inference_memory(model: MultiLayerStudyModel, clips_per_block: int = 
                 return _inner(x, mask, *args, **kwargs)
             return torch.cat([_inner(part, None, *args, **kwargs) for part in x.split(clips_per_block)])
         block.forward = grouped
-    for decoder in (model.mask_decoder, model.mask_decoder_views):
-        if decoder is None:
-            continue
-        def per_run(tokens, frames, grid, intermediate, _inner=decoder.forward):
-            return torch.cat([_inner(tokens[i:i + 1], frames[i:i + 1], grid, intermediate=tuple(x[i:i + 1] for x in intermediate))
-                              for i in range(len(tokens))])
-        decoder.forward = per_run
     model._inference_memory_reduced = True
     return model
 
