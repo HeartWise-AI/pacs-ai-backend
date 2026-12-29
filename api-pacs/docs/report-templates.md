@@ -2,7 +2,7 @@
 
 A user types a dot phrase (`.coro`) in the viewer chat, answers a few questions, and gets a short report filled from
 the stored results. This is the server part: templates, access to the element registry of study-service, and filling.
-No language model takes part. Nothing is written to the exam.
+No language model takes part, except in an AI field (below, off by default). Nothing is written to the exam.
 
 ## Switches
 
@@ -10,6 +10,9 @@ No language model takes part. Nothing is written to the exam.
 |---|---|---|
 | `REPORT_TEMPLATES_ENABLED` | api-pacs | `false`: the routes answer 404 and the permissions are not in the catalog |
 | `REPORT_ELEMENTS_ENABLED` | study-service (cardio-agent) | `false`: api-pacs answers 503 `REPORT_ELEMENTS_UNAVAILABLE` |
+
+| `REPORT_TEMPLATE_AI_FIELDS_ENABLED` | api-pacs | `false`: a template with an AI field is refused, a stored one is not rendered, the generate route answers 404 |
+| `TEMPLATE_AI_FIELDS` | medical-agent (cardio-agent backend) | `false`: its route does not exist; api-pacs then answers the field as `unavailable` |
 
 `STUDY_SERVICE_BASE_URL` and `STUDY_SERVICE_OPERATOR_TOKEN` are those of the stored results. Migration 000032 must run
 before the switch is turned on.
@@ -74,3 +77,36 @@ sentence reads "(Voie d'abord : non précisé)".
 - `source.provenance` says how the model got the value. `source.newerRun` (`status` failed, running or not_finished) says
   that a later run of the model gave no result: the viewer must show it, since the value is of the run before.
 - Predicted FFR/iFR is always alone on its line, marked `predicted`.
+
+## AI fields
+
+An item of type `ai` is a line that the chat model writes from results of the exam:
+`{"type": "ai", "ai": {"id": "conclusion", "label": {...}, "prompt": "...", "inputs": ["diseased_vessel_count", "syntax_band"]}}`.
+`prompt` is the author's request, at most 500 characters, checked like every text of a template (no date, no record number).
+`inputs` are element ids of the registry, at most 40; without them the field reads every element the template writes. At most 5
+fields in a template. The request is stored with the template, so only the owner of a template sets it (`report_templates.use`
+for one's own, `report_templates.share` to give it to the workspace); nobody edits a built-in template, and none has an AI field.
+
+`render` never calls the model: it returns the line empty, with `state: "ai_field"` and `aiField`, the id. The viewer then calls
+`POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate` with `{studyInstanceUID, language}`. A client cannot send the
+request, the inputs or results: an unknown field is refused. The answer has `state`:
+
+| state | meaning |
+|---|---|
+| `written` | `text`, in the language asked, and `sources`, the runs and rules it was written from |
+| `refused` | the model wrote something the results do not hold, or could not answer from them; `reason` says which, never the text |
+| `missing_inputs` | no element of the field has a value for this exam; the model is not called |
+| `unavailable` | no answer from the chat backend in time, or the use could not be logged |
+
+`missing` lists, in every state, the elements of the field without a value, with the registry's reason (which model has no result).
+
+- What the model reads: for each input with a value, its label, its sentence in one language and, for a number, its value and
+  unit; for the others, their label and the reason. They are resolved like `render` resolves them: one exam the user may read,
+  the models the role may see, the run of the latest-results rule (diagnostic phase). No study, patient, run or user identifier.
+- The rules given to the model are the same for every template and modality (cardio-agent `backend/src/template_fields/prompt.py`);
+  the request is one value of the message. The check on the answer is code (`grounding.py`): every number, count and coded name
+  of the text must be in the results (a stored value may be rounded to a whole number or one decimal), and a severity word must
+  be one the results use.
+- api-pacs reaches the chat backend like the chat does (`ORCHESTRATOR_API_URL`, `CHAT_FEEDBACK_SERVICE_TOKEN`): no other provider.
+- Each call is logged in MedLog (`report-template`, status `ai_field`) with the outcome, the number of results, the language and
+  the version of the rules; never the request, a result or the text. A call that cannot be logged shows no text.

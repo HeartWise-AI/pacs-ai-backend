@@ -313,6 +313,10 @@ func mountReportTemplateRoutes(
 		r.Post("/report-templates/{templateId}/duplicate", handlers.Duplicate)
 		r.Get("/report-templates/{templateId}/versions", handlers.Versions)
 		r.Post("/report-templates/{templateId}/render", handlers.Render)
+		if reportTemplateEntity.AIFieldsEnabled() {
+			// AI fields of a report (REPORT_TEMPLATE_AI_FIELDS_ENABLED): off, the route answers 404.
+			r.Post("/report-templates/{templateId}/ai-fields/{fieldId}/generate", handlers.GenerateAIField)
+		}
 		r.Get("/report-elements", handlers.Library)
 		r.Post("/report-elements/studies/{studyInstanceUID}/resolve", handlers.Resolve)
 	})

@@ -32,6 +32,7 @@ type Repository interface {
 	SetShared(ctx context.Context, tenantID string, row repository.Row, shared bool, audit repository.Audit) (repository.Row, error)
 	Delete(ctx context.Context, tenantID, ownerID, id string, audit repository.Audit) error
 	Versions(ctx context.Context, tenantID, ownerID, id string) ([]repository.VersionRow, error)
+	LogUse(ctx context.Context, templateID string, version int, audit repository.Audit) error
 }
 
 // Elements reads the report element registry.
@@ -88,7 +89,9 @@ type ReportTemplateService struct {
 	Elements   Elements
 	Results    Results
 	Audit      Audit
-	Now        func() time.Time
+	// Fields writes AI fields with the chat model; nil when the chat is not configured.
+	Fields FieldWriter
+	Now    func() time.Time
 }
 
 func (service *ReportTemplateService) now() time.Time {

@@ -157,6 +157,10 @@ func (store *memory) Versions(context.Context, string, string, string) ([]reposi
 	return nil, nil
 }
 
+func (store *memory) LogUse(ctx context.Context, id string, version int, audit repository.Audit) error {
+	return store.audited(ctx, audit, id, version)
+}
+
 type auditLog struct {
 	events []medlog.ReportTemplateEvent
 	err    error

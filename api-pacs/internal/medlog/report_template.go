@@ -24,15 +24,24 @@ const (
 	TemplateDeleted  = "deleted"
 	TemplateShared   = "shared"
 	TemplateUnshared = "unshared"
+	// TemplateAIField is one request to the chat model for an AI field of a report.
+	TemplateAIField = "ai_field"
 )
 
 // ReportTemplateEvent describes one change to a report template: which one, what
-// and by whom (pseudonymised when the event is built), never its text.
+// and by whom (pseudonymised when the event is built), never its text. For an AI
+// field: how it ended, from how many results and under which rules; never the request
+// of the author, a result or the text.
 type ReportTemplateEvent struct {
 	UserID     string
 	TemplateID string
 	Action     string
 	Version    int
+	// AIField* are set for TemplateAIField only.
+	AIFieldOutcome  string // written, refused, missing_inputs, unavailable
+	AIFieldInputs   int
+	AIFieldLanguage string
+	AIFieldRules    string // version of the rules given to the model
 }
 
 // LogReportTemplateIn writes the event with exec, inside the transaction of the
@@ -45,15 +54,24 @@ func (r *Recorder) LogReportTemplateIn(ctx context.Context, exec sqlx.ExecerCont
 	if tenantID == "" || templateID == "" {
 		return invalid("tenant_id and template_id are required")
 	}
+	local := map[string]any{"x-template_id": templateID, "x-template_version": event.Version}
 	switch event.Action {
 	case TemplateCreated, TemplateUpdated, TemplateDeleted, TemplateShared, TemplateUnshared:
+	case TemplateAIField:
+		switch event.AIFieldOutcome {
+		case "written", "refused", "missing_inputs", "unavailable":
+		default:
+			return invalid("AI field outcome %q", event.AIFieldOutcome)
+		}
+		local["x-ai_field_outcome"], local["x-ai_field_inputs"] = event.AIFieldOutcome, event.AIFieldInputs
+		local["x-ai_field_language"], local["x-ai_field_rules"] = event.AIFieldLanguage, event.AIFieldRules
 	default:
 		return invalid("report template action %q", event.Action)
 	}
 	source := Source{
 		Source: SourceReportTemplate, UserID: event.UserID, RunOrigin: OriginReportTemplate,
 		Status: event.Action, StatusSystem: SystemReportTemplate,
-		Local: map[string]any{"x-template_id": templateID, "x-template_version": event.Version},
+		Local: local,
 	}
 	runID := RunPrefixReportTemplate + templateID
 	if err := checkExport(tenantID, runID, nil, source, at); err != nil {

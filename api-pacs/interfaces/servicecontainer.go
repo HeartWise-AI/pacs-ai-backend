@@ -68,6 +68,7 @@ import (
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
 	orthancREST "api-pacs/module/orthanc/interfaces/http/rest"
+	reportTemplateEntity "api-pacs/module/reporttemplate/domain/entity"
 	reportTemplateRepository "api-pacs/module/reporttemplate/infrastructure/repository"
 	reportTemplateService "api-pacs/module/reporttemplate/infrastructure/service"
 	reportTemplateREST "api-pacs/module/reporttemplate/interfaces/http/rest"
@@ -474,6 +475,15 @@ func (k *kernel) RegisterReportTemplateController() *reportTemplateREST.ReportTe
 	}
 	if recorder, ok := predictionsExportLog().(*medlog.Recorder); ok && recorder != nil {
 		service.Audit = recorder
+	}
+	// AI fields are written by the chat backend, reached like the chat: same URL, same
+	// service token. No other provider or key.
+	if chatURL := strings.TrimSpace(os.Getenv("ORCHESTRATOR_API_URL")); chatURL != "" && reportTemplateEntity.AIFieldsEnabled() {
+		service.Fields = &reportTemplateService.ChatFieldWriter{
+			BaseURL: chatURL,
+			Client: orchestratorService.NewOrchestratorClient(strings.TrimSpace(os.Getenv("CHAT_FEEDBACK_SERVICE_TOKEN")),
+				&http.Client{Timeout: 45 * time.Second}),
+		}
 	}
 	return &reportTemplateREST.ReportTemplateController{Templates: service}
 }

@@ -135,6 +135,23 @@ func (repository *ReportTemplateRepository) change(ctx context.Context, audit Au
 	return databaseError(tx.Commit())
 }
 
+// LogUse writes the MedLog event of a use that changes nothing (an AI field written
+// for a report), in a transaction of its own.
+func (repository *ReportTemplateRepository) LogUse(ctx context.Context, templateID string, version int, audit Audit) error {
+	if audit == nil {
+		return errors.New(apiError.ReportTemplateAuditUnavailable)
+	}
+	tx, err := repository.Begin()
+	if err != nil {
+		return databaseError(err)
+	}
+	defer func() { _ = tx.Rollback() }() // does nothing after a commit
+	if err := audit(ctx, tx, templateID, version); err != nil {
+		return err
+	}
+	return databaseError(tx.Commit())
+}
+
 func requirePhraseFree(ctx context.Context, tx *sqlx.Tx, tenantID, ownerID, phrase string, shared bool, exceptID string) error {
 	var taken struct {
 		NameFR   string `db:"name_fr"`
