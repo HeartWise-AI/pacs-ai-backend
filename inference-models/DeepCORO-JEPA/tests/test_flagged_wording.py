@@ -1,6 +1,6 @@
-"""DeepCORO-JEPA 2.2.12 and 2.2.13 (words only, final reading rules fr8): a lesion the model flags but shows below 70% (left main 45%)
-reads the word of its % with "flagged by the model, to verify" everywhere, never "possible significant lesion" (owner's rule,
-2026-12-24). The stored state, severity, numbers and the text of the final reading are those of fr7 (2.2.11).
+"""DeepCORO-JEPA 2.2.14 (words only, final reading rules fr9): a lesion the model flags but shows below 70% (left main 45%) reads the
+word of its % like any other lesion, without flag words (owner's decision, 2026-12-28) and never "possible significant lesion"
+(2026-12-24). The stored state, severity and numbers are those of fr7 and fr8 (2.2.11 to 2.2.13); see also test_no_flag_words.py.
 """
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import final_reading as fr
+import coronary_report
 from coronary_report import SEGMENT_NAMES, SEGMENT_NAMES_FR, schema_svg
 import logic
 from logic import FINAL_READING_RULES, CustomPredictionService
@@ -23,16 +24,17 @@ from test_reading_bands import study
 FIXTURES = Path(__file__).parent / "fixtures"
 # segment, shown %, words in English and French
 FLAGGED = [
-    ("left_main", 25, "mild (flagged by the model, to verify)", "légère (signalée par le modèle, à vérifier)"),
-    ("left_main", 44, "mild to moderate (flagged by the model, to verify)", "légère à modérée (signalée par le modèle, à vérifier)"),
-    ("bx", 47, "mild to moderate (flagged by the model, to verify)", "légère à modérée (signalée par le modèle, à vérifier)"),
-    ("mid_lcx", 0, "mild (flagged by the model, to verify)", "légère (signalée par le modèle, à vérifier)"),
-    ("mid_lcx", 47, "mild to moderate (flagged by the model, to verify)", "légère à modérée (signalée par le modèle, à vérifier)"),
-    ("mid_lcx", 66, "moderate (flagged by the model, to verify)", "modérée (signalée par le modèle, à vérifier)"),
+    ("left_main", 25, "mild", "légère"),
+    ("left_main", 44, "mild to moderate", "légère à modérée"),
+    ("bx", 47, "mild to moderate", "légère à modérée"),
+    ("mid_lcx", 0, "mild", "légère"),
+    ("mid_lcx", 47, "mild to moderate", "légère à modérée"),
+    ("mid_lcx", 66, "moderate", "modérée"),
 ]
-LEGEND = {"en": "Flagged by the model, to verify: shown below 70% (left main 45%)",
-          "fr": "Signalée par le modèle, à vérifier : affichée sous 70 % (tronc commun 45 %)",
-          None: "Flagged by the model, to verify: shown below 70% (left main 45%) · Signalée par le modèle, à vérifier"}
+LEGEND = {"en": "Dashed outline: stenosis flagged but shown below 70% (left main 45%)",
+          "fr": "Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %)",
+          None: "Dashed outline: stenosis flagged but shown below 70% (left main 45%) · "
+                "Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %)"}
 # Where the word may stay: the name of a model output, and a vessel without any lesion to report.
 ALLOWED = ("P(significant)", "P(significative)", "output significant", "sortie significant", "no significant disease",
            "no significant stenosis", "pas de maladie significative", "sans sténose significative")
@@ -55,8 +57,8 @@ def flagged(g: str, pct: int) -> dict:
     return study({g: (pct, "possible")})
 
 
-def test_new_results_follow_rules_fr8():
-    assert FINAL_READING_RULES == flagged("mid_lcx", 47)["final_reading"]["rules"] == "fr8"
+def test_new_results_follow_rules_fr9():
+    assert FINAL_READING_RULES == flagged("mid_lcx", 47)["final_reading"]["rules"] == "fr9"
 
 
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
@@ -76,21 +78,21 @@ def test_the_hover_texts_and_the_detail_row(g, pct, en, french, lang):
     detail = re.search(rf'<span class="sname">{re.escape(name)}(?:<span.*?)?</span><span class="pct [^"]*" title="([^"]*)".*?'
                        r'<span class="possible-note">([^<]*)</span>', html, re.S)
     if lang == "fr":
-        assert label.startswith(f"{name} : sténose affichée {pct} %, {words} ; estimation du modèle")
-        assert f" (signalée, affichée sous {limit} % ; probabilité ≥" in label
+        assert label.startswith(f"{name} : sténose affichée {pct} % ({upper(words)}) ; estimation du modèle")
+        assert f" (sténose signalée, affichée sous {limit} % ; probabilité ≥" in label
     else:
-        assert label.startswith(f"{name}: shown {pct}%, {words}; model estimate")
-        assert f" (flagged, shown below {limit}%; chance ≥" in label
-    assert row.startswith(f"{upper(words)} ; estimation" if lang == "fr" else f"{upper(words)}; model estimate")
-    assert clean(detail.group(1)).startswith(upper(words))
+        assert label.startswith(f"{name}: shown {pct}% ({upper(words)}); model estimate")
+        assert f" (stenosis flagged, shown below {limit}%; chance ≥" in label
+    assert row.startswith("Estimation du modèle" if lang == "fr" else "Model estimate")  # like the row of any lesion
+    assert clean(detail.group(1)).startswith(f"{upper(words)} ; estimation" if lang == "fr" else f"{upper(words)}; model estimate")
     note = clean(detail.group(2))
     assert note.startswith(f"{upper(en)} · {upper(french)} · chance" if lang is None else f"{upper(words)} · ")
 
 
 @pytest.mark.parametrize("g, pct, line", [
-    ("left_main", 25, "tronc commun léger ~25 % (signalé par le modèle, à vérifier)"),
-    ("bx", 47, "ramus léger à modéré ~45 % (signalé par le modèle, à vérifier)"),
-    ("mid_lcx", 47, "Cx moyenne légère à modérée ~45 % (signalée par le modèle, à vérifier)")])
+    ("left_main", 25, "tronc commun léger ~25 %"),
+    ("bx", 47, "ramus léger à modéré ~45 %"),
+    ("mid_lcx", 47, "Cx moyenne légère à modérée ~45 %")])
 def test_french_gender(g, pct, line):
     """In the final reading the words agree with the segment, the subject of the sentence. Everywhere else they qualify the
     stenosis and are feminine, for every segment."""
@@ -110,7 +112,7 @@ def test_french_gender(g, pct, line):
     assert '<span class="chip occ">Occluse · aiguë/autre</span>' in text
     assert "100 % (occluse), vaisseaux principaux" in text and "affiche 100 % (occluse), avec l'étiquette CTO" in text
     name = re.escape(SEGMENT_NAMES_FR[g])
-    row = re.search(rf"<td>{name}<span[^>]*>Signalée</span></td>.*?</tr>", html).group(0)
+    row = re.search(rf"<td>{name}</td>.*?</tr>", html).group(0)
     assert f">{'Légère' if pct < 30 else 'Légère à modérée'}</span>" in row
     assert "(non signalée ; non sévère)" in text and "(signalée ; sévère)" in text
 
@@ -124,44 +126,80 @@ def overlapping(boxes: list) -> list:
             if a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]]
 
 
+@pytest.mark.parametrize("segments, line, before", [
+    ({"om1": (40, "possible"), "bx": (40, "not_flagged")}, "OM1, ramus légers à modérés ~40 %", "OM1 légère à modérée ~40 % (signalée par le modèle, à vérifier), ramus léger à modéré ~40 %"),
+    ({"om1": (60, "not_flagged"), "om2": (60, "not_flagged"), "bx": (60, "not_flagged")}, "OM1, OM2, ramus modérés ~60 %", "OM1, OM2, ramus modérées ~60 %"),
+    ({"om1": (40, "not_flagged"), "om2": (40, "possible")}, "OM1, OM2 légères à modérées ~40 %", "OM1 légère à modérée ~40 %, OM2 légère à modérée ~40 % (signalée par le modèle, à vérifier)")])
+def test_branches_with_the_ramus_are_masculine_plural_from_fr9(segments, line, before):
+    """The text of the rules before does not change: a stored result is checked against it."""
+    preds = study(segments)
+    assert f"Cx : {line}." in preds["final_reading"]["fr"]
+    assert before in fr.final_reading(preds, rules="fr8")["fr"]
+
+
+def test_the_findings_of_branches_with_the_ramus_agree_too():
+    v = {"display_pct": 40, "display_severity": "mild_to_moderate", "display_state": "not_flagged", "calcif": True}
+    assert fr._item(["om1", "bx"], v, "mild_moderate", mixed_gender=True)[1] == "OM1, ramus légers à modérés ~40 % (calcifiés)"
+    assert all(len(words[1]) == 4 for words in (*fr.WORDS.values(), *fr.TAGS.values(), fr.FLAGGED))
+
+
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
 @pytest.mark.parametrize("g, en, french", [
-    ("left_main", "Left main: left main flagged by the model, to verify.", "Tronc commun : tronc commun signalé par le modèle, à vérifier."),
-    ("bx", "LCx: ramus flagged by the model, to verify.", "Cx : ramus signalé par le modèle, à vérifier."),
-    ("mid_lcx", "LCx: mid LCx flagged by the model, to verify.", "Cx : Cx moyenne signalée par le modèle, à vérifier.")])
+    ("left_main", "Left main: left main: stenosis flagged.", "Tronc commun : tronc commun : sténose signalée."),
+    ("bx", "LCx: ramus: stenosis flagged.", "Cx : ramus : sténose signalée."),
+    ("mid_lcx", "LCx: mid LCx: stenosis flagged.", "Cx : Cx moyenne : sténose signalée.")])
 def test_a_flagged_lesion_without_a_percentage_never_reads_the_old_phrase(g, en, french, lang):
     """Not stored by this model (the check refuses it); a model of the shared drawing can have one."""
     preds = study({g: (25, "possible")})
     v = preds["segments"][g]
     v["display_pct"] = None
     v.pop("display_severity"), v.pop("display_category")
-    preds["final_reading"] = fr.final_reading(preds, rules="fr8")
+    preds["final_reading"] = fr.final_reading(preds, rules="fr9")
     assert en in preds["final_reading"]["en"] and french in preds["final_reading"]["fr"]
     raw = page(preds, lang)
     assert len(label_boxes(raw)) == 17 and overlapping(label_boxes(raw)) == []
     html, name = clean(raw), (SEGMENT_NAMES_FR if lang == "fr" else SEGMENT_NAMES)[g]
     cell = re.search(rf'<span class="sname">{re.escape(name)}</span><span class="pct [^"]*" title="([^"]*)"', html).group(1)
-    assert cell.startswith("Signalée par le modèle, à vérifier ; aucun % affiché (estimation du modèle " if lang == "fr" else
-                           "Flagged by the model, to verify; no % shown (model estimate ")
+    assert cell.startswith("Sténose signalée ; aucun % affiché (estimation du modèle " if lang == "fr" else
+                           "Stenosis flagged; no % shown (model estimate ")
     for old in ("ossible significant", "significative possible", "ossible lesion", "ésion possible", "· possible"):
         assert old not in html, old
     assert "None" not in html
     if lang != "en":
-        assert "ignalée par le modèle, à vérifier" in html
+        assert "ténose signalée" in html
     diagnosis = SERVICE.diagnosis_text(preds)
     assert f"{SEGMENT_NAMES[g]} (no % shown, chance" in diagnosis and "ossible significant" not in diagnosis
+    stored = fr.final_reading(preds, rules="fr8")  # the text a stored result is checked against
+    assert f"{fr.NAME_EN[g]} flagged by the model, to verify" in stored["en"]
     old = fr.final_reading(preds, rules="fr3")
     assert f"{fr.NAME_EN[g]} possible significant lesion" in old["en"] and "lésion significative possible" in old["fr"]
 
 
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
-@pytest.mark.parametrize("rules", ["fr3", "fr7", "fr8"])
+@pytest.mark.parametrize("rules", ["fr3", "fr9"])
 def test_the_left_main_label_without_a_percentage_is_clear_of_the_next_one_under_every_rule(rules, lang):
     v = {"display_pct": None, "stenosis_pct": 5.0, "display_state": "possible", "prob_significant": 0.5, "prob_threshold": 0.1, "significant": True}
     segs = {"left_main": v, "prox_lad": {**v, "display_pct": 80, "display_state": "severe"}}
     svg = schema_svg(segs, {}, states={g: x["display_state"] for g, x in segs.items()}, band_of=dict.fromkeys(segs, "yellow"), lang=lang,
                      flag_words=rules in fr.FLAG_WORDS_RULES)
     assert len(label_boxes(svg)) == 2 and overlapping(label_boxes(svg)) == []
+
+
+@pytest.mark.parametrize("left_dominant", [False, True])
+@pytest.mark.parametrize("lang", [None, "en", "fr"])
+def test_the_schema_labels_of_flagged_segments_without_a_percentage_name_the_stenosis_and_stay_apart(lang, left_dominant):
+    """All 17, then each one among occluded segments (the longest other labels), then among mild ones."""
+    bare = {"display_pct": None, "stenosis_pct": 5.0, "display_state": "possible", "prob_significant": 0.5, "prob_threshold": 0.1, "significant": True}
+    names = [g for g in SEGMENT_NAMES if g != "lvp"]
+    said = "sténose signalée" if lang == "fr" else "stenosis flagged"
+    for case in [dict.fromkeys(names, bare), *({**dict.fromkeys(names, {**bare, "display_pct": pct, "display_state": state,
+                                                                        "display_category": category}), g: bare}
+                                               for g in names for pct, state, category in ((100, "severe", "occluded"), (20, "possible", "mild")))]:
+        svg = schema_svg(case, {}, left_dominant=left_dominant, states={g: x["display_state"] for g, x in case.items()},
+                         band_of=dict.fromkeys(case, "yellow"), lang=lang, flag_words=True)
+        assert len(re.findall(rf'class="t1">[^<]+ · {said}</text>', svg)) == sum(v is bare for v in case.values())
+        assert len(label_boxes(svg)) == 17 and overlapping(label_boxes(svg)) == [], [g for g, v in case.items() if v is bare]
+        assert all(x >= 0 and x + w <= coronary_report.VIEW_W and y >= 0 and y + h <= coronary_report.VIEW_H for x, y, w, h in label_boxes(svg))
 
 
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
@@ -196,15 +234,15 @@ def test_the_model_facts_describe_the_drawing_and_use_the_words_of_the_report():
     facts.pop("Changelogs")  # history
     displayed = facts["Warnings_and_limitations"]["Displayed_stenosis"]
     # the drawing served now (Display.final_reading on), then the one kept for a result without a final reading
-    current, fallback = displayed.split("The drawing as of 2.2.13: ")[1].split(" Without a final reading ")
+    current, fallback = displayed.split("The drawing as of 2.2.14: ")[1].split(" Without a final reading ")
     assert "From 2.2.3 " not in current and "blue" not in current
     for words in ("red: severe, shown >= 70% (left main >= 45%), critical >= 90% or occluded",
-                  "yellow with a dashed outline: flagged by the model but shown below 70% (left main 45%)",
-                  "'Mild to moderate (flagged by the model, to verify)' / 'Légère à modérée (signalée par le modèle, à vérifier)'"):
+                  "yellow with a dashed outline: stenosis flagged but shown below 70% (left main 45%)",
+                  "'Mild to moderate' / 'Légère à modérée'"):
         assert words in current, words
     assert "'Severe' (blue) when shown >= 70% (left main >= 50%)" in fallback and "left main 45%" not in fallback
     html = page(flagged("mid_lcx", 47), "en")
-    assert "band-red" in html and "Mild to moderate (flagged by the model, to verify)" in html
+    assert "band-red" in html and "Mild to moderate" in html and "to verify" not in displayed
 
 
 def test_a_result_without_a_final_reading_is_drawn_as_the_model_facts_say():
@@ -218,28 +256,26 @@ def test_a_result_without_a_final_reading_is_drawn_as_the_model_facts_say():
 @pytest.mark.parametrize("g, pct, en, french", FLAGGED)
 def test_the_diagnosis(g, pct, en, french):
     text = SERVICE.diagnosis_text(flagged(g, pct))
-    word = en.split(" (")[0]
-    assert (f" No severe segment. Flagged by the model, to verify (shown below 70%, left main 45%): {SEGMENT_NAMES[g]} "
-            f"({word}, {pct}%, chance ≥") in text
+    assert f" No severe segment. Stenosis flagged but shown below 70% (left main 45%): {SEGMENT_NAMES[g]} ({en}, {pct}%, chance ≥" in text
     assert "ossible significant" not in text
 
 
 @pytest.mark.parametrize("lang, texts", [
     ("en", ("The model flag (output significant) has its own threshold",
-            "A flagged segment shown below 70% (left main 45%) keeps the word of its % and reads “flagged by the model, to verify”",
+            "A flagged segment shown below 70% (left main 45%) keeps the word of its %.",
             "Model flag (output significant): sensitivity / specificity", "Model flag (output significant): PPV / NPV",
-            "keeps its word, followed by “flagged by the model, to verify”.",
+            "70% (left main 45%) keeps its word. Unflagged",
             "P(significant) is the probability of a reported stenosis ≥70% (left main ≥50%)")),
     ("fr", ("Le signalement du modèle (sortie significant) a son propre seuil",
-            "Un segment signalé mais affiché sous 70 % (tronc commun 45 %) garde le mot de son % avec la mention « signalée par le modèle, à vérifier »",
+            "Un segment signalé mais affiché sous 70 % (tronc commun 45 %) garde le mot de son %.",
             "Signalement du modèle (sortie significant) : sensibilité / spécificité", "Signalement du modèle (sortie significant) : VPP / VPN",
-            "garde son mot, suivi de « signalée par le modèle, à vérifier ».",
+            "(tronc commun 45 %) garde son mot. Les segments non signalés",
             "P(significative) est la probabilité d'une sténose rapportée ≥70 % (tronc commun ≥50 %)"))])
 def test_the_method_details(lang, texts):
     body = clean(page(flagged("mid_lcx", 47), lang))
     for text in texts:
         assert text in body, text
-    assert "is marked as flagged, to verify" not in body and "la mention signalée, à vérifier" not in body
+    assert "to verify" not in body and "à vérifier" not in body
 
 
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
@@ -281,43 +317,3 @@ def assert_the_word_names_an_output(preds: dict, lang: str | None) -> None:
         for allowed in ALLOWED:
             text = text.replace(allowed, "")
         assert not re.search(r".{0,60}signific.{0,40}", text, re.I), re.search(r".{0,60}signific.{0,40}", text, re.I).group(0)
-
-
-def test_add_final_reading_changes_only_the_name_of_the_rules_in_the_stored_2_2_11_predictions():
-    """The step that writes the reading, on stored display fields; the whole chain is in the next test. The stored 2.2.11 fixture
-    has a flagged segment in every band."""
-    old = json.loads((FIXTURES / "stored_v19_2.2.11_response.json").read_text(encoding="utf-8"))["predictions"]
-    new = json.loads(json.dumps(old))
-    SERVICE.add_final_reading(new, enabled=True)
-    assert (old["final_reading"].pop("rules"), new["final_reading"].pop("rules")) == ("fr7", "fr8")
-    assert new == old
-    assert {v["display_severity"] for v in old["segments"].values() if v.get("display_state") == "possible"} == {
-        "mild", "mild_to_moderate", "moderate"}
-
-
-@pytest.mark.parametrize("side", ["Left", "Right", None])
-def test_the_predictions_from_the_raw_outputs_differ_from_fr7_by_the_name_of_the_rules(side, monkeypatch):
-    """postprocess, side check and final reading, from raw outputs of the network, with the rules of 2.2.11 and with these."""
-    def chain(rules):
-        monkeypatch.setattr(logic, "FINAL_READING_RULES", rules)
-        preds = _preds(prob={"prox_lad": 0.9, "D2": 0.161133, "mid_rca": 0.9}, severity={"D2": 15.1, "mid_rca": 60.0},
-                       ffr_logit=2.0, ifr_logit=2.0)
-        views = {f"sop{i}": f"{side} Coronary" for i in range(3)} if side else None
-        SERVICE.apply_side_check(preds, views, list(views or ["sop0"]), None)
-        preds["coronary_dominance"] = dict(DOM)
-        SERVICE.add_final_reading(preds, enabled=True)
-        return json.loads(json.dumps(SERVICE.public(preds)))
-    old, new = chain("fr7"), chain("fr8")
-    assert (old["final_reading"].pop("rules"), new["final_reading"].pop("rules")) == ("fr7", "fr8")
-    assert json.dumps(new) == json.dumps(old)
-    assert any(v.get("display_state") == "possible" for v in new["segments"].values()) or side == "Right"
-
-
-@pytest.mark.parametrize("lang", [None, "en", "fr"])
-def test_a_result_stored_by_2_2_11_renders_byte_for_byte(lang):
-    """The result (invented values) and its pages were written by the 2.2.11 code."""
-    stored = json.loads((FIXTURES / "stored_v19_2.2.11_response.json").read_text(encoding="utf-8"))
-    preds = predictions_of(stored)
-    expected = (FIXTURES / f"stored_v19_2.2.11_report{'_' + lang if lang else ''}.html").read_text(encoding="utf-8")
-    assert SERVICE.report_html(preds, lang) + "\n" == expected
-    assert SERVICE.diagnosis_text(preds) == stored["diagnosis"] and "Possible significant lesion" in stored["diagnosis"]

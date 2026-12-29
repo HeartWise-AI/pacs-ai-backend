@@ -74,9 +74,9 @@ directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copi
   method details;
 - the shown %, the word, the colour and the state come from the estimate as it is printed, with one decimal: 69.96 is printed 70.0% and
   reads severe. 1.2.2 took the whole part of the unrounded number, so that it read moderate next to "70.0%";
-- flagged and **shown** at 70% or more is severe, in red; every other flagged segment keeps the word of its % and reads "flagged by the model, to
-  verify" ("mild to moderate ~45% (flagged by the model, to verify)"), or the flag alone when it has no %, as the left main
-  always does, whatever its estimate. The words are those of DeepCORO-JEPA 2.2.12 (final reading rules fr8);
+- flagged and **shown** at 70% or more is severe, in red; every other flagged segment reads the word of its %, like any other
+  ("mild to moderate ~45%"), with a dashed outline. One without a %, as the left main always is, has no such word and reads "left main:
+  stenosis flagged", whatever its estimate. The words are those of DeepCORO-JEPA 2.2.14 (final reading rules fr9);
 - a flagged stenosis **shown** at 100%, so on these five segments only, reads occluded and is drawn so (the output is clamped to
   0-100). On the others an estimate of 100% is in the hover text only. DeepCORO-JEPA decides an occlusion by
   its occlusion output; this model has none, so the estimate decides, by the owner's scale and as cardio-agent words the same
@@ -88,10 +88,11 @@ directory). Edit them there, then copy; `scripts/tests/test_coronary_report_copi
   The stored `modelRecommendations`, which ask for an urgent evaluation on any thrombus call, are not printed;
 - dominance, occlusion, FFR/iFR, stent and attention images are not outputs of this model, and the report says so.
 
-The JSON result names these rules in `final_reading` (`{"rules": "fr8"}`, absent from an answer without a reading). A result
+The JSON result names these rules in `final_reading` (`{"rules": "fr9"}`, absent from an answer without a reading). A result
 without it was stored by 1.2.1 or earlier and is drawn with fr3, byte for byte as 1.2.1 drew it. A 1.2.1 container answers 422
 to a result stored by 1.2.2 or later (unknown key): after a rollback to 1.2.1, run those studies again. 1.2.2 and 1.2.3 store the same
-result and open each other's.
+result (`fr8`) and open each other's; 1.2.4 draws them with fr9. Both answer 422 to a result stored by 1.2.4: after a rollback, run those
+studies again.
 
 ## Container log
 
@@ -106,6 +107,21 @@ request of another shape is answered 422 `INVALID_REQUEST`, an exception anywher
 
 ## Changelog
 
+- 1.2.4: words of the report only (owner's decision, 2026-12-28): final reading rules fr9, those of DeepCORO-JEPA 2.2.14. Same model, weights,
+  thresholds, probabilities, flags, shown percentages, states, severities and colours; the JSON result is that of 1.2.3 except `final_reading.rules`.
+  - A flagged lesion with a % reads like any other, "mid LAD mild to moderate ~45%" · "IVA moyenne légère à modérée ~45 %", without "(flagged by the
+    model, to verify)" · "(signalée par le modèle, à vérifier)", in the reading, the hover texts, the table (no "Flagged" chip) and the segment detail.
+  - Legend: "Dashed outline: stenosis flagged, shown below 70% or without a %"
+    · "Contour en tirets : sténose signalée, affichée sous 70 % ou sans %". Method details: "Yellow, dashed outline: …".
+  - A flagged segment without a % reads "ramus: stenosis flagged" · "ramus : sténose signalée", for several branches "D1, D2: stenoses flagged" ·
+    "D1, D2 : sténoses signalées", in place of "ramus flagged by the model, to verify" · "ramus signalé par le modèle, à vérifier". Hover texts, the
+    segment table and detail say "Stenosis flagged" · "Sténose signalée"; the label of the schema reads "Ramus · stenosis
+    flagged" · "Ramus · sténose signalée".
+  - Legend of the yellow band: from 5%, the first % this model shows (it said 1%).
+  - A result stored by 1.2.2 or 1.2.3 is redrawn with these words (method details: "fr9; stored as fr8"); earlier ones render as before.
+  - Several branches with the ramus are masculine plural in French.
+  - Deploy order: first the viewer, study-service and the chat that read the rules fr9, then this container. A 1.2.3 container answers 422
+    to its results.
 - 1.2.3: the JSON result of a prediction, weights, thresholds and predictions are those of 1.2.2, byte for byte; the page, the log and the
   answers on an error change.
   - Container log: datasets, request metadata, UIDs, series and instance numbers and error texts are no longer printed.

@@ -195,16 +195,21 @@ func TestPredictedPhysiologyHasItsOwnLineAndNeverReadsSevere(t *testing.T) {
 // The short text replaces the words beside the label, never the label: the name of the vessel is always said once.
 func TestTheShortTextIsPrintedBesideTheLabel(t *testing.T) {
 	flagged := Fact{ID: "lcx", Label: &Text{FR: "Cx", EN: "LCx"}, State: ElementAssessed, Origin: "model",
-		Sentence:  &Text{FR: "Cx : Cx moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier).", EN: "LCx: mid LCx mild to moderate ~40% (flagged by the model, to verify)."},
-		ShortText: &Text{FR: "moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier)", EN: "mid mild to moderate ~40% (flagged by the model, to verify)"}}
+		Sentence:  &Text{FR: "Cx : Cx moyenne légère à modérée ~40 %.", EN: "LCx: mid LCx mild to moderate ~40%."},
+		ShortText: &Text{FR: "moyenne légère à modérée ~40 %", EN: "mid mild to moderate ~40%"}}
 	one := func(fact Fact, items ...Item) Sentence {
 		return oneLine(NoResultNotAssessed, append([]Item{item("lcx")}, items...)...).Render([]Fact{fact}, nil).Sections[0].Sentences[0]
 	}
 	line := one(flagged)
 	require.Equal(t, &Text{FR: "Cx", EN: "LCx"}, line.Label)
 	require.Equal(t, *flagged.ShortText, line.Text)
-	require.Equal(t, "Cx : moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier), sans calcification",
+	require.Equal(t, "Cx : moyenne légère à modérée ~40 %, sans calcification",
 		one(flagged, said(", sans calcification", ", no calcification")).Text.FR, "in a longer line the label comes first")
+
+	// a result stored before DeepCORO-JEPA 2.2.14 still has the flag words: its text is printed as stored
+	stored := flagged
+	stored.ShortText = &Text{FR: "moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier)", EN: "mid mild to moderate ~40% (flagged by the model, to verify)"}
+	require.Equal(t, *stored.ShortText, one(stored).Text)
 
 	half := flagged
 	half.ShortText = &Text{FR: "moyenne légère à modérée ~40 %"}
