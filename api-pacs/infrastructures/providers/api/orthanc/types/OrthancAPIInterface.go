@@ -2,7 +2,6 @@ package types
 
 import (
 	"context"
-	"time"
 
 	"api-pacs/internal/inputlimits"
 )
@@ -21,10 +20,11 @@ type OrthancAPIInterface interface {
 	FindLocalSOPInstance(ctx context.Context, sopInstanceUID string) ([]string, error)
 	// FindModalitySeriesByStudy finds modality series by study
 	FindModalitySeriesByStudy(ctx context.Context, modalityID, localAET, studyInstanceUID string) ([]QueryModalitySeriesAnswersResponse, error)
-	// StudyStoredFacts compares the stored copy of a study with what a
-	// modality announces for it, series by series; an empty modalityID reads
-	// the local store only
-	StudyStoredFacts(ctx context.Context, modalityID, localAET, studyInstanceUID string) (StudyStoredFacts, error)
+	// StudyStoredFacts compares the stored copy of a study with what the
+	// modalities given announce for it, series by series; with no modality
+	// it reads the local store only. Only the local store failing is an error
+	// With series given, only those series are described
+	StudyStoredFacts(ctx context.Context, modalityIDs []string, localAET, studyInstanceUID string, seriesInstanceUIDs []string) (StudyStoredFacts, error)
 	// FindModalityStudies finds modality studies
 	FindModalityStudies(ctx context.Context, modalityID string, request QueryModalitiesRequest) ([]QueryModalityStudyAnswersResponse, string, error)
 	// GetJobInfo gets job info
@@ -57,19 +57,47 @@ type OrthancAPIInterface interface {
 // StudyStoredFacts is what is known about the stored copy of a study when
 // someone must decide whether every image of it has arrived.
 type StudyStoredFacts struct {
-	// PACSSource is false when no modality was asked, or the modality asked
-	// does not list the study: the counts below then describe nothing.
+	// PACSSource: at least one modality asked lists the study. False, the
+	// counts below describe nothing.
 	PACSSource bool
-	// Series the modality announces; Missing those of them stored with fewer
-	// images than announced, or not stored at all; Uncounted those stored for
-	// which the modality gave no image count.
-	Series, Missing, Uncounted int
+	// SourceUnanswered: no modality asked lists the study and at least one
+	// could not answer, so whether a PACS has it is not known.
+	SourceUnanswered bool
+	// Series the modalities require: those announced with at least one image,
+	// or with no image count. Missing: those of them not stored, or stored
+	// with fewer images than announced. Uncounted: those stored for which no
+	// image count was given. Announced: the images announced, all series.
+	Series, Missing, Uncounted, Announced int
+	// AnnouncedSeries counts every series the modalities announce, those
+	// announced with no image included.
+	AnnouncedSeries int
+	// Picked: the facts describe the series someone picked, not the study.
+	Picked bool
 	// What the local store holds of the study.
 	LocalSeries, LocalInstances int
-	// LastUpdate is when the local store last received an image of the
-	// study; zero when it does not say.
-	LastUpdate time.Time
+	// Stable: the store itself says no stored series of the study received
+	// an image lately (Orthanc's IsStable). False when it does not say.
+	Stable bool
+	// Fingerprint changes whenever the stored copy changes (series, images,
+	// the store's last-update mark). Two equal fingerprints read a while
+	// apart on the reader's own clock show a copy at rest, whatever the
+	// store's clock or time zone.
+	Fingerprint string
 	// MovesActive: a move of a series of the study, sent or waiting, started
 	// by the viewer or in the background, has no final state yet.
 	MovesActive bool
+	// Upload is set by the service that knows uploads: UploadFinished for a
+	// finished upload of the asking tenant, UploadUnderWay while an upload
+	// of the study is receiving images or being deleted.
+	Upload StudyUploadState
 }
+
+// StudyUploadState is what an open upload means for the stored copy of a study.
+type StudyUploadState string
+
+// States of StudyStoredFacts.Upload.
+const (
+	UploadNone     StudyUploadState = ""
+	UploadFinished StudyUploadState = "finished"
+	UploadUnderWay StudyUploadState = "under_way"
+)

@@ -213,28 +213,70 @@ func (service *OrthancCommandService) RemoveDICOMModality(ctx context.Context, t
 }
 
 // StudyStoredFacts gathers what decides whether every image of a study has
-// arrived (see the provider). The modality is the tenant's own. A study a
-// user uploaded is never asked of a modality, and neither is a study with no
-// modality given: both are read from the local store only.
-func (service *OrthancCommandService) StudyStoredFacts(ctx context.Context, data types.RetrieveModalityStudyBySeries) (orthancAPITypes.StudyStoredFacts, error) {
-	modalityID := strings.TrimSpace(data.ModalityID)
-	if modalityID != "" {
-		uploaded, err := service.wasUploaded(ctx, data.StudyInstanceUID)
-		if err != nil {
-			return orthancAPITypes.StudyStoredFacts{}, errors.New(apiError.DatabaseError)
-		}
-		if uploaded {
-			modalityID = ""
+// arrived (see the provider). The modalities asked are the tenant's own that
+// answer C-FIND; one that is not counts as a source that could not answer.
+// An open upload of the study is reported: under way while it receives
+// images or is being deleted (any tenant: the store is shared), finished
+// when it is the asking tenant's and settled. A closed upload, whatever its
+// reason, and another tenant's upload change nothing. With
+// UploadStandsAlone, a finished upload of the tenant is not compared with
+// any modality.
+func (service *OrthancCommandService) StudyStoredFacts(ctx context.Context, data types.StudyStoredFactsQuery) (orthancAPITypes.StudyStoredFacts, error) {
+	upload, err := service.studyUploadState(ctx, data.TenantID, data.StudyInstanceUID)
+	if err != nil {
+		return orthancAPITypes.StudyStoredFacts{}, errors.New(apiError.DatabaseError)
+	}
+
+	var modalityIDs []string
+	unanswerable := false
+	if !(data.UploadStandsAlone && upload == orthancAPITypes.UploadFinished) {
+		for _, modalityID := range data.ModalityIDs {
+			modalityID = strings.TrimSpace(modalityID)
+			if modalityID == "" {
+				continue
+			}
+			dicomModality, err := authorizeDICOMModality(ctx, service.OrthancCommandRepositoryInterface, data.TenantID, modalityID)
+			if err != nil || !dicomModality.CFindEnabled {
+				unanswerable = true
+				continue
+			}
+			modalityIDs = append(modalityIDs, dicomModality.ModalityID)
 		}
 	}
-	if modalityID != "" {
-		dicomModality, err := authorizeDICOMModality(ctx, service.OrthancCommandRepositoryInterface, data.TenantID, modalityID)
-		if err != nil {
-			return orthancAPITypes.StudyStoredFacts{}, err
-		}
-		modalityID = dicomModality.ModalityID
+
+	facts, err := service.OrthancAPIInterface.StudyStoredFacts(ctx, modalityIDs, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID, data.SeriesInstanceUIDs)
+	if err != nil {
+		return orthancAPITypes.StudyStoredFacts{}, err
 	}
-	return service.OrthancAPIInterface.StudyStoredFacts(ctx, modalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID)
+	if unanswerable && !facts.PACSSource {
+		facts.SourceUnanswered = true
+	}
+	facts.Upload = upload
+	return facts, nil
+}
+
+// studyUploadState reads what the open upload of a study, if any, means for
+// its stored copy.
+func (service *OrthancCommandService) studyUploadState(ctx context.Context, tenantID, studyInstanceUID string) (orthancAPITypes.StudyUploadState, error) {
+	if service.LiveUploads == nil {
+		return orthancAPITypes.UploadNone, nil
+	}
+	uploads, err := service.LiveUploads.SelectOpenUploads(ctx, []string{studyInstanceUID})
+	if err != nil {
+		return orthancAPITypes.UploadNone, err
+	}
+	state := orthancAPITypes.UploadNone
+	for _, upload := range uploads {
+		switch upload.Status {
+		case entity.UploadReceiving, entity.UploadPurging:
+			return orthancAPITypes.UploadUnderWay, nil
+		case entity.UploadLive:
+			if upload.TenantID == tenantID && tenantID != "" {
+				state = orthancAPITypes.UploadFinished
+			}
+		}
+	}
+	return state, nil
 }
 
 // RetrieveModalityStudyBySeries retrieve modality study by series

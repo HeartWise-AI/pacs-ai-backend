@@ -18,9 +18,8 @@ type OrthancCommandServiceInterface interface {
 	// RetrieveModalityStudyBySeries retrieve modality study by series
 	RetrieveModalityStudyBySeries(ctx context.Context, data types.RetrieveModalityStudyBySeries) ([]orthancAPITypes.QueryModalityResponse, error)
 	// StudyStoredFacts compares the stored copy of a study with the tenant's
-	// modality, series by series; without a modality, or for an uploaded
-	// study, it reads the local store only
-	StudyStoredFacts(ctx context.Context, data types.RetrieveModalityStudyBySeries) (orthancAPITypes.StudyStoredFacts, error)
+	// modalities given, series by series, and reports an open upload of it
+	StudyStoredFacts(ctx context.Context, data types.StudyStoredFactsQuery) (orthancAPITypes.StudyStoredFacts, error)
 	// StoreStudyCustomSeries store study custom series
 	StoreStudyCustomSeries(ctx context.Context, data types.StoreStudyCustomSeries) error
 	// TriggerDICOMEchoSCU trigger dicom echo scu

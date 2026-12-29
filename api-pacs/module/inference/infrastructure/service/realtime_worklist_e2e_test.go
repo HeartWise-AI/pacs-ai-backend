@@ -483,6 +483,7 @@ func TestRealtimeWorklistAutomaticMixedOutcomeAndManualHistoryEndToEnd(t *testin
 		WorklistNotificationPublisherInterface: broker,
 		InferenceQuotaManagerInterface:         &allowAllInferenceQuotaManager{},
 		OrthancAPIInterface:                    &manualReprocessOrthancAPI{local: true},
+		OrthancCommandServiceInterface:         storedExamGate(&manualReprocessOrthancAPI{local: true}),
 		StudyServiceDispatchSemaphore:          make(chan struct{}, 1),
 	}
 	configureReadyInferenceContainer(command)

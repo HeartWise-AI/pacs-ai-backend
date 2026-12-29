@@ -139,6 +139,8 @@ const (
 	ReportRenderFailed string = "REPORT_RENDER_FAILED"
 	// StudyNotAvailableLocally rejects a viewer run for a study that is not stored in the local Orthanc.
 	StudyNotAvailableLocally string = "STUDY_NOT_AVAILABLE_LOCALLY"
+	// StudyStillBeingRetrieved rejects a run asked for a study whose images are still arriving, or cannot be checked against the PACS now.
+	StudyStillBeingRetrieved string = "STUDY_STILL_BEING_RETRIEVED"
 	// StudyAlreadyExists refuses a DICOMweb upload into a study already in PACS-AI that is not the caller's own upload
 	StudyAlreadyExists string = "STUDY_ALREADY_EXISTS"
 	// InferenceModelUnavailable is returned when a registered model container cannot be made ready.

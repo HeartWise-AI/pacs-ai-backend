@@ -225,6 +225,12 @@ func (o *OrthancAPI) FindModalityStudies(ctx context.Context, modalityID string,
 
 // FindModalitySeriesByStudy find modality series by study
 func (o *OrthancAPI) FindModalitySeriesByStudy(ctx context.Context, modalityID, localAET, studyInstanceUID string) ([]types.QueryModalitySeriesAnswersResponse, error) {
+	return o.findModalitySeries(context.Background(), modalityID, localAET, studyInstanceUID)
+}
+
+// findModalitySeries asks a modality for the series of a study and stops
+// waiting when ctx ends.
+func (o *OrthancAPI) findModalitySeries(ctx context.Context, modalityID, localAET, studyInstanceUID string) ([]types.QueryModalitySeriesAnswersResponse, error) {
 	// query modalities
 	request := map[string]interface{}{
 		"Level":     "Series",
@@ -240,7 +246,7 @@ func (o *OrthancAPI) FindModalitySeriesByStudy(ctx context.Context, modalityID, 
 	}
 
 	var queryModalitySeriesResponse types.QueryModalityResponse
-	if err := o.queryModalities(modalityID, request, &queryModalitySeriesResponse); err != nil {
+	if err := o.queryModalitiesContext(ctx, modalityID, request, &queryModalitySeriesResponse); err != nil {
 		return nil, err
 	}
 
@@ -250,7 +256,7 @@ func (o *OrthancAPI) FindModalitySeriesByStudy(ctx context.Context, modalityID, 
 
 	// query answers
 	var queryModalitySeriesAnswersResponse []types.QueryModalitySeriesAnswersResponse
-	err := o.findQueryAnswers(queryModalitySeriesResponse.ID, &queryModalitySeriesAnswersResponse)
+	err := o.findQueryAnswersContext(ctx, queryModalitySeriesResponse.ID, &queryModalitySeriesAnswersResponse)
 	if err != nil {
 		return nil, err
 	}
@@ -622,74 +628,164 @@ func (o *OrthancAPI) RetrieveModalityStudyBySeries(ctx context.Context, modality
 }
 
 // StudyStoredFacts gathers what decides whether every image of a study has
-// arrived: the series a modality announces against the stored ones, when the
-// store last received an image of the study, and whether a move of it is
-// under way. An empty modalityID, or a modality that does not list the
-// study, leaves PACSSource false. The modality's answer is kept for
-// studySeriesAnswerLifetime, so the candidates of one study decided in a row
-// cost one series-level query.
-func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityID, localAet, studyInstanceUID string) (types.StudyStoredFacts, error) {
+// arrived: the series the modalities announce against the stored ones,
+// whether the stored copy is at rest, and whether a move of it is under way.
+// A modality that does not list the study is not a source of it; one that
+// cannot answer is told apart (SourceUnanswered). Each modality's answer is
+// kept for studySeriesAnswerLifetime, so the decisions made for one study in
+// a row cost one series-level query, and a modality that failed is not asked
+// again for modalityFailureLifetime. The whole reading is bounded by
+// studyFactsTimeout. Only the local store failing is an error.
+func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityIDs []string, localAet, studyInstanceUID string, seriesInstanceUIDs []string) (types.StudyStoredFacts, error) {
+	ctx, cancel := context.WithTimeout(ctx, studyFactsTimeout)
+	defer cancel()
+
 	var remote []types.QueryModalitySeriesAnswersResponse
-	pacsSource := false
-	if strings.TrimSpace(modalityID) != "" {
-		var err error
-		remote, err = studySeriesAnswers.get(modalityID, studyInstanceUID, func() ([]types.QueryModalitySeriesAnswersResponse, error) {
-			return o.FindModalitySeriesByStudy(ctx, modalityID, localAet, studyInstanceUID)
+	listed, unanswered := false, false
+	asked := map[string]bool{}
+	for _, modalityID := range modalityIDs {
+		modalityID = strings.TrimSpace(modalityID)
+		if modalityID == "" || asked[modalityID] {
+			continue
+		}
+		asked[modalityID] = true
+		answers, err := studySeriesAnswers.get(modalityID, studyInstanceUID, func() ([]types.QueryModalitySeriesAnswersResponse, error) {
+			return o.findModalitySeries(ctx, modalityID, localAet, studyInstanceUID)
 		})
 		switch {
 		case err == nil:
-			pacsSource = true
+			listed = true
+			remote = append(remote, answers...)
 		case err.Error() == apiError.MissingRecord:
-			// The modality does not have the study: an upload, or a study pushed here.
+			// The modality does not have the study.
 		default:
-			return types.StudyStoredFacts{}, err
+			unanswered = true
 		}
 	}
-	local, err := o.localSeriesInventory(studyInstanceUID)
+	local, err := o.storedSeriesOfStudy(ctx, studyInstanceUID)
 	if err != nil {
 		return types.StudyStoredFacts{}, err
 	}
-	facts := studyStoredFacts(remote, local)
-	facts.PACSSource = pacsSource
+	facts := studyStoredFacts(remote, local, seriesInstanceUIDs)
+	facts.PACSSource = listed
+	facts.SourceUnanswered = !listed && unanswered
 	// Read last: a move that started while the store was read is seen.
-	facts.MovesActive = seriesMoves.unfinishedForStudy(studyInstanceUID)
+	facts.MovesActive = seriesMoves.unfinishedForStudy(studyInstanceUID, seriesInstanceUIDs)
 	return facts, nil
 }
 
-// studyStoredFacts compares the series a modality announces with the stored ones.
-func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local map[string]localSeries) types.StudyStoredFacts {
-	facts := types.StudyStoredFacts{LocalSeries: len(local)}
+// storedSeries is one stored series as StudyStoredFacts reads it.
+type storedSeries struct {
+	instances  int
+	lastUpdate string // Orthanc's mark, compared as text only
+	stable     bool   // Orthanc says the series received nothing lately
+}
+
+// studyStoredFacts compares the series the modalities announce with the
+// stored ones. A series announced with no image (an empty stub) is not
+// required. A series several modalities announce takes the highest count.
+// With picked series, only those are described: each is required, announced
+// or not.
+func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local map[string]storedSeries, picked []string) types.StudyStoredFacts {
+	if len(picked) > 0 {
+		chosen := map[string]bool{}
+		for _, uid := range picked {
+			chosen[strings.TrimSpace(uid)] = true
+		}
+		var keptRemote []types.QueryModalitySeriesAnswersResponse
+		for _, series := range remote {
+			if uid := strings.TrimSpace(series.SeriesInstanceUID); chosen[uid] {
+				keptRemote = append(keptRemote, series)
+				delete(chosen, uid)
+			}
+		}
+		keptLocal := map[string]storedSeries{}
+		for _, uid := range picked {
+			uid = strings.TrimSpace(uid)
+			if series, stored := local[uid]; stored {
+				keptLocal[uid] = series
+			} else if chosen[uid] {
+				// Picked, neither stored nor announced: required all the same.
+				keptRemote = append(keptRemote, types.QueryModalitySeriesAnswersResponse{SeriesInstanceUID: uid})
+			}
+		}
+		remote, local = keptRemote, keptLocal
+	}
+
+	facts := types.StudyStoredFacts{LocalSeries: len(local), Stable: len(local) > 0, Picked: len(picked) > 0}
+	lastUpdate := ""
 	for _, series := range local {
 		facts.LocalInstances += series.instances
-		if series.lastUpdate.After(facts.LastUpdate) {
-			facts.LastUpdate = series.lastUpdate
+		if series.lastUpdate > lastUpdate {
+			lastUpdate = series.lastUpdate
+		}
+		if !series.stable {
+			facts.Stable = false
 		}
 	}
-	seen := map[string]bool{}
+	facts.Fingerprint = fmt.Sprintf("%d/%d/%s", len(local), facts.LocalInstances, lastUpdate)
+
+	type announced struct {
+		images int
+		known  bool
+	}
+	wanted := map[string]announced{}
+	var order []string
 	for _, series := range remote {
-		if seen[series.SeriesInstanceUID] {
+		uid := strings.TrimSpace(series.SeriesInstanceUID)
+		if uid == "" {
 			continue
 		}
-		seen[series.SeriesInstanceUID] = true
+		images, known := parseDICOMInt(series.NumberOfSeriesRelatedInstances)
+		if images < 0 {
+			images, known = 0, false
+		}
+		kept, seen := wanted[uid]
+		if !seen {
+			order = append(order, uid)
+		}
+		if !seen || (known && (!kept.known || images > kept.images)) {
+			wanted[uid] = announced{images: images, known: known}
+		}
+	}
+	for _, uid := range order {
+		want := wanted[uid]
+		facts.AnnouncedSeries++
+		if want.known && want.images == 0 {
+			continue
+		}
 		facts.Series++
-		stored := local[series.SeriesInstanceUID].instances
-		expected, known := parseDICOMInt(series.NumberOfSeriesRelatedInstances)
+		facts.Announced += want.images
+		stored := local[uid].instances
 		switch {
 		case stored == 0:
 			facts.Missing++
-		case !known || expected <= 0:
+		case !want.known:
 			facts.Uncounted++
-		case stored < expected:
+		case stored < want.images:
 			facts.Missing++
 		}
 	}
 	return facts
 }
 
-// studySeriesAnswerLifetime is how long a modality's series-level answer for
-// a study serves StudyStoredFacts. It is far below the minutes an ingestion
-// candidate must stay unchanged on the PACS before it is retrieved.
-const studySeriesAnswerLifetime = 45 * time.Second
+const (
+	// studyFactsTimeout bounds one reading of StudyStoredFacts, the queries
+	// to the modalities included.
+	studyFactsTimeout = 30 * time.Second
+	// studySeriesAnswerLifetime is how long a modality's series-level answer
+	// for a study serves StudyStoredFacts: longer than the minute between two
+	// passes of the ingestion workers, far below the minutes a candidate
+	// must stay unchanged on the PACS before it is retrieved.
+	studySeriesAnswerLifetime = 90 * time.Second
+	// modalityFailureLifetime is how long a modality that could not answer
+	// is not asked again.
+	modalityFailureLifetime = 30 * time.Second
+	// The stored series of a study are read in pages, so Orthanc's
+	// LimitFindResults does not cut the list.
+	storedSeriesPage     = 100
+	storedSeriesMaxPages = 200
+)
 
 type seriesAnswer struct {
 	series []types.QueryModalitySeriesAnswersResponse
@@ -698,15 +794,18 @@ type seriesAnswer struct {
 }
 
 type seriesAnswerCache struct {
-	mu      sync.Mutex
-	answers map[string]seriesAnswer
-	now     func() time.Time
+	mu       sync.Mutex
+	answers  map[string]seriesAnswer
+	failures map[string]seriesAnswer // by modality
+	now      func() time.Time
 }
 
-var studySeriesAnswers = &seriesAnswerCache{answers: map[string]seriesAnswer{}, now: time.Now}
+var studySeriesAnswers = &seriesAnswerCache{answers: map[string]seriesAnswer{}, failures: map[string]seriesAnswer{}, now: time.Now}
 
-// get returns the kept answer, or asks. Only an answer and "the modality
-// does not have the study" are kept: a failed query is asked again.
+// get returns the kept answer, or asks. An answer and "the modality does not
+// have the study" are kept for the study; a failed query is kept for the
+// modality, shortly, so a modality that is down is not asked study after
+// study.
 func (c *seriesAnswerCache) get(modalityID, studyInstanceUID string, ask func() ([]types.QueryModalitySeriesAnswersResponse, error)) ([]types.QueryModalitySeriesAnswersResponse, error) {
 	key := modalityID + "\x00" + studyInstanceUID
 	c.mu.Lock()
@@ -716,26 +815,82 @@ func (c *seriesAnswerCache) get(modalityID, studyInstanceUID string, ask func() 
 			delete(c.answers, kept)
 		}
 	}
+	for kept, failure := range c.failures {
+		if now.Sub(failure.at) > modalityFailureLifetime {
+			delete(c.failures, kept)
+		}
+	}
 	if answer, ok := c.answers[key]; ok {
 		c.mu.Unlock()
 		return answer.series, answer.err
 	}
+	if failure, ok := c.failures[modalityID]; ok {
+		c.mu.Unlock()
+		return nil, failure.err
+	}
 	c.mu.Unlock()
 
 	series, err := ask()
+	c.mu.Lock()
 	if err == nil || err.Error() == apiError.MissingRecord {
-		c.mu.Lock()
 		c.answers[key] = seriesAnswer{series: series, err: err, at: c.now()}
-		c.mu.Unlock()
+	} else {
+		log.Printf("[Exam gate] modality %s could not answer; not asked again for %s: %v", modalityID, modalityFailureLifetime, err)
+		c.failures[modalityID] = seriesAnswer{err: err, at: c.now()}
 	}
+	c.mu.Unlock()
 	return series, err
 }
 
-// forget drops the kept answers (a retrieve is about to change the store, or a test).
+// forget drops what is kept (a test).
 func (c *seriesAnswerCache) forget() {
 	c.mu.Lock()
 	c.answers = map[string]seriesAnswer{}
+	c.failures = map[string]seriesAnswer{}
 	c.mu.Unlock()
+}
+
+// storedSeriesOfStudy lists the stored series of a study, page by page.
+func (o *OrthancAPI) storedSeriesOfStudy(ctx context.Context, studyInstanceUID string) (map[string]storedSeries, error) {
+	stored := map[string]storedSeries{}
+	for page := 0; page < storedSeriesMaxPages; page++ {
+		var series []struct {
+			Instances     []string `json:"Instances"`
+			LastUpdate    string   `json:"LastUpdate"`
+			IsStable      *bool    `json:"IsStable"`
+			MainDicomTags struct {
+				SeriesInstanceUID string `json:"SeriesInstanceUID"`
+			} `json:"MainDicomTags"`
+		}
+		err := o.findLocalResourcesContext(ctx, map[string]interface{}{
+			"Level":  "Series",
+			"Expand": true,
+			"Query":  map[string]string{"StudyInstanceUID": studyInstanceUID},
+			"Limit":  storedSeriesPage,
+			"Since":  page * storedSeriesPage,
+		}, &series)
+		if err != nil {
+			return nil, err
+		}
+		added := 0
+		for _, item := range series {
+			uid := item.MainDicomTags.SeriesInstanceUID
+			if _, seen := stored[uid]; !seen {
+				added++
+			}
+			stored[uid] = storedSeries{
+				instances:  len(item.Instances),
+				lastUpdate: strings.TrimSpace(item.LastUpdate),
+				stable:     item.IsStable != nil && *item.IsStable,
+			}
+		}
+		// A short page is the last one; a page that brings nothing new comes
+		// from a store that does not page.
+		if len(series) < storedSeriesPage || added == 0 {
+			break
+		}
+	}
+	return stored, nil
 }
 
 // IDs of background moves that wait in api-pacs before Orthanc has a job.
@@ -746,7 +901,6 @@ func (o *OrthancAPI) localSeriesInventory(studyInstanceUID string) (map[string]l
 	var series []struct {
 		ID            string   `json:"ID"`
 		Instances     []string `json:"Instances"`
-		LastUpdate    string   `json:"LastUpdate"`
 		MainDicomTags struct {
 			SeriesInstanceUID string `json:"SeriesInstanceUID"`
 		} `json:"MainDicomTags"`
@@ -761,8 +915,7 @@ func (o *OrthancAPI) localSeriesInventory(studyInstanceUID string) (map[string]l
 	}
 	inventory := make(map[string]localSeries, len(series))
 	for _, item := range series {
-		lastUpdate, _ := time.Parse("20060102T150405", strings.TrimSpace(item.LastUpdate))
-		inventory[item.MainDicomTags.SeriesInstanceUID] = localSeries{orthancID: item.ID, instances: len(item.Instances), lastUpdate: lastUpdate}
+		inventory[item.MainDicomTags.SeriesInstanceUID] = localSeries{orthancID: item.ID, instances: len(item.Instances)}
 	}
 	return inventory, nil
 }
@@ -1213,13 +1366,17 @@ func (o *OrthancAPI) UploadDICOMInstanceToStudy(ctx context.Context, studyInstan
 }
 
 func (o *OrthancAPI) findLocalResources(request, response interface{}) error {
+	return o.findLocalResourcesContext(context.Background(), request, response)
+}
+
+func (o *OrthancAPI) findLocalResourcesContext(ctx context.Context, request, response interface{}) error {
 	buf := new(bytes.Buffer)
 	err := json.NewEncoder(buf).Encode(request)
 	if err != nil {
 		return err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/tools/find", o.BaseURL), buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/tools/find", o.BaseURL), buf)
 	if err != nil {
 		return err
 	}
@@ -1250,12 +1407,16 @@ func (o *OrthancAPI) findLocalResources(request, response interface{}) error {
 }
 
 func (o *OrthancAPI) findQueryAnswers(queryID string, response interface{}) error {
+	return o.findQueryAnswersContext(context.Background(), queryID, response)
+}
+
+func (o *OrthancAPI) findQueryAnswersContext(ctx context.Context, queryID string, response interface{}) error {
 	endpoint, err := o.resourceURL("/queries/%s/answers?expand=true&simplify=true", queryID)
 	if err != nil {
 		return err
 	}
 
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}
@@ -1286,6 +1447,10 @@ func (o *OrthancAPI) findQueryAnswers(queryID string, response interface{}) erro
 }
 
 func (o *OrthancAPI) queryModalities(modalityID string, request interface{}, response *types.QueryModalityResponse) error {
+	return o.queryModalitiesContext(context.Background(), modalityID, request, response)
+}
+
+func (o *OrthancAPI) queryModalitiesContext(ctx context.Context, modalityID string, request interface{}, response *types.QueryModalityResponse) error {
 	endpoint, err := o.resourceURL("/modalities/%s/query", modalityID)
 	if err != nil {
 		return err
@@ -1297,7 +1462,7 @@ func (o *OrthancAPI) queryModalities(modalityID string, request interface{}, res
 		return err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, endpoint, buf)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, buf)
 	if err != nil {
 		return err
 	}

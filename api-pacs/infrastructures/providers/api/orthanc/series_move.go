@@ -1,6 +1,7 @@
 package orthanc
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -546,8 +547,9 @@ func (t *moveTracker) active() []string {
 }
 
 // unfinishedForStudy reports whether a move of a series of the study, sent to
-// Orthanc or waiting for a slot, has no final state yet.
-func (t *moveTracker) unfinishedForStudy(studyInstanceUID string) bool {
+// Orthanc or waiting for a slot, has no final state yet. With series given,
+// only moves of those count.
+func (t *moveTracker) unfinishedForStudy(studyInstanceUID string, seriesInstanceUIDs []string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, move := range t.moves {
@@ -555,7 +557,10 @@ func (t *moveTracker) unfinishedForStudy(studyInstanceUID string) bool {
 			continue
 		}
 		for _, part := range move.parts {
-			if part.studyInstanceUID == studyInstanceUID {
+			if part.studyInstanceUID != studyInstanceUID {
+				continue
+			}
+			if len(seriesInstanceUIDs) == 0 || slices.Contains(seriesInstanceUIDs, part.seriesInstanceUID) {
 				return true
 			}
 		}
@@ -600,9 +605,8 @@ func incompleteView(job types.GetJobResponse, local, expected int) types.GetJobR
 
 // localSeries is what the local store holds of one series.
 type localSeries struct {
-	orthancID  string
-	instances  int
-	lastUpdate time.Time // zero when Orthanc does not say
+	orthancID string
+	instances int
 }
 
 type moveKind int

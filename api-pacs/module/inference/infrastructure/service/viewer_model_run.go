@@ -93,12 +93,16 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	if !retrieved {
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.StudyNotAvailableLocally)
 	}
-	local, err := service.isStudyPresentLocally(ctx, studyInstanceUID)
-	if err != nil {
+	// The run starts only on a complete exam (exam_completeness_gate.go): one
+	// that is still arriving, or that cannot be checked against its PACS now,
+	// is refused with STUDY_STILL_BEING_RETRIEVED; nothing waits. With
+	// hand-picked series, those series must be complete, not the whole exam.
+	// A finished upload of the tenant runs as it is.
+	if err := service.requireCompleteExam(ctx, tenantID, studyInstanceUID, seriesInstanceUIDs); err != nil {
+		if code := err.Error(); code == apiError.StudyNotAvailableLocally || code == apiError.StudyStillBeingRetrieved {
+			return types.CreateViewerModelRunResult{}, err
+		}
 		return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", err)
-	}
-	if !local {
-		return types.CreateViewerModelRunResult{}, errors.New(apiError.StudyNotAvailableLocally)
 	}
 	// Hand-picked series without a declared phase: refused for a model that
 	// has procedure phases, before anything is stored. Only for a study the
@@ -296,9 +300,11 @@ func (service *InferenceCommandService) viewerModelInfo(ctx context.Context, mod
 }
 
 // ensureViewerCandidate reuses the study's candidate under an ingestion job
-// for this model and version, or creates one (and, when the tenant has no such
-// job, a stopped viewer-owned job). The candidate is marked RETRIEVED/local,
-// which the ingestion runner neither polls nor retrieves again.
+// for this model and version, or creates one (and, when the tenant has no
+// job to create it under, a stopped viewer-owned job). The candidate is
+// marked RETRIEVED/local, which the ingestion runner neither polls nor
+// retrieves again; with the exam completeness gate that is only ever the
+// run's own candidate (see ownCandidateOnly).
 func (service *InferenceCommandService) ensureViewerCandidate(
 	ctx context.Context,
 	tenantID, studyInstanceUID string,
@@ -310,6 +316,12 @@ func (service *InferenceCommandService) ensureViewerCandidate(
 	if err != nil && err.Error() != apiError.MissingRecord {
 		return entity.InferenceIngestionJob{}, entity.InferenceIngestionCandidate{}, err
 	}
+	// With the exam completeness gate, a run asked from the viewer never
+	// touches a candidate of an automatic PACS job that is not retrieved yet,
+	// and never creates one under such a job: the automatic pipeline keeps
+	// deciding for its own candidates. The run reuses a candidate that is
+	// already retrieved, or takes one of its own under a viewer-owned job.
+	ownCandidateOnly := examCompleteGateEnabled()
 	matching := map[string]entity.InferenceIngestionJob{}
 	var preferred *entity.InferenceIngestionJob
 	for index := range jobs {
@@ -324,6 +336,9 @@ func (service *InferenceCommandService) ensureViewerCandidate(
 			continue
 		}
 		matching[job.ID] = job
+		if ownCandidateOnly && examSource(job) != "" {
+			continue
+		}
 		if preferred == nil || (preferred.Status != entity.InferenceIngestionJobStatusRunning && job.Status == entity.InferenceIngestionJobStatusRunning) {
 			preferred = &jobs[index]
 		}
@@ -341,7 +356,11 @@ func (service *InferenceCommandService) ensureViewerCandidate(
 		if candidate.TenantID != tenantID || strings.TrimSpace(candidate.StudyInstanceUID) != studyInstanceUID {
 			continue
 		}
-		if _, ok := matching[candidate.IngestionJobID]; !ok {
+		job, ok := matching[candidate.IngestionJobID]
+		if !ok {
+			continue
+		}
+		if ownCandidateOnly && examSource(job) != "" && candidate.Status != entity.InferenceIngestionCandidateStatusRetrieved {
 			continue
 		}
 		if reuse == nil || (reuse.Status == entity.InferenceIngestionCandidateStatusDisappeared &&

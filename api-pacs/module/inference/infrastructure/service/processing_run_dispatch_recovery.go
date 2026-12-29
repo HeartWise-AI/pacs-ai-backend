@@ -255,6 +255,18 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 	case strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName):
 		return orphanedExecutionRecoveryResult{Reason: "ingestion job names another model"}
 	}
+	// A retrieved candidate is not enough: the execution is sent only on an
+	// exam that is complete now (exam_completeness_gate.go). Otherwise it
+	// stays pending and is looked at again on the next pass.
+	if examCompleteGateEnabled() {
+		decision, _, gateErr := service.examCompleteness(context.Background(), candidateExamQuery(job, candidate.StudyInstanceUID))
+		if gateErr != nil {
+			return orphanedExecutionRecoveryResult{Reason: "the exam cannot be verified complete: " + gateErr.Error()}
+		}
+		if !decision.Complete {
+			return orphanedExecutionRecoveryResult{Reason: "the exam is not complete: " + string(decision.Reason)}
+		}
+	}
 	if !liveStudyServiceDispatches.beginIfIdle(key) {
 		return orphanedExecutionRecoveryResult{Reason: "a dispatch is under way"}
 	}

@@ -293,6 +293,8 @@ func writeViewerResultsError(w http.ResponseWriter, serviceError string) {
 		status, message = http.StatusConflict, "This model is already queued or running for this study."
 	case apiError.StudyNotAvailableLocally:
 		status, message = http.StatusConflict, "The study is not stored locally."
+	case apiError.StudyStillBeingRetrieved:
+		status, message = http.StatusConflict, "The exam is still being retrieved. Try again in a moment."
 	case apiError.InferenceExecutionResultInvalid:
 		status, message = http.StatusUnprocessableEntity, "The completed model result is unavailable."
 	case apiError.ReportRenderRejected:

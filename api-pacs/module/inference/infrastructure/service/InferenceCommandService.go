@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,7 @@ import (
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	dicomUtils "api-pacs/internal/dicom"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/internal/logredact"
 	"api-pacs/internal/medlog"
 	elasticsearchApplication "api-pacs/module/elasticsearch/application"
 	elasticsearchTypes "api-pacs/module/elasticsearch/infrastructure/service/types"
@@ -479,21 +482,25 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 
 	// The models start now only on a complete exam (exam_completeness_gate.go).
 	// Any other exam is queued for the retrieval worker, which retrieves what
-	// is missing, or waits, and starts them once the exam is complete.
+	// is missing, or looks again later, and starts them once it is complete.
+	// The exam is compared with the modality of every ingestion job it runs
+	// under. The local store or the database failing is an error, as before.
 	manualStudyIsLocal := false
 	if trigger == entity.InferenceIngestionProcessingRunTriggerManualReprocess {
-		decision, gateErr := service.examCompleteness(ctx, tenantID, manualExamSource(dispatchTargets), studyInstanceUID, examGateOptions{})
-		if gateErr != nil {
-			if !examCompleteGateEnabled() {
-				return types.CreateStudyProcessingRunResult{}, fmt.Errorf("cannot verify local study before manual reprocess: %w", gateErr)
+		query := examQuery{tenantID: tenantID, studyInstanceUID: studyInstanceUID, uploadStandsAlone: true}
+		for _, target := range dispatchTargets {
+			if source := examSource(target.job); source != "" && !slices.Contains(query.sources, source) {
+				query.sources = append(query.sources, source)
 			}
-			log.Printf("[Manual reprocess] cannot verify that the exam is complete; queued for retrieval study_instance_uid=%s err=%v",
-				studyInstanceUID, gateErr)
+		}
+		decision, _, gateErr := service.examCompleteness(ctx, query)
+		if gateErr != nil {
+			return types.CreateStudyProcessingRunResult{}, fmt.Errorf("cannot verify local study before manual reprocess: %w", gateErr)
 		}
 		manualStudyIsLocal = decision.Complete
-		if !decision.Complete && gateErr == nil && decision.Reason != examNotStored {
-			log.Printf("[Manual reprocess] exam not complete; queued for retrieval study_instance_uid=%s reason=%s",
-				studyInstanceUID, decision.Reason)
+		if !decision.Complete && decision.Reason != examNotStored {
+			log.Printf("[Manual reprocess] exam not complete; queued for retrieval study=%s reason=%s",
+				logredact.UID(studyInstanceUID), decision.Reason)
 		}
 	}
 
@@ -1501,46 +1508,155 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionRetrievalWorker
 	}
 
 	log.Printf("[Ingestion retrieval worker] queued candidates count=%d", len(candidates))
-	for _, candidate := range candidates {
+
+	// The candidates of one exam are handled one after the other, in queue
+	// order, by one worker: two of them never decide or retrieve at the same
+	// time. Up to retrievalWorkers() exams are handled at once. Their moves
+	// still pass through the background move slots of the Orthanc provider,
+	// so the PACS sees no more transfers than before.
+	workerCount := retrievalWorkers()
+	var studies []string
+	byStudy := map[string][]entity.InferenceIngestionCandidate{}
+	for index, candidate := range candidates {
+		key := candidate.TenantID + "\x00" + candidate.StudyInstanceUID
+		if workerCount == 1 {
+			// One worker: the queue order, candidate by candidate, as before.
+			key = strconv.Itoa(index)
+		}
+		if _, seen := byStudy[key]; !seen {
+			studies = append(studies, key)
+		}
+		byStudy[key] = append(byStudy[key], candidate)
+	}
+
+	slots := make(chan struct{}, workerCount)
+	var workers sync.WaitGroup
+	var cancelled error
+	for _, key := range studies {
+		if cancelled = ctx.Err(); cancelled != nil {
+			break
+		}
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
-		default:
+			cancelled = ctx.Err()
+		case slots <- struct{}{}:
 		}
-
-		job, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobByID(candidate.IngestionJobID)
-		if err != nil {
-			log.Printf("[Ingestion retrieval worker] cannot load ingestion job candidate_id=%s ingestion_job_id=%s err=%v",
-				candidate.ID,
-				candidate.IngestionJobID,
-				err,
-			)
-			continue
+		if cancelled != nil {
+			break
 		}
-
-		if job.Status != entity.InferenceIngestionJobStatusRunning {
-			if !service.hasActiveManualProcessingRun(ctx, candidate) {
-				log.Printf("[Ingestion retrieval worker] skipping queued candidate because ingestion job is not running candidate_id=%s ingestion_job_id=%s study_instance_uid=%s status=%s",
-					candidate.ID,
-					candidate.IngestionJobID,
-					candidate.StudyInstanceUID,
-					job.Status,
-				)
-				continue
+		handle := func(key string) {
+			defer func() { <-slots }()
+			group := byStudy[key]
+			// A pass that started before this one may still hold the exam.
+			lock := group[0].TenantID + "\x00" + group[0].StudyInstanceUID
+			if workerCount > 1 {
+				if !retrievalStudyLocks.tryLock(lock) {
+					return
+				}
+				defer retrievalStudyLocks.unlock(lock)
+			}
+			for _, candidate := range group {
+				if ctx.Err() != nil {
+					return
+				}
+				service.retrieveQueuedCandidateOfRunningJob(ctx, candidate)
 			}
 		}
+		if workerCount == 1 {
+			// As before the gate: in this goroutine, one candidate at a time.
+			handle(key)
+			continue
+		}
+		workers.Add(1)
+		go func(key string) {
+			defer workers.Done()
+			// A panic here would end the process: no caller can recover it.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					log.Printf("[Ingestion retrieval worker] panic while handling an exam: %v", recovered)
+				}
+			}()
+			handle(key)
+		}(key)
+	}
+	workers.Wait()
 
-		err = service.retrieveQueuedIngestionCandidate(ctx, job, candidate)
-		if err != nil {
-			log.Printf("[Ingestion retrieval worker] cannot process queued candidate candidate_id=%s study_instance_uid=%s err=%v",
+	return cancelled
+}
+
+// retrievalWorkers is how many exams the retrieval worker handles at once
+// (INGESTION_RETRIEVAL_WORKERS, 1 to 8, default 2). With the exam
+// completeness gate off and nothing set it is one, as before the gate.
+func retrievalWorkers() int {
+	if workers, err := strconv.Atoi(strings.TrimSpace(os.Getenv("INGESTION_RETRIEVAL_WORKERS"))); err == nil && workers >= 1 {
+		return min(workers, maxRetrievalWorkers)
+	}
+	if !examCompleteGateEnabled() {
+		return 1
+	}
+	return defaultRetrievalWorkers
+}
+
+const (
+	defaultRetrievalWorkers = 2
+	maxRetrievalWorkers     = 8
+)
+
+// keyedLocks holds one lock per key, taken without waiting.
+type keyedLocks struct {
+	mu   sync.Mutex
+	held map[string]struct{}
+}
+
+var retrievalStudyLocks = &keyedLocks{held: map[string]struct{}{}}
+
+func (locks *keyedLocks) tryLock(key string) bool {
+	locks.mu.Lock()
+	defer locks.mu.Unlock()
+	if _, held := locks.held[key]; held {
+		return false
+	}
+	locks.held[key] = struct{}{}
+	return true
+}
+
+func (locks *keyedLocks) unlock(key string) {
+	locks.mu.Lock()
+	delete(locks.held, key)
+	locks.mu.Unlock()
+}
+
+func (service *InferenceCommandService) retrieveQueuedCandidateOfRunningJob(ctx context.Context, candidate entity.InferenceIngestionCandidate) {
+	job, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobByID(candidate.IngestionJobID)
+	if err != nil {
+		log.Printf("[Ingestion retrieval worker] cannot load ingestion job candidate_id=%s ingestion_job_id=%s err=%v",
+			candidate.ID,
+			candidate.IngestionJobID,
+			err,
+		)
+		return
+	}
+
+	if job.Status != entity.InferenceIngestionJobStatusRunning {
+		if !service.hasActiveManualProcessingRun(ctx, candidate) {
+			log.Printf("[Ingestion retrieval worker] skipping queued candidate because ingestion job is not running candidate_id=%s ingestion_job_id=%s study_instance_uid=%s status=%s",
 				candidate.ID,
+				candidate.IngestionJobID,
 				candidate.StudyInstanceUID,
-				err,
+				job.Status,
 			)
+			return
 		}
 	}
 
-	return nil
+	err = service.retrieveQueuedIngestionCandidate(ctx, job, candidate)
+	if err != nil {
+		log.Printf("[Ingestion retrieval worker] cannot process queued candidate candidate_id=%s study_instance_uid=%s err=%v",
+			candidate.ID,
+			candidate.StudyInstanceUID,
+			err,
+		)
+	}
 }
 
 // Leave scheduled work untouched while startup inventory is unaccounted for.
@@ -2384,13 +2500,13 @@ func (service *InferenceCommandService) retrieveQueuedIngestionCandidate(ctx con
 	}
 
 	if retrievalResult.Outcome == candidateRetrievalOutcomeWaiting {
-		queuedFor := time.Duration(0)
+		queuedFor := time.Since(candidate.UpdatedAt)
 		if candidate.RetrievalQueuedAt != nil {
 			queuedFor = time.Since(*candidate.RetrievalQueuedAt)
 		}
 		if queuedFor < examGateMaxWait() {
-			log.Printf("[Ingestion retrieval worker] exam not complete yet; candidate stays queued candidate_id=%s study_instance_uid=%s reason=%s queued_for=%s",
-				candidate.ID, candidate.StudyInstanceUID, trimmedPointerValue(retrievalResult.LastRetrievalError), queuedFor.Round(time.Second))
+			log.Printf("[Ingestion retrieval worker] exam not complete yet; candidate stays queued candidate_id=%s study=%s reason=%s queued_for=%s",
+				candidate.ID, logredact.UID(candidate.StudyInstanceUID), trimmedPointerValue(retrievalResult.LastRetrievalError), queuedFor.Round(time.Second))
 			return nil
 		}
 		// Waited long enough: the candidate fails, which the work list shows.
@@ -2407,18 +2523,24 @@ func (service *InferenceCommandService) retrieveQueuedIngestionCandidate(ctx con
 // finishOrQueueStableCandidate decides for a candidate that stopped changing
 // on the PACS. Only a complete exam skips the retrieval
 // (exam_completeness_gate.go). Any other is queued: the worker retrieves
-// what is missing, or waits.
+// what is missing, or looks again on a later pass.
 func (service *InferenceCommandService) finishOrQueueStableCandidate(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) {
-	decision, err := service.examCompleteness(ctx, job.TenantID, examSource(job), candidate.StudyInstanceUID, examGateOptions{})
+	decision, _, err := service.examCompleteness(ctx, candidateExamQuery(job, candidate.StudyInstanceUID))
 	if err != nil {
 		log.Println("[Ingestion service] cannot determine if stable ingestion candidate is already local:", err)
 		return
 	}
 
 	if decision.Complete {
-		err = service.persistCandidateRetrievalResult(ctx, job, candidate, localRetrievalResult(decision, nil))
+		err = service.persistCandidateRetrievalResult(ctx, job, candidate, localRetrievalResult(decision, nil, nil))
 		if err != nil {
 			log.Println("[Ingestion service] cannot persist already-local ingestion candidate retrieval result:", err)
+		}
+		return
+	}
+	if decision.Reason == examEmpty {
+		if err = service.persistCandidateRetrievalResult(ctx, job, candidate, emptyExamRetrievalResult()); err != nil {
+			log.Println("[Ingestion service] cannot close the candidate of an empty exam:", err)
 		}
 		return
 	}
@@ -2436,39 +2558,38 @@ func (service *InferenceCommandService) finishOrQueueStableCandidate(ctx context
 }
 
 // localRetrievalResult is the result for a candidate whose exam the gate
-// found complete in the local store.
-func localRetrievalResult(decision examDecision, orthancJobIDs []string) candidateRetrievalResult {
-	result := candidateRetrievalResult{
-		Outcome:            candidateRetrievalOutcomeLocal,
-		OrthancJobIDs:      orthancJobIDs,
-		LastRetrievalState: stringPointer(string(candidateRetrievalOutcomeLocal)),
+// found complete in the local store. A decision that PACS image counts could
+// not confirm is kept in the retrieval details, with the jobs of the
+// retrieval when there was one.
+func localRetrievalResult(decision examDecision, orthancJobIDs []string, jobs []orthancAPITypes.GetJobResponse) candidateRetrievalResult {
+	return candidateRetrievalResult{
+		Outcome:                   candidateRetrievalOutcomeLocal,
+		OrthancJobIDs:             orthancJobIDs,
+		LastRetrievalState:        stringPointer(string(candidateRetrievalOutcomeLocal)),
+		LastRetrievalErrorDetails: examRetrievalDetails(decision, jobs),
 	}
-	if decision.NotVerifiable {
-		result.LastRetrievalErrorDetails = stringPointer(examNotVerifiableDetails)
+}
+
+// emptyExamRetrievalResult closes the candidate of an exam its PACS announces
+// with no image at all: failed, with the state "empty_exam". Nothing is
+// retrieved, retried or run for it.
+func emptyExamRetrievalResult() candidateRetrievalResult {
+	return candidateRetrievalResult{
+		Outcome:            candidateRetrievalOutcomeFailure,
+		LastRetrievalState: stringPointer(string(examEmpty)),
+		LastRetrievalError: stringPointer("Empty exam: the PACS announces no image for it"),
 	}
-	return result
 }
 
 // waitingRetrievalResult leaves a candidate queued: its exam is not complete
-// and a retrieval would not complete it now.
+// and a retrieval would not complete it now. The worker goes on to the next
+// candidate and looks at this one again on a later pass.
 func waitingRetrievalResult(reason examIncompleteReason, orthancJobIDs []string) candidateRetrievalResult {
 	return candidateRetrievalResult{
 		Outcome:            candidateRetrievalOutcomeWaiting,
 		OrthancJobIDs:      orthancJobIDs,
 		LastRetrievalError: stringPointer(string(reason)),
 	}
-}
-
-// manualExamSource is the modality a manual reprocess compares the exam
-// with: the source of its ingestion jobs (the first by name when they differ).
-func manualExamSource(targets []processingRunDispatchTarget) string {
-	source := ""
-	for _, target := range targets {
-		if candidate := examSource(target.job); candidate != "" && (source == "" || candidate < source) {
-			source = candidate
-		}
-	}
-	return source
 }
 
 func (service *InferenceCommandService) persistCandidateRetrievalResult(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, retrievalResult candidateRetrievalResult) error {
@@ -3349,46 +3470,38 @@ func (service *InferenceCommandService) recordFailedProcessingDispatchWithAttent
 
 func (service *InferenceCommandService) retrieveStableCandidate(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) (candidateRetrievalResult, error) {
 	// The gate (exam_completeness_gate.go): only a complete exam is taken as
-	// retrieved without a retrieval.
-	tenantID, source, studyInstanceUID := job.TenantID, examSource(job), candidate.StudyInstanceUID
+	// retrieved without a retrieval. Nothing here waits for an exam to become
+	// complete: a candidate that needs time is left queued for a later pass.
+	gated := examCompleteGateEnabled()
+	query := candidateExamQuery(job, candidate.StudyInstanceUID)
 	ownJobIDs := []string(candidate.OrthancJobIDs)
-	decision, err := service.examCompleteness(ctx, tenantID, source, studyInstanceUID, examGateOptions{})
+	decision, _, err := service.examCompleteness(ctx, query)
 	if err != nil {
-		if !examCompleteGateEnabled() {
+		if !gated {
 			return candidateRetrievalResult{}, err
 		}
-		// The exam cannot be judged now (the PACS or the store does not
-		// answer). One with a stored image is neither dispatched nor failed
-		// for that; one with none is retrieved, as it always was.
+		// The local store or the database does not answer: the candidate is
+		// neither dispatched nor failed for that.
 		log.Printf("[Ingestion retrieval worker] cannot verify that the exam is complete candidate_id=%s err=%v", candidate.ID, err)
-		if local, localErr := service.isStudyPresentLocally(ctx, studyInstanceUID); localErr != nil || local {
-			return waitingRetrievalResult(examCannotVerify, ownJobIDs), nil
-		}
-		decision = examDecision{Reason: examNotStored}
+		return waitingRetrievalResult(examCannotVerify, ownJobIDs), nil
 	}
 
 	if decision.Complete {
-		return localRetrievalResult(decision, nil), nil
+		return localRetrievalResult(decision, nil, nil), nil
+	}
+
+	if decision.Reason == examEmpty {
+		return emptyExamRetrievalResult(), nil
 	}
 
 	if len(ownJobIDs) > 0 {
-		return service.waitForCandidateRetrieval(ctx, job, studyInstanceUID, ownJobIDs)
+		return service.waitForCandidateRetrieval(ctx, job, candidate, ownJobIDs)
 	}
 
 	if decision.waits() {
-		// A move someone else started, or images that arrived a moment ago.
-		if decision.Reason != examMoveUnderWay && decision.RetryIn <= examGateInlineWait {
-			decision, err = service.awaitExamComplete(ctx, tenantID, source, studyInstanceUID, examGateOptions{}, decision.RetryIn+inferenceIngestionRetrievalPollInterval)
-			if err == nil && decision.Complete {
-				return localRetrievalResult(decision, nil), nil
-			}
-			if err != nil {
-				return waitingRetrievalResult(examCannotVerify, nil), nil
-			}
-		}
-		if decision.waits() {
-			return waitingRetrievalResult(decision.Reason, nil), nil
-		}
+		// A move someone else started, an upload, images that arrived a
+		// moment ago, or a PACS that does not answer.
+		return waitingRetrievalResult(decision.Reason, nil), nil
 	}
 
 	retrieveResponses, err := service.OrthancCommandServiceInterface.RetrieveModalityStudyBySeries(ctx, orthancServiceTypes.RetrieveModalityStudyBySeries{
@@ -3400,24 +3513,29 @@ func (service *InferenceCommandService) retrieveStableCandidate(ctx context.Cont
 	})
 	if err != nil {
 		if err.Error() == apiError.DuplicateRecord {
-			// The mover compared the exam with the PACS image by image and
-			// found nothing to move.
-			options := examGateOptions{moverFoundNothingMissing: true}
-			decision, localErr := service.examCompleteness(ctx, tenantID, source, studyInstanceUID, options)
+			decision, facts, localErr := service.examCompleteness(ctx, query)
 			if localErr != nil {
-				if !examCompleteGateEnabled() {
+				if !gated {
 					return candidateRetrievalResult{}, localErr
 				}
 				return waitingRetrievalResult(examCannotVerify, nil), nil
 			}
-			if !decision.Complete && decision.waits() && decision.Reason != examMoveUnderWay && decision.RetryIn <= examGateInlineWait {
-				decision, localErr = service.awaitExamComplete(ctx, tenantID, source, studyInstanceUID, options, decision.RetryIn+inferenceIngestionRetrievalPollInterval)
+			if gated && decision.Reason == examImagesMissing {
+				// The mover compared the exam with the PACS image by image
+				// and found nothing to move: the announced counts are not
+				// usable. The exam is accepted once it is seen at rest.
+				noteShortRetrieval(query, facts, true)
+				decision, _, localErr = service.examCompleteness(ctx, query)
 				if localErr != nil {
 					return waitingRetrievalResult(examCannotVerify, nil), nil
 				}
+				if decision.Reason == examImagesMissing {
+					// The exam changed meanwhile: looked at again later.
+					return waitingRetrievalResult(examImagesMissing, nil), nil
+				}
 			}
 			if decision.Complete {
-				return localRetrievalResult(decision, nil), nil
+				return localRetrievalResult(decision, nil, nil), nil
 			}
 			if decision.waits() {
 				return waitingRetrievalResult(decision.Reason, nil), nil
@@ -3441,11 +3559,12 @@ func (service *InferenceCommandService) retrieveStableCandidate(ctx context.Cont
 		return candidateRetrievalResult{}, err
 	}
 
-	return service.waitForCandidateRetrieval(ctx, job, studyInstanceUID, jobIDs)
+	return service.waitForCandidateRetrieval(ctx, job, candidate, jobIDs)
 }
 
-func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Context, job entity.InferenceIngestionJob, studyInstanceUID string, orthancJobIDs []string) (candidateRetrievalResult, error) {
+func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, orthancJobIDs []string) (candidateRetrievalResult, error) {
 	deadline := time.Now().Add(inferenceIngestionRetrievalTimeout)
+	studyInstanceUID := candidate.StudyInstanceUID
 
 	for {
 		jobs, err := service.OrthancQueryServiceInterface.GetJobsInfo(ctx, orthancJobIDs)
@@ -3466,7 +3585,8 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 		if hasOrthancSuccess(jobs) {
 			// The moves ended well: the exam is taken as retrieved only once
 			// the gate finds it complete (exam_completeness_gate.go).
-			decision, localErr := service.examCompleteness(ctx, job.TenantID, examSource(job), studyInstanceUID, examGateOptions{})
+			query := candidateExamQuery(job, studyInstanceUID)
+			decision, facts, localErr := service.examCompleteness(ctx, query)
 			if localErr != nil {
 				if !examCompleteGateEnabled() {
 					return candidateRetrievalResult{}, localErr
@@ -3475,30 +3595,44 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 			}
 
 			if decision.Complete {
-				result := localRetrievalResult(decision, orthancJobIDs)
-				result.LastRetrievalErrorDetails = marshalOrthancJobs(jobs)
-				return result, nil
+				return localRetrievalResult(decision, orthancJobIDs, jobs), nil
 			}
 
-			if decision.waits() {
-				// Another move of the exam, or its last images a moment ago.
-				if time.Now().After(deadline) {
-					return waitingRetrievalResult(decision.Reason, orthancJobIDs), nil
-				}
-			} else {
-				message := "Orthanc C-MOVE completed but the study is still missing locally"
-				if decision.Reason == examImagesMissing {
-					message = "Series incomplete after retrieve: fewer images are stored than the PACS announces"
-				}
+			if !examCompleteGateEnabled() {
 				return candidateRetrievalResult{
 					Outcome:                   candidateRetrievalOutcomeFailure,
 					OrthancJobIDs:             orthancJobIDs,
 					LastRetrievalState:        stringPointer(string(candidateRetrievalOutcomeFailure)),
-					LastRetrievalError:        stringPointer(message),
+					LastRetrievalError:        stringPointer("Orthanc C-MOVE completed but the study is still missing locally"),
 					LastRetrievalErrorDetails: marshalOrthancJobs(jobs),
 				}, nil
 			}
-		} else if time.Now().After(deadline) {
+
+			// Not complete yet. The candidate is queued again without its
+			// finished moves and looked at on a later pass: it then waits for
+			// a copy at rest, or retrieves once more what is still short.
+			reason := decision.Reason
+			switch reason {
+			case examNotStored:
+				return candidateRetrievalResult{
+					Outcome:                   candidateRetrievalOutcomeFailure,
+					OrthancJobIDs:             orthancJobIDs,
+					LastRetrievalState:        stringPointer(string(candidateRetrievalOutcomeFailure)),
+					LastRetrievalError:        stringPointer("Orthanc C-MOVE completed but the study is still missing locally"),
+					LastRetrievalErrorDetails: marshalOrthancJobs(jobs),
+				}, nil
+			case examImagesMissing:
+				rounds := noteShortRetrieval(query, facts, false)
+				log.Printf("[Ingestion retrieval worker] moves ended well but fewer images are stored than the PACS announces candidate_id=%s study=%s round=%d of %d series_short=%d",
+					candidate.ID, logredact.UID(studyInstanceUID), rounds, examShortCountRounds, facts.Missing)
+			}
+			if queueErr := service.InferenceCommandRepositoryInterface.MarkCandidateRetrievalQueued(candidate.ID); queueErr != nil {
+				return candidateRetrievalResult{}, queueErr
+			}
+			return waitingRetrievalResult(reason, nil), nil
+		}
+
+		if time.Now().After(deadline) {
 			return candidateRetrievalResult{
 				Outcome:                   candidateRetrievalOutcomeTimeout,
 				OrthancJobIDs:             orthancJobIDs,
@@ -3571,6 +3705,13 @@ func (service *InferenceCommandService) generateInferenceModelPredictRequest(ctx
 	}
 	if !retrieved {
 		return dockerInferenceTypes.PredictRequest{}, "", errors.New(apiError.StudyNotAvailableLocally)
+	}
+	// A direct prediction reads the stored images: like every other run, it
+	// starts only on a complete exam (exam_completeness_gate.go).
+	if examCompleteGateEnabled() {
+		if err := service.requireCompleteExam(ctx, tenantID, data.StudyInstanceUID, data.SeriesInstanceUIDs); err != nil {
+			return dockerInferenceTypes.PredictRequest{}, "", err
+		}
 	}
 
 	// get inference model
