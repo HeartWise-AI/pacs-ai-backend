@@ -121,3 +121,14 @@ def test_a_result_keeps_the_tables_figures_and_texts_of_its_own_model():
     assert "release rule was not met" in page["v19"] and "release rule was not met" not in page["v26"]
     assert "on the v26 validation set" in page["v26"] and "v19 validation set" not in page["v26"]
     assert "v26 validation set" not in page["v19"]
+
+
+def test_the_ffr_ifr_block_quotes_the_auroc_of_the_result_model_in_both_languages():
+    phys = {"ffr": 0.78, "ifr": 0.90, "ffr_abnormal": True, "ifr_abnormal": False, "ffr_abnormal_prob": 0.71, "ifr_abnormal_prob": 0.30,
+            "ffr_abnormal_threshold": 0.5111, "ifr_abnormal_threshold": 0.622, "operating_point": "balanced"}
+    for model, en, fr_text, others in (("v26", "0.68", "0,68", ("0.71", "0,71")), ("v19", "0.71", "0,71", ("0.68", "0,68"))):
+        english, french = (report_compact.phys_block(phys, model, lang).split("</dl>")[1] for lang in ("en", "fr"))
+        both_languages = report_compact.phys_block(phys, model).split("</dl>")[1]
+        assert f"Test AUROC about {en}. " in english and f"AUROC test environ {fr_text}. " in french
+        assert f"Test AUROC about {en}. " in both_languages
+        assert not any(o in text for o in others for text in (english, french, both_languages)), model
