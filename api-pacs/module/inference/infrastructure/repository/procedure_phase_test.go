@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +91,26 @@ func TestDefaultReadersKeepToDiagnosticExecutions(t *testing.T) {
 		require.Contains(t, seen, diagnosticJobs)
 		require.Contains(t, seen, "activity_jobs.procedure_phase = 'diagnostic'")
 	})
+	t.Run("AI Predictions scopes and launchers", func(t *testing.T) {
+		for _, scope := range []types.PredictionsScope{types.PredictionsScopeRequestedBy, types.PredictionsScopeAutomatic, types.PredictionsScopePeople} {
+			fragment, err := predictionsScopeFragment(scope)
+			require.NoError(t, err)
+			require.Contains(t, fragment, "phase_jobs.processing_run_id = scope_runs.id")
+			require.Contains(t, fragment, noOtherPhaseRun)
+		}
+		handler := &processingRunTestHandler{}
+		handler.query = func(query string, _ interface{}, _ interface{}) error {
+			require.Contains(t, query, "phase_jobs.processing_run_id = r.id")
+			require.Contains(t, query, noOtherPhaseRun)
+			// The named query compiles (no stray colon).
+			_, _, err := sqlx.Named(query, map[string]interface{}{"tenant_id": "t", "study_instance_uids": "s"})
+			require.NoError(t, err)
+			return nil
+		}
+		_, err := (&InferencePredictionsRepository{PostgresSQLDBHandlerInterface: handler}).ListPredictionLaunchers(
+			context.Background(), "tenant-a", []string{"1.2.3"})
+		require.NoError(t, err)
+	})
 	t.Run("run history of an exam", func(t *testing.T) {
 		handler := &processingRunTestHandler{}
 		handler.query = func(query string, _ interface{}, _ interface{}) error {
@@ -130,5 +151,14 @@ func TestTheMigrationAddsTheColumnWithADiagnosticDefault(t *testing.T) {
 	require.Contains(t, string(up), "ADD COLUMN procedure_phase TEXT NOT NULL DEFAULT 'diagnostic'")
 	down, err := os.ReadFile("../../../../infrastructures/database/postgresql/migrations/000033_execution_procedure_phase.down.sql")
 	require.NoError(t, err)
+	require.Contains(t, string(up), "NOT VALID")
+	// The AI usage log is told the phase of an execution of another phase.
+	require.Contains(t, string(up), "'procedure_phase', NULLIF(NEW.procedure_phase, 'diagnostic')")
+	require.NotContains(t, string(down), "NEW.procedure_phase")
+	require.Contains(t, string(down), "CREATE OR REPLACE FUNCTION medlog_processing_job_events()")
+	require.Contains(t, string(up), "VALIDATE CONSTRAINT ck_ingestion_processing_jobs_procedure_phase")
 	require.Contains(t, string(down), "DROP COLUMN IF EXISTS procedure_phase")
+	// Never dropped over executions of another phase: they would read as diagnostic.
+	require.Less(t, strings.Index(string(down), "RAISE EXCEPTION"), strings.Index(string(down), "DROP COLUMN"))
+	require.Contains(t, string(down), "procedure_phase <> 'diagnostic'")
 }

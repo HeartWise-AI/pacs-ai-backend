@@ -184,9 +184,17 @@ func (service *InferenceQueryService) SuggestViewerRunPhase(ctx context.Context,
 	// Per workspace, model and modality of the model: a bounded set.
 	memory := tenantID + "\x00" + request.Modality + "\x00" + request.ModelName
 	answer, found, err := service.RunPhaseSuggestions.SuggestRunPhase(ctx, tenantID, studyInstanceUID, request)
+	if err == nil && found && !types.WellFormedPhaseSuggestion(answer) {
+		// An answer that is not one (no list, a phase without a valid name) says
+		// nothing of the model's phases: never "no phases", never remembered.
+		err, found = errors.New("malformed phase advice"), false
+	}
 	if err == nil && found {
 		result := types.ViewerRunPhaseSuggestionOf(answer)
-		service.runPhaseMemory.Store(memory, append([]types.ViewerRunPhaseOption{}, result.Phases...))
+		// "Video selection off" is a setting of the moment, not what the model has.
+		if result.Reason != types.RunPhaseReasonVideoSelectionOff {
+			service.runPhaseMemory.Store(memory, append([]types.ViewerRunPhaseOption{}, result.Phases...))
+		}
 		return result, nil
 	}
 	if err != nil {

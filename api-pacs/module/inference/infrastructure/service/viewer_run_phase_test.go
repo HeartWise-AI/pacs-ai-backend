@@ -258,7 +258,9 @@ func TestSuggestViewerRunPhaseRefusesBeforeAskingStudyService(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			service, _, _ := phaseAdviceService()
-			suggestions := &fakeRunPhaseSuggestions{found: true}
+			suggestions := &fakeRunPhaseSuggestions{found: true, answer: serviceTypes.StudyServicePhaseSuggestion{
+				Phases: []serviceTypes.StudyServicePhaseOption{},
+			}}
 			service.RunPhaseSuggestions = suggestions
 			input := base
 			test.mutate(service, &input)

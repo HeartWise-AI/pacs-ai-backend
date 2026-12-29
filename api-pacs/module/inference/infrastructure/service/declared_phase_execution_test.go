@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
+	"api-pacs/module/inference/application"
 	"api-pacs/module/inference/domain/entity"
 	domainRepository "api-pacs/module/inference/domain/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
@@ -206,6 +208,27 @@ func TestSuggestViewerRunPhaseFailsClosedAndChecksWhatTheRunChecks(t *testing.T)
 		_, err = service.SuggestViewerRunPhase(ctx, input)
 		require.NoError(t, err)
 	})
+	t.Run("another user's private upload: the refusal of the results route, and study-service is not asked", func(t *testing.T) {
+		service, _, _ := phaseAdviceService()
+		service.ResultVisibility = privateUploadOf("1.2.3")
+		suggestions := &fakeRunPhaseSuggestions{found: true, answer: listed}
+		service.RunPhaseSuggestions = suggestions
+
+		_, err := service.SuggestViewerRunPhase(signedInAs("user-b"), input)
+		// What the results and report routes of the study answer this user.
+		sibling := service.requireStudyVisible(signedInAs("user-b"), "tenant-a", "1.2.3")
+		require.Error(t, err)
+		require.Error(t, sibling)
+		require.Equal(t, sibling.Error(), err.Error())
+		require.EqualError(t, err, apiError.MissingRecord)
+		require.Zero(t, suggestions.calls)
+
+		// Nothing was learnt for anyone: its owner is answered by study-service.
+		got, err := service.SuggestViewerRunPhase(signedInAs("user-a"), input)
+		require.NoError(t, err)
+		require.Len(t, got.Phases, 2)
+		require.Equal(t, 1, suggestions.calls)
+	})
 	t.Run("a modality the model does not read", func(t *testing.T) {
 		service, _, _ := phaseAdviceService()
 		suggestions := &fakeRunPhaseSuggestions{found: true, answer: listed}
@@ -226,4 +249,125 @@ func phaseAdviceService() (*InferenceQueryService, *viewerStudyResultsProvider, 
 	info.SupportedDicomModalities = []string{"XA"}
 	service.DockerInferenceAPIInterface = &viewerModelInfoAPI{info: info}
 	return service, provider, runs
+}
+
+// A 200 that does not list phases says nothing of the model: it is neither
+// answered as "no phases" nor remembered.
+func TestSuggestViewerRunPhaseRefusesAnAnswerThatIsNotOne(t *testing.T) {
+	ctx := context.Background()
+	input := serviceTypes.SuggestViewerRunPhase{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ModelRef: "registration-1", SeriesInstanceUIDs: []string{"1.2.3.10"},
+	}
+	for name, body := range map[string]string{
+		"empty object":         `{}`,
+		"no list":              `{"phases":null}`,
+		"phases without names": `{"phases":[{"name":"diagnostic"},{"name":"post_pci"}]}`,
+		"one invalid name":     `{"phases":[{"id":"diagnostic"},{"id":"Post PCI"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var answer serviceTypes.StudyServicePhaseSuggestion
+			require.NoError(t, json.Unmarshal([]byte(body), &answer))
+			service, _, _ := phaseAdviceService()
+			service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{found: true, answer: answer}
+
+			_, err := service.SuggestViewerRunPhase(ctx, input)
+			require.EqualError(t, err, apiError.InferenceModelUnavailable)
+
+			// Not remembered: a failure that follows is still a failure.
+			service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{err: errors.New("timeout")}
+			_, err = service.SuggestViewerRunPhase(ctx, input)
+			require.EqualError(t, err, apiError.InferenceModelUnavailable)
+		})
+	}
+
+	t.Run("video selection off is answered, not remembered", func(t *testing.T) {
+		var off serviceTypes.StudyServicePhaseSuggestion
+		require.NoError(t, json.Unmarshal([]byte(`{"phases":[],"reason":"video_selection_off"}`), &off))
+		service, _, _ := phaseAdviceService()
+		service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{found: true, answer: off}
+		got, err := service.SuggestViewerRunPhase(ctx, input)
+		require.NoError(t, err)
+		require.Empty(t, got.Phases)
+
+		service.RunPhaseSuggestions = &fakeRunPhaseSuggestions{err: errors.New("timeout")}
+		_, err = service.SuggestViewerRunPhase(ctx, input)
+		require.EqualError(t, err, apiError.InferenceModelUnavailable)
+	})
+}
+
+// The result of an execution names its phase when it is not the diagnostic
+// one, from the phase stored at dispatch or from a job reclassified later.
+// Such a report is never stored back to the PACS.
+func TestExecutionResultNamesAnotherPhaseAndIsNotStoredBack(t *testing.T) {
+	for name, test := range map[string]struct {
+		stored, job string
+		want        string
+	}{
+		"diagnostic":         {"diagnostic", "", ""},
+		"declared post-PCI":  {"post_pci", "post_pci", "post_pci"},
+		"stored only":        {"post_pci", "", "post_pci"},
+		"reclassified later": {"diagnostic", "post_pci", "post_pci"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repository, dispatcher, input := validExecutionResultFixture()
+			repository.execution.ProcedurePhase = test.stored
+			dispatcher.job.RunPhase = test.job
+			service := &InferenceQueryService{
+				InferenceProcessingRunRepositoryInterface: repository,
+				ProcessingResultProviderInterface:         dispatcher,
+			}
+
+			result, err := service.GetProcessingRunExecutionResult(context.Background(), input)
+			require.NoError(t, err)
+			require.Equal(t, test.want, result.RunPhase)
+			body, err := json.Marshal(result)
+			require.NoError(t, err)
+			require.Equal(t, test.want != "", strings.Contains(string(body), `"runPhase"`))
+
+			if test.want != "" {
+				reports := &StoreBackReports{Results: service, Studies: storeBackStudiesFake{}}
+				_, _, _, _, _, pdf, _, err := reports.RegisteredStoreBackReport(context.Background(), input.TenantID, input.RunID+":"+input.ExecutionID)
+				require.EqualError(t, err, apiError.ReportNotAvailable)
+				require.Nil(t, pdf)
+			}
+		})
+	}
+}
+
+type reclassifiedJobs struct {
+	application.ProcessingDispatcherInterface
+	phase string
+	err   error
+}
+
+func (jobs *reclassifiedJobs) GetJobByID(_ context.Context, tenantID, jobID string) (serviceTypes.StudyServiceJob, bool, error) {
+	return serviceTypes.StudyServiceJob{JobID: jobID, TenantID: &tenantID, StudyInstanceUID: "7.2", RunPhase: jobs.phase, Status: "completed"}, true, jobs.err
+}
+
+// An execution stored as diagnostic whose job was reclassified post-PCI in
+// study-service: a vote that names the job is refused as for any post-PCI job.
+func TestFeedbackOnAReclassifiedJobIsRefused(t *testing.T) {
+	job := "job-1"
+	store := newFeedbackStore()
+	command, _ := feedbackStoreServices(store)
+	command.ResultVisibility = privateUploadOf("7.1")
+	command.InferenceProcessingRunRepositoryInterface = &declaredPhaseRunRepository{executions: []entity.InferenceIngestionProcessingJob{
+		{ID: "execution-1", ProcedurePhase: "diagnostic", StudyServiceJobID: &job},
+	}}
+	jobs := &reclassifiedJobs{phase: "post_pci"}
+	command.ProcessingDispatcherInterface = jobs
+	vote := func() error {
+		data := reportVote("execution-1", entity.ApproveFeedbackType)
+		data.RunID, data.StudyServiceJobID = "run-1", job
+		return command.UpdateModelFeedback(signedInAs("user-a"), data)
+	}
+
+	require.EqualError(t, vote(), apiError.FeedbackPhaseNotSupported)
+	jobs.err = errors.New("timeout")
+	require.EqualError(t, vote(), apiError.InferenceResultServiceUnavailable)
+	require.Empty(t, store.feedbacks)
+
+	jobs.phase, jobs.err = "diagnostic", nil
+	require.NoError(t, vote())
+	require.Len(t, store.feedbacks, 1)
 }

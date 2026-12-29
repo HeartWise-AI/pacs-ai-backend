@@ -37,7 +37,8 @@ type StudyServicePhaseSuggestion struct {
 	Phases         []StudyServicePhaseOption `json:"phases"`
 	SuggestedPhase *string                   `json:"suggested_phase"`
 	// Reason says why: after_pci_on_treated_side, before_and_after_pci,
-	// before_pci, no_pci_seen, unknown_order, no_classification.
+	// before_pci, untreated_side_only, no_pci_seen, unknown_order,
+	// no_classification, no_phase_registry, video_selection_off.
 	Reason string `json:"reason"`
 }
 
@@ -114,6 +115,24 @@ func ValidRunPhaseToken(phase string) bool {
 // study-service (longer than a phase name).
 func validRunPhaseCode(code string) bool {
 	return runPhaseCodeMax.MatchString(code)
+}
+
+// RunPhaseReasonVideoSelectionOff is study-service's reason for an empty list
+// while its video selection is switched off.
+const RunPhaseReasonVideoSelectionOff = "video_selection_off"
+
+// WellFormedPhaseSuggestion tells whether study-service's answer lists the
+// model's phases: a list (possibly empty) whose every entry has a valid name.
+func WellFormedPhaseSuggestion(answer StudyServicePhaseSuggestion) bool {
+	if answer.Phases == nil {
+		return false
+	}
+	for _, option := range answer.Phases {
+		if !ValidRunPhaseToken(strings.TrimSpace(option.Phase)) {
+			return false
+		}
+	}
+	return true
 }
 
 // ViewerRunPhaseSuggestionOf keeps what the viewer shows of study-service's

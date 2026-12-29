@@ -108,6 +108,18 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 		if err == nil {
 			diagnostic, err = service.reportOfDiagnosticExecution(ctx, data.TenantID, runID, executionID, jobID)
 		}
+		// A run reclassified in study-service after its dispatch keeps the
+		// phase stored here: the job itself is asked when the vote names it.
+		if err == nil && diagnostic && jobID != "" && service.ProcessingDispatcherInterface != nil {
+			job, found, lookupErr := service.ProcessingDispatcherInterface.GetJobByID(ctx, data.TenantID, jobID)
+			if lookupErr != nil {
+				log.Printf("[Model feedback] study-service job lookup failed tenant_id=%s err=%v", data.TenantID, lookupErr)
+				return errors.New(apiError.InferenceResultServiceUnavailable)
+			}
+			if found && strings.TrimSpace(job.JobID) == jobID && trimmedPointerValue(job.TenantID) == data.TenantID {
+				diagnostic = job.Diagnostic()
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -200,4 +212,20 @@ func (service *InferenceCommandService) reportOfDiagnosticExecution(ctx context.
 		}
 	}
 	return true, nil
+}
+
+// resultRunPhase is the phase a result is shown with when it is not a
+// diagnostic one: the phase stored at dispatch, else the one the job says.
+func resultRunPhase(execution entity.InferenceIngestionProcessingJob, job types.StudyServiceJob) string {
+	if phase := otherProcedurePhase(&execution); phase != "" {
+		return phase
+	}
+	if job.Diagnostic() {
+		return ""
+	}
+	if phase, _ := job.Phase(); phase != "" && phase != types.DefaultRunPhase {
+		return phase
+	}
+	// It contradicts itself: not a diagnostic result for certain.
+	return "unknown"
 }

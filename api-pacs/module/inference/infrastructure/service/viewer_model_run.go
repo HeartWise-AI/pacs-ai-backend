@@ -151,8 +151,8 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 			ModelName:    job.ModelName,
 			ModelVersion: nonEmptyStringPointer(job.ModelVersion),
 			Modality:     executionModality,
-			// Kept here from the start: study-service's callbacks do not name
-			// the phase, and no reader may take this run for a diagnostic one.
+			// Kept here from the start, whatever the callbacks say later: no
+			// reader may take this run for a diagnostic one.
 			ProcedurePhase: runPhase,
 		}},
 	})

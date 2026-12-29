@@ -345,6 +345,10 @@ type HandleStudyServiceProcessingCallback struct {
 	// JobCreatedAt is known when the job was read from study-service; an event
 	// carries it only as the time of its first one (queued).
 	JobCreatedAt *time.Time
+
+	// RunPhase is the procedure phase the callback names; empty from a
+	// study-service that does not say it.
+	RunPhase string
 }
 
 type HandleStudyServiceProcessingCallbackResult struct {

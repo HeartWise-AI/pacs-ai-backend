@@ -32,6 +32,10 @@ type Source struct {
 	ContainerName      string   `json:"container_name,omitempty"`
 	Backfilled         bool     `json:"backfilled,omitempty"`
 
+	// ProcedurePhase is the procedure phase of an execution of another phase
+	// than the diagnostic one (post_pci): absent for a diagnostic run.
+	ProcedurePhase string `json:"procedure_phase,omitempty"`
+
 	// RunOrigin says what started a run more precisely than RunTrigger
 	// (upload-autorun, wake-run, reprocess-batch, chat-agent, remote-api...).
 	RunOrigin string `json:"run_origin,omitempty"`
@@ -261,6 +265,7 @@ func Build(row OutboxRow, received time.Time) (*Document, error) {
 	setLocal(document.X, "x-source", source.Source)
 	setLocal(document.X, "x-processing_run_id", source.ProcessingRunID)
 	setLocal(document.X, "x-run_trigger", source.RunTrigger)
+	setLocal(document.X, "x-procedure_phase", source.ProcedurePhase)
 	setLocal(document.X, "x-container", source.ContainerName)
 	if source.Backfilled {
 		document.X["x-backfilled"] = true

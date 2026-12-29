@@ -886,6 +886,7 @@ func (service *InferenceQueryService) processingRunExecutionResult(ctx context.C
 		CompletedAt:      *execution.CompletedAt,
 		Result:           append(json.RawMessage(nil), job.ResultJSON...),
 		SelectedViews:    normalizeSelectedViews(job.SelectedViews),
+		RunPhase:         resultRunPhase(execution, job.StudyServiceJob),
 	}, currentName, nil
 }
 

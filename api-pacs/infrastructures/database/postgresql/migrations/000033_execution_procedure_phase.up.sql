@@ -2,8 +2,8 @@
 --
 -- A run a user starts from the viewer on series they chose is of the phase
 -- they declare. api-pacs dispatches it, so it has an execution here, and
--- study-service's callbacks do not name the phase: the execution records it
--- when it is created. Every reader that means "the model's diagnostic result"
+-- the execution records its phase when it is created (study-service's
+-- callbacks name it too, as a cross-check only). Every reader that means "the model's diagnostic result"
 -- (AI Predictions, run history, worklist status, report counts, feedback)
 -- keeps to procedure_phase = 'diagnostic'.
 --
@@ -15,10 +15,77 @@
 --
 -- A constant default: PostgreSQL adds the column without rewriting the table.
 -- It gives up after 5 s instead of queueing behind a long reader.
+-- The check is added without reading the table (NOT VALID still applies to
+-- every new row), then validated on its own, under a lock that lets readers
+-- and writers through.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE ingestion_processing_jobs
-    ADD COLUMN procedure_phase TEXT NOT NULL DEFAULT 'diagnostic'
-    CONSTRAINT ck_ingestion_processing_jobs_procedure_phase
-        CHECK (procedure_phase ~ '^[a-z][a-z0-9_]{0,31}$' AND procedure_phase <> 'all');
+    ADD COLUMN procedure_phase TEXT NOT NULL DEFAULT 'diagnostic';
+ALTER TABLE ingestion_processing_jobs
+    ADD CONSTRAINT ck_ingestion_processing_jobs_procedure_phase
+        CHECK (procedure_phase ~ '^[a-z][a-z0-9_]{0,31}$' AND procedure_phase <> 'all') NOT VALID;
 COMMIT;
+ALTER TABLE ingestion_processing_jobs
+    VALIDATE CONSTRAINT ck_ingestion_processing_jobs_procedure_phase;
+
+-- The AI usage log names the phase of an execution of another phase: its
+-- documents are sealed and never rewritten, so it is said from the start.
+CREATE OR REPLACE FUNCTION medlog_processing_job_events() RETURNS trigger AS $$
+DECLARE
+    old_status text := CASE WHEN TG_OP = 'UPDATE' THEN OLD.status::text END;
+    new_status text := NEW.status::text;
+    old_terminal boolean := old_status IN ('completed', 'failed', 'skipped', 'cancelled');
+    new_terminal boolean := new_status IN ('completed', 'failed', 'skipped', 'cancelled');
+    src jsonb;
+    start_id uuid;
+BEGIN
+    IF TG_OP = 'UPDATE' AND old_status IS NOT DISTINCT FROM new_status THEN
+        RETURN NEW;
+    END IF;
+    BEGIN
+        SELECT jsonb_strip_nulls(jsonb_build_object(
+            'source', 'ingestion-job',
+            'job_id', NEW.id,
+            'processing_run_id', NEW.processing_run_id,
+            'model_name', NEW.model_name,
+            'model_version', NEW.model_version,
+            'modality', NEW.modality,
+            'status', new_status,
+            'skip_reason_code', NEW.skip_reason_code,
+            'study_service_job_id', NEW.study_service_job_id,
+            -- Only of another phase than the diagnostic one: a diagnostic event is as before.
+            'procedure_phase', NULLIF(NEW.procedure_phase, 'diagnostic'),
+            'study_instance_uid', c.study_instance_uid,
+            'requested_by_user_id', r.requested_by_user_id,
+            'run_trigger', r.run_trigger::text,
+            'run_origin', (SELECT o.origin FROM ingestion_processing_run_origins o WHERE o.run_id = NEW.processing_run_id)))
+          INTO src
+          FROM (SELECT 1) AS one
+          LEFT JOIN ingestion_candidates c ON c.id = NEW.candidate_id
+          LEFT JOIN ingestion_processing_runs r ON r.id = NEW.processing_run_id;
+
+        IF TG_OP = 'INSERT' OR (old_terminal AND NOT new_terminal) THEN
+            INSERT INTO medlog_outbox (tenant_id, event_type, run_id, source)
+            VALUES (NEW.tenant_id, 'inference-start', NEW.id, src);
+        END IF;
+
+        IF new_terminal AND (TG_OP = 'INSERT' OR NOT old_terminal) THEN
+            SELECT event_id INTO start_id FROM medlog_outbox
+             WHERE run_id = NEW.id AND event_type = 'inference-start'
+             ORDER BY seq DESC LIMIT 1;
+            IF start_id IS NULL THEN
+                -- A job created before the log existed.
+                INSERT INTO medlog_outbox (tenant_id, event_type, run_id, source)
+                VALUES (NEW.tenant_id, 'inference-start', NEW.id, src || '{"backfilled": true}'::jsonb)
+                RETURNING event_id INTO start_id;
+            END IF;
+            INSERT INTO medlog_outbox (tenant_id, event_type, run_id, parent_event_id, source)
+            VALUES (NEW.tenant_id, 'human-output', NEW.id, start_id, src);
+        END IF;
+    EXCEPTION WHEN OTHERS THEN
+        RAISE WARNING 'medlog: cannot log job % (%): %', NEW.id, new_status, SQLERRM;
+    END;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;

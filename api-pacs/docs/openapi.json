@@ -7315,7 +7315,7 @@
                 }
               },
               "suggestedPhase": { "type": "string", "nullable": true, "description": "One of phases, or null when the exam gives no suggestion" },
-              "reason": { "type": "string", "description": "Why: after_pci_on_treated_side, before_and_after_pci, before_pci, untreated_side_only, no_pci_seen, unknown_order, no_classification, no_phase_registry" }
+              "reason": { "type": "string", "description": "Why: after_pci_on_treated_side, before_and_after_pci, before_pci, untreated_side_only, no_pci_seen, unknown_order, no_classification, no_phase_registry, video_selection_off (an empty list that is not remembered)" }
             }
           }
         }
@@ -7419,6 +7419,7 @@
           "runId": { "type": "string" },
           "executionId": { "type": "string" },
           "studyInstanceUID": { "type": "string" },
+          "runPhase": { "type": "string", "description": "Procedure phase of a result of another phase than the diagnostic one (stored at dispatch, else the one study-service says for a run reclassified later; unknown when the job contradicts itself). Absent for a diagnostic result. Such a report is never stored back to the PACS." },
           "modelName": { "type": "string" },
           "modelVersion": { "type": "string", "nullable": true },
           "status": { "type": "string", "enum": ["completed"] },

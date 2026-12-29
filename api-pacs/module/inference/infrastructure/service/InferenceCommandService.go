@@ -643,6 +643,10 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
 	}
 	manualProcessingRun := false
+	callbackPhase := strings.TrimSpace(data.RunPhase)
+	if callbackPhase != "" && !types.ValidRunPhaseToken(callbackPhase) {
+		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
+	}
 	var existing entity.InferenceIngestionProcessingJob
 	if processingRunID != "" {
 		run, runErr := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(
@@ -679,7 +683,18 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 			}
 		}
 	} else {
+		// A job of another procedure phase that has no run here is not the
+		// model's execution for the exam: its callback neither creates one
+		// nor moves the diagnostic one.
+		if callbackPhase != "" && callbackPhase != entity.DiagnosticProcedurePhase {
+			return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
+		}
 		existing, err = service.InferenceQueryRepositoryInterface.SelectInferenceIngestionProcessingJobByCandidateModel(candidate.ID, modelName)
+	}
+	if err == nil && callbackPhase != "" && callbackPhase != repositoryTypes.ExecutionProcedurePhase(existing.ProcedurePhase) {
+		// The phase stored when the run was dispatched is the one kept: every
+		// reader already decided on it. No identifier in the log.
+		log.Printf("[Ingestion callback] the procedure phase of the callback differs from the one stored at dispatch: the stored one is kept")
 	}
 	if err != nil {
 		if processingRunID != "" {
@@ -816,6 +831,12 @@ func (service *InferenceCommandService) publishCommittedWorklistNotification(
 		transition.Outcome,
 	)
 	if service.WorklistNotificationPublisherInterface == nil {
+		return
+	}
+	// The worklist shows the diagnostic status of a study, and its live events
+	// carry no phase: the run of another procedure phase is not announced
+	// there (it would replace the study's status until the next reload).
+	if !transition.Execution.Diagnostic() {
 		return
 	}
 	attentionReasons := transition.Run.AttentionReasons

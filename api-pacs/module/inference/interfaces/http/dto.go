@@ -280,6 +280,10 @@ type StudyServiceProcessingCallbackRequest struct {
 	// RetryOfJobID is the skipped study-service job this one runs again; only
 	// jobs study-service started by itself carry it.
 	RetryOfJobID *string `json:"retry_of_job_id" validate:"omitempty,max=50"`
+
+	// RunPhase is the procedure phase of the job, from a study-service that
+	// says it. It is compared with the phase stored at dispatch, never stored.
+	RunPhase *string `json:"run_phase" validate:"omitempty,max=64"`
 }
 
 type GetContainerInfoResponse struct {

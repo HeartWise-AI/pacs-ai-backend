@@ -190,6 +190,10 @@ type ProcessingRunExecutionResult struct {
 	Result           json.RawMessage                              `json:"result"`
 	// SelectedViews is null when the run did not record its view selection.
 	SelectedViews json.RawMessage `json:"selectedViews"`
+	// RunPhase is the procedure phase of a result of another phase than the
+	// diagnostic one: the one stored at dispatch, else the one the job says
+	// (a run reclassified later). Absent for a diagnostic result.
+	RunPhase string `json:"runPhase,omitempty"`
 }
 
 // StudyProcessingRunHistoryPage returns complete runs newest first.
