@@ -545,6 +545,24 @@ func (t *moveTracker) active() []string {
 	return ids
 }
 
+// unfinishedForStudy reports whether a move of a series of the study, sent to
+// Orthanc or waiting for a slot, has no final state yet.
+func (t *moveTracker) unfinishedForStudy(studyInstanceUID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, move := range t.moves {
+		if move.done {
+			continue
+		}
+		for _, part := range move.parts {
+			if part.studyInstanceUID == studyInstanceUID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // requestPriority reads the Orthanc priority of a move request, as built here
 // (int) or read back from JSON (float64).
 func requestPriority(request map[string]interface{}) int {
@@ -582,8 +600,9 @@ func incompleteView(job types.GetJobResponse, local, expected int) types.GetJobR
 
 // localSeries is what the local store holds of one series.
 type localSeries struct {
-	orthancID string
-	instances int
+	orthancID  string
+	instances  int
+	lastUpdate time.Time // zero when Orthanc does not say
 }
 
 type moveKind int

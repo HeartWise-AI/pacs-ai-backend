@@ -202,7 +202,7 @@ func TestSuccessfulCMoveWithoutLocalStudyIsRetrievalFailure(t *testing.T) {
 		}}},
 	}
 
-	result, err := service.waitForCandidateRetrieval(context.Background(), "1.2.3", []string{"cmove-job-a"})
+	result, err := service.waitForCandidateRetrieval(context.Background(), entity.InferenceIngestionJob{TenantID: "tenant-a", DICOMModality: "pacs"}, "1.2.3", []string{"cmove-job-a"})
 
 	require.NoError(t, err)
 	require.Equal(t, candidateRetrievalOutcomeFailure, result.Outcome)
@@ -222,7 +222,7 @@ func TestPartialLocalStudyDoesNotCompleteRetrievalWhileCMoveIsPending(t *testing
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := service.waitForCandidateRetrieval(ctx, "1.2.3", []string{"cmove-job-a", "cmove-job-b"})
+	_, err := service.waitForCandidateRetrieval(ctx, entity.InferenceIngestionJob{TenantID: "tenant-a", DICOMModality: "pacs"}, "1.2.3", []string{"cmove-job-a", "cmove-job-b"})
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Equal(t, 1, query.calls, "retrieval must inspect every C-MOVE job before accepting a locally visible study")

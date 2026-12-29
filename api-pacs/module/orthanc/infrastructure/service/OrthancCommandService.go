@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -209,6 +210,31 @@ func (service *OrthancCommandService) RemoveDICOMModality(ctx context.Context, t
 	}
 
 	return nil
+}
+
+// StudyStoredFacts gathers what decides whether every image of a study has
+// arrived (see the provider). The modality is the tenant's own. A study a
+// user uploaded is never asked of a modality, and neither is a study with no
+// modality given: both are read from the local store only.
+func (service *OrthancCommandService) StudyStoredFacts(ctx context.Context, data types.RetrieveModalityStudyBySeries) (orthancAPITypes.StudyStoredFacts, error) {
+	modalityID := strings.TrimSpace(data.ModalityID)
+	if modalityID != "" {
+		uploaded, err := service.wasUploaded(ctx, data.StudyInstanceUID)
+		if err != nil {
+			return orthancAPITypes.StudyStoredFacts{}, errors.New(apiError.DatabaseError)
+		}
+		if uploaded {
+			modalityID = ""
+		}
+	}
+	if modalityID != "" {
+		dicomModality, err := authorizeDICOMModality(ctx, service.OrthancCommandRepositoryInterface, data.TenantID, modalityID)
+		if err != nil {
+			return orthancAPITypes.StudyStoredFacts{}, err
+		}
+		modalityID = dicomModality.ModalityID
+	}
+	return service.OrthancAPIInterface.StudyStoredFacts(ctx, modalityID, os.Getenv("ORTHANC_AET"), data.StudyInstanceUID)
 }
 
 // RetrieveModalityStudyBySeries retrieve modality study by series

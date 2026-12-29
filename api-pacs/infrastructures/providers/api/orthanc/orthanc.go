@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"api-pacs/infrastructures/providers/api/orthanc/types"
@@ -620,6 +621,123 @@ func (o *OrthancAPI) RetrieveModalityStudyBySeries(ctx context.Context, modality
 	return results, nil
 }
 
+// StudyStoredFacts gathers what decides whether every image of a study has
+// arrived: the series a modality announces against the stored ones, when the
+// store last received an image of the study, and whether a move of it is
+// under way. An empty modalityID, or a modality that does not list the
+// study, leaves PACSSource false. The modality's answer is kept for
+// studySeriesAnswerLifetime, so the candidates of one study decided in a row
+// cost one series-level query.
+func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityID, localAet, studyInstanceUID string) (types.StudyStoredFacts, error) {
+	var remote []types.QueryModalitySeriesAnswersResponse
+	pacsSource := false
+	if strings.TrimSpace(modalityID) != "" {
+		var err error
+		remote, err = studySeriesAnswers.get(modalityID, studyInstanceUID, func() ([]types.QueryModalitySeriesAnswersResponse, error) {
+			return o.FindModalitySeriesByStudy(ctx, modalityID, localAet, studyInstanceUID)
+		})
+		switch {
+		case err == nil:
+			pacsSource = true
+		case err.Error() == apiError.MissingRecord:
+			// The modality does not have the study: an upload, or a study pushed here.
+		default:
+			return types.StudyStoredFacts{}, err
+		}
+	}
+	local, err := o.localSeriesInventory(studyInstanceUID)
+	if err != nil {
+		return types.StudyStoredFacts{}, err
+	}
+	facts := studyStoredFacts(remote, local)
+	facts.PACSSource = pacsSource
+	// Read last: a move that started while the store was read is seen.
+	facts.MovesActive = seriesMoves.unfinishedForStudy(studyInstanceUID)
+	return facts, nil
+}
+
+// studyStoredFacts compares the series a modality announces with the stored ones.
+func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local map[string]localSeries) types.StudyStoredFacts {
+	facts := types.StudyStoredFacts{LocalSeries: len(local)}
+	for _, series := range local {
+		facts.LocalInstances += series.instances
+		if series.lastUpdate.After(facts.LastUpdate) {
+			facts.LastUpdate = series.lastUpdate
+		}
+	}
+	seen := map[string]bool{}
+	for _, series := range remote {
+		if seen[series.SeriesInstanceUID] {
+			continue
+		}
+		seen[series.SeriesInstanceUID] = true
+		facts.Series++
+		stored := local[series.SeriesInstanceUID].instances
+		expected, known := parseDICOMInt(series.NumberOfSeriesRelatedInstances)
+		switch {
+		case stored == 0:
+			facts.Missing++
+		case !known || expected <= 0:
+			facts.Uncounted++
+		case stored < expected:
+			facts.Missing++
+		}
+	}
+	return facts
+}
+
+// studySeriesAnswerLifetime is how long a modality's series-level answer for
+// a study serves StudyStoredFacts. It is far below the minutes an ingestion
+// candidate must stay unchanged on the PACS before it is retrieved.
+const studySeriesAnswerLifetime = 45 * time.Second
+
+type seriesAnswer struct {
+	series []types.QueryModalitySeriesAnswersResponse
+	err    error
+	at     time.Time
+}
+
+type seriesAnswerCache struct {
+	mu      sync.Mutex
+	answers map[string]seriesAnswer
+	now     func() time.Time
+}
+
+var studySeriesAnswers = &seriesAnswerCache{answers: map[string]seriesAnswer{}, now: time.Now}
+
+// get returns the kept answer, or asks. Only an answer and "the modality
+// does not have the study" are kept: a failed query is asked again.
+func (c *seriesAnswerCache) get(modalityID, studyInstanceUID string, ask func() ([]types.QueryModalitySeriesAnswersResponse, error)) ([]types.QueryModalitySeriesAnswersResponse, error) {
+	key := modalityID + "\x00" + studyInstanceUID
+	c.mu.Lock()
+	now := c.now()
+	for kept, answer := range c.answers {
+		if now.Sub(answer.at) > studySeriesAnswerLifetime {
+			delete(c.answers, kept)
+		}
+	}
+	if answer, ok := c.answers[key]; ok {
+		c.mu.Unlock()
+		return answer.series, answer.err
+	}
+	c.mu.Unlock()
+
+	series, err := ask()
+	if err == nil || err.Error() == apiError.MissingRecord {
+		c.mu.Lock()
+		c.answers[key] = seriesAnswer{series: series, err: err, at: c.now()}
+		c.mu.Unlock()
+	}
+	return series, err
+}
+
+// forget drops the kept answers (a retrieve is about to change the store, or a test).
+func (c *seriesAnswerCache) forget() {
+	c.mu.Lock()
+	c.answers = map[string]seriesAnswer{}
+	c.mu.Unlock()
+}
+
 // IDs of background moves that wait in api-pacs before Orthanc has a job.
 const queuedMoveIDPrefix = "pacsai-move-"
 
@@ -628,6 +746,7 @@ func (o *OrthancAPI) localSeriesInventory(studyInstanceUID string) (map[string]l
 	var series []struct {
 		ID            string   `json:"ID"`
 		Instances     []string `json:"Instances"`
+		LastUpdate    string   `json:"LastUpdate"`
 		MainDicomTags struct {
 			SeriesInstanceUID string `json:"SeriesInstanceUID"`
 		} `json:"MainDicomTags"`
@@ -642,7 +761,8 @@ func (o *OrthancAPI) localSeriesInventory(studyInstanceUID string) (map[string]l
 	}
 	inventory := make(map[string]localSeries, len(series))
 	for _, item := range series {
-		inventory[item.MainDicomTags.SeriesInstanceUID] = localSeries{orthancID: item.ID, instances: len(item.Instances)}
+		lastUpdate, _ := time.Parse("20060102T150405", strings.TrimSpace(item.LastUpdate))
+		inventory[item.MainDicomTags.SeriesInstanceUID] = localSeries{orthancID: item.ID, instances: len(item.Instances), lastUpdate: lastUpdate}
 	}
 	return inventory, nil
 }

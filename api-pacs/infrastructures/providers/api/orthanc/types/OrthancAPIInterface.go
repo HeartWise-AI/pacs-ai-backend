@@ -2,6 +2,7 @@ package types
 
 import (
 	"context"
+	"time"
 
 	"api-pacs/internal/inputlimits"
 )
@@ -20,6 +21,10 @@ type OrthancAPIInterface interface {
 	FindLocalSOPInstance(ctx context.Context, sopInstanceUID string) ([]string, error)
 	// FindModalitySeriesByStudy finds modality series by study
 	FindModalitySeriesByStudy(ctx context.Context, modalityID, localAET, studyInstanceUID string) ([]QueryModalitySeriesAnswersResponse, error)
+	// StudyStoredFacts compares the stored copy of a study with what a
+	// modality announces for it, series by series; an empty modalityID reads
+	// the local store only
+	StudyStoredFacts(ctx context.Context, modalityID, localAET, studyInstanceUID string) (StudyStoredFacts, error)
 	// FindModalityStudies finds modality studies
 	FindModalityStudies(ctx context.Context, modalityID string, request QueryModalitiesRequest) ([]QueryModalityStudyAnswersResponse, string, error)
 	// GetJobInfo gets job info
@@ -47,4 +52,24 @@ type OrthancAPIInterface interface {
 	UploadDICOMInstances(ctx context.Context, dicomInstances []byte) (UploadDICOMInstancesResponse, error)
 	// UploadDICOMInstanceToStudy uploads one DICOM instance that Orthanc stores only if it belongs to the study
 	UploadDICOMInstanceToStudy(ctx context.Context, studyInstanceUID string, dicomInstance []byte) (UploadDICOMInstancesResponse, error)
+}
+
+// StudyStoredFacts is what is known about the stored copy of a study when
+// someone must decide whether every image of it has arrived.
+type StudyStoredFacts struct {
+	// PACSSource is false when no modality was asked, or the modality asked
+	// does not list the study: the counts below then describe nothing.
+	PACSSource bool
+	// Series the modality announces; Missing those of them stored with fewer
+	// images than announced, or not stored at all; Uncounted those stored for
+	// which the modality gave no image count.
+	Series, Missing, Uncounted int
+	// What the local store holds of the study.
+	LocalSeries, LocalInstances int
+	// LastUpdate is when the local store last received an image of the
+	// study; zero when it does not say.
+	LastUpdate time.Time
+	// MovesActive: a move of a series of the study, sent or waiting, started
+	// by the viewer or in the background, has no final state yet.
+	MovesActive bool
 }
