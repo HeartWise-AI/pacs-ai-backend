@@ -20,9 +20,12 @@ type InferenceProcessingRunRepositoryInterface interface {
 	// ClaimExecutionForDispatch is called before an execution of a study-wide
 	// run is sent, under the study's lock, the one a viewer run is created
 	// under. It refuses with RunAlreadyActive while a viewer run of the same
-	// model and procedure phase is active on the study, and with
-	// DuplicateRecord when the execution is claimed already (another path is
-	// sending it, or it was sent). Otherwise the claim is stored in one statement:
+	// model and procedure phase is active on the study, with DispatchUnderWay
+	// when another path claimed the execution and has not sent it yet, and
+	// with DuplicateRecord when it was sent. A claim nobody finished is taken
+	// over after DispatchClaimLifetime, or at once when it was taken before
+	// LeftBefore (the process that took it stopped).
+	// Otherwise the claim is stored in one statement:
 	// from then on no other path sends the execution, and a viewer run of
 	// that model is refused. Of all of them, one runs.
 	// FinishExecutionDispatch must follow, whatever happened.

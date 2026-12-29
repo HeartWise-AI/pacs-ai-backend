@@ -74,6 +74,26 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.InferenceModelUnavailable)
 	}
 	defer endUse()
+	// The exam is checked before the model is asked about itself, which
+	// may wake its container: a run that is refused wakes nothing.
+	retrieved, err := service.tenantRetrievedStudy(ctx, tenantID, studyInstanceUID)
+	if err != nil {
+		return types.CreateViewerModelRunResult{}, err
+	}
+	if !retrieved {
+		return types.CreateViewerModelRunResult{}, errors.New(apiError.StudyNotAvailableLocally)
+	}
+	// The run starts only on a complete exam (exam_completeness_gate.go): one
+	// that is still arriving, or that cannot be checked against its PACS now,
+	// is refused with a code that says which (examRefusal); nothing waits. With
+	// hand-picked series, those series must be complete, not the whole exam.
+	// A finished upload of the tenant runs as it is.
+	if err := service.requireCompleteExam(ctx, tenantID, studyInstanceUID, seriesInstanceUIDs); err != nil {
+		if slices.Contains(types.ExamRefusalCodes, err.Error()) {
+			return types.CreateViewerModelRunResult{}, err
+		}
+		return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", err)
+	}
 	modelInfo, err := service.viewerModelInfo(ctx, model)
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
@@ -85,24 +105,6 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	}
 	if modelName == "" || modelVersion == "" {
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.InferenceModelUnavailable)
-	}
-	retrieved, err := service.tenantRetrievedStudy(ctx, tenantID, studyInstanceUID)
-	if err != nil {
-		return types.CreateViewerModelRunResult{}, err
-	}
-	if !retrieved {
-		return types.CreateViewerModelRunResult{}, errors.New(apiError.StudyNotAvailableLocally)
-	}
-	// The run starts only on a complete exam (exam_completeness_gate.go): one
-	// that is still arriving, or that cannot be checked against its PACS now,
-	// is refused with STUDY_STILL_BEING_RETRIEVED; nothing waits. With
-	// hand-picked series, those series must be complete, not the whole exam.
-	// A finished upload of the tenant runs as it is.
-	if err := service.requireCompleteExam(ctx, tenantID, studyInstanceUID, seriesInstanceUIDs); err != nil {
-		if code := err.Error(); code == apiError.StudyNotAvailableLocally || code == apiError.StudyStillBeingRetrieved {
-			return types.CreateViewerModelRunResult{}, err
-		}
-		return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", err)
 	}
 	// Hand-picked series without a declared phase: refused for a model that
 	// has procedure phases, before anything is stored. Only for a study the

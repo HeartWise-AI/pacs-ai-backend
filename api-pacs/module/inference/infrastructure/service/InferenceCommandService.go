@@ -496,7 +496,9 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 				query.sources = append(query.sources, source)
 			}
 		}
-		decision, _, gateErr := service.examCompleteness(ctx, query)
+		// An upload whose last request just ended is waited for, a few
+		// seconds, instead of queued for the worker's next pass.
+		decision, _, gateErr := service.settledExamCompleteness(ctx, query)
 		if gateErr != nil {
 			return types.CreateStudyProcessingRunResult{}, fmt.Errorf("cannot verify local study before manual reprocess: %w", gateErr)
 		}
@@ -1515,6 +1517,14 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionRetrievalWorker
 	}
 
 	log.Printf("[Ingestion retrieval worker] queued candidates count=%d", len(candidates))
+	if examCompleteGateEnabled() {
+		// A candidate that was left waiting is looked at again only after
+		// its time: the workers take the oldest candidates that are ready.
+		candidates = candidatesReadyForRetrieval(candidates, time.Now())
+		if len(candidates) == 0 {
+			return nil
+		}
+	}
 
 	// The candidates of one exam are handled one after the other, in queue
 	// order, by one worker: two of them never decide or retrieve at the same
@@ -1604,6 +1614,43 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionRetrievalWorker
 	}
 
 	return cancelled
+}
+
+// retrievalWorkerHold is how long a worker follows a transfer that is under
+// way before it leaves the exam queued and takes the next one.
+var retrievalWorkerHold = 10 * time.Second
+
+// retrievalLookAgainAfter is how long a candidate that was left waiting is
+// not looked at again. Shorter than the interval between two passes: the
+// next pass takes it, a pass asked for sooner does not.
+var retrievalLookAgainAfter = 20 * time.Second
+
+// retrievalNotBefore holds, by candidate, the time before which a candidate
+// left waiting is not looked at again. In this process only: after a
+// restart every queued candidate is ready.
+var retrievalNotBefore sync.Map
+
+// candidatesReadyForRetrieval keeps, in their order, the candidates whose
+// time to be looked at again has come.
+func candidatesReadyForRetrieval(candidates []entity.InferenceIngestionCandidate, now time.Time) []entity.InferenceIngestionCandidate {
+	queued := map[string]struct{}{}
+	ready := make([]entity.InferenceIngestionCandidate, 0, len(candidates))
+	for _, candidate := range candidates {
+		queued[candidate.ID] = struct{}{}
+		if notBefore, waits := retrievalNotBefore.Load(candidate.ID); waits && now.Before(notBefore.(time.Time)) {
+			continue
+		}
+		retrievalNotBefore.Delete(candidate.ID)
+		ready = append(ready, candidate)
+	}
+	// Candidates that left the queue hold nothing.
+	retrievalNotBefore.Range(func(id, _ any) bool {
+		if _, still := queued[id.(string)]; !still {
+			retrievalNotBefore.Delete(id)
+		}
+		return true
+	})
+	return ready
 }
 
 // retrievalPassMaxWait is how long a pass of the retrieval worker waits for
@@ -1741,6 +1788,55 @@ func (service *InferenceCommandService) retrieveQueuedCandidateOfRunningJob(ctx 
 			err,
 		)
 	}
+}
+
+// candidateWaitsForItsExam reports whether the retrieval worker will still
+// start, or fail, the pending execution of the candidate: it does for a
+// queued candidate of a running ingestion job, or of a run a user asked
+// for (retrieveQueuedCandidateOfRunningJob). A candidate of a job that was
+// stopped is handled by nobody (first review of the gate alone,
+// major 3): its execution is then stale or missing, as before the gate, and
+// the run is flagged and closed like any run nobody sends.
+func (service *InferenceCommandService) candidateWaitsForItsExam(ctx context.Context, run entity.InferenceIngestionProcessingRun, candidate entity.InferenceIngestionCandidate) bool {
+	if candidate.Status != entity.InferenceIngestionCandidateStatusRetrievalQueued {
+		return false
+	}
+	if run.RunTrigger == entity.InferenceIngestionProcessingRunTriggerManualReprocess {
+		return true
+	}
+	job, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobByID(candidate.IngestionJobID)
+	if err != nil {
+		log.Printf("[Ingestion reconciliation worker] cannot load the ingestion job of a waiting candidate candidate_id=%s err=%v", candidate.ID, err)
+		return false
+	}
+	// A job paused for a deployment runs again when the deployment ends.
+	return job.Status == entity.InferenceIngestionJobStatusRunning ||
+		job.Status == entity.InferenceIngestionJobStatusPausedForDeploy
+}
+
+// awaitedByAStoppedJob reports whether the pending execution of an automatic
+// run belongs to a candidate still queued for retrieval under an ingestion
+// job that was stopped, for as long as an execution may stay stuck
+// (StuckCloseAfter). Nobody will send it: it is closed as skipped (model
+// disabled), so the run ends instead of staying open until automatic runs
+// expire. Flagged from the first minutes, it is closed only after that
+// time: a job stopped and started again in between keeps its exams.
+func (service *InferenceCommandService) awaitedByAStoppedJob(
+	run entity.InferenceIngestionProcessingRun,
+	candidate entity.InferenceIngestionCandidate,
+	execution entity.InferenceIngestionProcessingJob,
+	now time.Time,
+	config processingReconciliationConfig,
+) bool {
+	if !examCompleteGateEnabled() ||
+		run.RunTrigger != entity.InferenceIngestionProcessingRunTriggerAuto ||
+		candidate.Status != entity.InferenceIngestionCandidateStatusRetrievalQueued ||
+		execution.Status != entity.InferenceIngestionProcessingJobStatusPending || execution.HasStudyServiceJob() ||
+		!stuckExecutionDue(run, execution, now, config.StuckCloseAfter) {
+		return false
+	}
+	job, err := service.InferenceQueryRepositoryInterface.SelectInferenceIngestionJobByID(candidate.IngestionJobID)
+	return err == nil && job.Status == entity.InferenceIngestionJobStatusStopped
 }
 
 // Leave scheduled work untouched while startup inventory is unaccounted for.
@@ -1960,7 +2056,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				continue
 			}
 			if strings.TrimSpace(trimmedPointerValue(target.StudyServiceJobID)) == "" {
-				if examCompleteGateEnabled() && candidate.Status == entity.InferenceIngestionCandidateStatusRetrievalQueued {
+				if examCompleteGateEnabled() && service.candidateWaitsForItsExam(ctx, run, candidate) {
 					// Its exam is being retrieved, or waited for until it is
 					// complete. The retrieval worker ends that wait itself,
 					// with a start or a failure (examGateMaxWait): the
@@ -1972,6 +2068,13 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				// was lost (a gateway restart), start it again instead of
 				// leaving the study waiting for an operator.
 				recovery := service.redispatchOrphanedExecution(run, candidate, target, now, config)
+				if !recovery.Started && !recovery.ShouldClose && service.awaitedByAStoppedJob(run, candidate, target, now, config) {
+					recovery = orphanedExecutionRecoveryResult{
+						ShouldClose: true,
+						SkipReason:  entity.InferenceIngestionProcessingJobSkipReasonModelDisabled,
+						Reason:      "the ingestion job of the model was stopped before its exam was complete",
+					}
+				}
 				if recovery.Started {
 					metrics.Redispatched++
 					continue
@@ -2613,6 +2716,7 @@ func (service *InferenceCommandService) retrieveQueuedIngestionCandidate(ctx con
 				candidate.ID, logredact.UID(candidate.StudyInstanceUID), trimmedPointerValue(retrievalResult.LastRetrievalError), queuedFor.Round(time.Second))
 			// What it waits for is kept on the candidate, where the lists of
 			// candidates show it. It is not an error: the error stays empty.
+			retrievalNotBefore.Store(candidate.ID, time.Now().Add(retrievalLookAgainAfter))
 			waitingFor := candidateRetrievalStateWaiting + trimmedPointerValue(retrievalResult.LastRetrievalError)
 			if stateErr := service.InferenceCommandRepositoryInterface.UpdateCandidateRetrievalState(repositoryTypes.UpdateCandidateRetrievalState{
 				ID: candidate.ID, LastRetrievalState: &waitingFor,
@@ -2789,9 +2893,13 @@ func (service *InferenceCommandService) persistCandidateRetrievalResult(ctx cont
 //
 // Refused, or stopped before step 3, the candidate keeps its state: it is
 // still queued (or stable) and is looked at again on a later pass, with its
-// queue time, its moves and its retrieval details as they were. Stopped
-// after step 3, the execution is sent by the recovery of executions that
-// were never sent.
+// queue time, its moves and its retrieval details as they were. That holds
+// for a process that stops between steps 2 and 3: the claim it leaves is
+// "under way", not "sent", so the candidate is not marked retrieved; the
+// next process takes the claim over (it was taken before that process
+// started) and sends the execution, of a run a user asked for as of an
+// automatic one. Stopped after step 3, the execution of an automatic run is
+// sent by the recovery of executions that were never sent.
 func (service *InferenceCommandService) startCompleteCandidate(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, retrievalResult candidateRetrievalResult) error {
 	retrieved := repositoryTypes.UpdateCandidateRetrievalState{
 		ID:                        candidate.ID,
@@ -2842,10 +2950,20 @@ func (service *InferenceCommandService) startCompleteCandidate(ctx context.Conte
 		log.Printf("[Ingestion retrieval worker] the viewer runs the model on the exam; the automatic execution waits candidate_id=%s study=%s processing_run_id=%s",
 			candidate.ID, logredact.UID(candidate.StudyInstanceUID), plan.Run.ID)
 		return nil
+	case err.Error() == apiError.DispatchUnderWay:
+		// Claimed and not sent yet: another path is sending it, or the
+		// process that claimed it stopped before sending. The candidate
+		// keeps its state and is looked at again: it is marked retrieved
+		// once the execution was sent, and sent from here once the claim
+		// of a stopped process is taken over. Marking it retrieved now
+		// would leave an execution nobody sends (first review of the gate
+		// alone, major 2).
+		log.Printf("[Ingestion retrieval worker] execution claimed and not sent yet; the candidate waits candidate_id=%s processing_run_id=%s", candidate.ID, plan.Run.ID)
+		return nil
 	case err.Error() == apiError.DuplicateRecord:
-		// Another path is sending this execution, or sent it: the
-		// candidate is retrieved, and nothing is sent twice.
-		log.Printf("[Ingestion retrieval worker] execution already claimed; nothing sent candidate_id=%s processing_run_id=%s", candidate.ID, plan.Run.ID)
+		// The execution was sent: the candidate is retrieved, and nothing
+		// is sent twice.
+		log.Printf("[Ingestion retrieval worker] execution already sent; nothing sent candidate_id=%s processing_run_id=%s", candidate.ID, plan.Run.ID)
 		return service.InferenceCommandRepositoryInterface.MarkCandidateRetrievedWithContext(retrieved)
 	default:
 		return err
@@ -2874,6 +2992,14 @@ func (service *InferenceCommandService) startCompleteCandidate(ctx context.Conte
 // dispatchClaimTimeout bounds the claim of an execution and its end.
 const dispatchClaimTimeout = 10 * time.Second
 
+// processStartedAt is when this process started. A claim taken before it and
+// never finished belongs to a process that stopped (one api-pacs runs at a
+// time): it is taken over at once, not after DispatchClaimLifetime. The
+// margin covers the clocks of the process and of the database.
+var processStartedAt = time.Now()
+
+const processStartMargin = 5 * time.Second
+
 // claimedDispatches holds the claims this process took and has not
 // finished, by dispatch key: the dispatch that ends finishes its claim.
 var claimedDispatches sync.Map
@@ -2892,6 +3018,10 @@ func (service *InferenceCommandService) viewerRunsModel(ctx context.Context, can
 func (service *InferenceCommandService) claimExecutionForDispatch(ctx context.Context, claim repositoryTypes.ClaimExecutionForDispatch) error {
 	claimCtx, cancel := context.WithTimeout(ctx, dispatchClaimTimeout)
 	defer cancel()
+	if claim.LeftBefore == nil {
+		leftBefore := processStartedAt.Add(-processStartMargin)
+		claim.LeftBefore = &leftBefore
+	}
 	if err := service.InferenceProcessingRunRepositoryInterface.ClaimExecutionForDispatch(claimCtx, claim); err != nil {
 		return err
 	}
@@ -3847,8 +3977,8 @@ func (service *InferenceCommandService) retrieveStableCandidate(ctx context.Cont
 }
 
 func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, orthancJobIDs []string) (candidateRetrievalResult, error) {
-	deadline := time.Now().Add(inferenceIngestionRetrievalTimeout)
-	transferDeadline := deadline
+	transferDeadline := time.Now().Add(inferenceIngestionRetrievalTimeout)
+	leaveAt := time.Now().Add(retrievalWorkerHold)
 	studyInstanceUID := candidate.StudyInstanceUID
 
 	for {
@@ -3864,8 +3994,11 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 				// fails its move: the candidate says so, in counts, with the
 				// move's own error (fifth review, major 4).
 				decision, facts, gateErr := service.examCompleteness(ctx, candidateExamQuery(job, studyInstanceUID))
-				if gateErr == nil && !decision.Complete && decision.Reason == examImagesMissing && facts.IncompleteAnnounced > 0 {
-					failure = stringPointer(examIncompleteDescription(string(decision.Reason), facts) + " (" + trimmedPointerValue(failure) + ")")
+				// Said whatever else the exam waits for (other moves of it
+				// may still run), and only for a series that is partly
+				// stored: a move that stored nothing failed otherwise.
+				if gateErr == nil && !decision.Complete && facts.IncompleteAnnounced > 0 && facts.IncompleteStored > 0 {
+					failure = stringPointer(examIncompleteDescription(string(examImagesMissing), facts) + " (" + trimmedPointerValue(failure) + ")")
 				}
 			}
 			return candidateRetrievalResult{
@@ -3928,18 +4061,29 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 			return waitingRetrievalResult(reason, nil), nil
 		}
 
-		if examCompleteGateEnabled() && hasOrthancJobNotStarted(jobs) {
-			// A move that waits for a slot is not being transferred: the
-			// transfer has its full time once it starts. A candidate whose
-			// moves have not all started when that time is up is left
-			// queued with them and looked at again on a later pass.
-			if time.Now().After(deadline) {
+		if examCompleteGateEnabled() {
+			// The worker does not wait here for an exam (first review of the
+			// gate alone, major 1): it would keep its place among the
+			// workers from every other exam of the queue. A transfer that
+			// has run past its time is a timeout, as before; the time is the
+			// one Orthanc counts for the job, so it holds over the passes.
+			// Moves that all wait for a slot are left at once; a transfer
+			// under way is followed for a short time (most end within it),
+			// then left. Left, the candidate stays queued with its moves
+			// and is looked at again on a later pass.
+			if transferRanTooLong(jobs) {
+				return candidateRetrievalResult{
+					Outcome:                   candidateRetrievalOutcomeTimeout,
+					OrthancJobIDs:             orthancJobIDs,
+					LastRetrievalState:        stringPointer(string(candidateRetrievalOutcomeTimeout)),
+					LastRetrievalError:        stringPointer("Orthanc retrieval timed out"),
+					LastRetrievalErrorDetails: marshalOrthancJobs(jobs),
+				}, nil
+			}
+			if !hasOrthancJobRunning(jobs) || !time.Now().Before(leaveAt) {
 				return waitingRetrievalResult(examMoveUnderWay, orthancJobIDs), nil
 			}
-			transferDeadline = time.Now().Add(inferenceIngestionRetrievalTimeout)
-		}
-
-		if time.Now().After(transferDeadline) {
+		} else if time.Now().After(transferDeadline) {
 			return candidateRetrievalResult{
 				Outcome:                   candidateRetrievalOutcomeTimeout,
 				OrthancJobIDs:             orthancJobIDs,
@@ -3949,10 +4093,14 @@ func (service *InferenceCommandService) waitForCandidateRetrieval(ctx context.Co
 			}, nil
 		}
 
+		poll := inferenceIngestionRetrievalPollInterval
+		if examCompleteGateEnabled() {
+			poll = max(time.Millisecond, min(poll, time.Until(leaveAt)))
+		}
 		select {
 		case <-ctx.Done():
 			return candidateRetrievalResult{}, ctx.Err()
-		case <-time.After(inferenceIngestionRetrievalPollInterval):
+		case <-time.After(poll):
 		}
 	}
 }

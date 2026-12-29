@@ -284,7 +284,7 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 			switch claimErr.Error() {
 			case apiError.RunAlreadyActive:
 				return orphanedExecutionRecoveryResult{Reason: "the viewer runs the model on the exam"}
-			case apiError.DuplicateRecord:
+			case apiError.DuplicateRecord, apiError.DispatchUnderWay:
 				return orphanedExecutionRecoveryResult{Reason: "the execution is claimed by a dispatch"}
 			}
 			return orphanedExecutionRecoveryResult{Reason: "the execution cannot be claimed: " + claimErr.Error()}

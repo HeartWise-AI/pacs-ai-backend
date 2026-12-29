@@ -6,7 +6,8 @@
 -- that was never sent) and a viewer run of the same model, one runs. A claim
 -- is completed when the execution was sent (dispatched_at), removed when the
 -- sending failed, and may be taken over once it is older than the claim
--- lifetime (a process that stopped between the claim and the sending).
+-- lifetime, or than the start of the process that asks (a process that
+-- stopped between the claim and the sending).
 --
 -- A completed claim is never taken over: the execution was sent. Claims of
 -- runs that ended long ago are removed as new ones are written.
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS ingestion_dispatch_claims (
     dispatched_at      timestamptz,
     PRIMARY KEY (processing_run_id, candidate_id, model_name)
 );
-CREATE INDEX IF NOT EXISTS ingestion_dispatch_claims_study
-    ON ingestion_dispatch_claims (tenant_id, study_instance_uid, model_name);
+-- Read by its key only; the index serves the removal of old claims.
+CREATE INDEX IF NOT EXISTS ingestion_dispatch_claims_claimed_at
+    ON ingestion_dispatch_claims (claimed_at);
 COMMIT;

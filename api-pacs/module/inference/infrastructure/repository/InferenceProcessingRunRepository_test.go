@@ -740,8 +740,8 @@ func TestClaimExecutionForDispatchRefusesWhileTheViewerRunsTheModel(t *testing.T
 				// touched (fourth review, major 2).
 				mock.ExpectExec("DELETE FROM ingestion_dispatch_claims").WithArgs(60).WillReturnResult(sqlmock.NewResult(0, 0))
 				// A completed claim is never taken over (fifth review, blocker 2).
-				mock.ExpectExec("ingestion_dispatch_claims.dispatched_at IS NULL\\s+AND ingestion_dispatch_claims.claimed_at <").
-					WithArgs("tenant-a", "1.2.3", "run-auto", "candidate-1", "EchoPrime", 600).
+				mock.ExpectExec("ingestion_dispatch_claims.dispatched_at IS NULL\\s+AND \\(ingestion_dispatch_claims.claimed_at <").
+					WithArgs("tenant-a", "1.2.3", "run-auto", "candidate-1", "EchoPrime", 600, nil).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectCommit()
 			}

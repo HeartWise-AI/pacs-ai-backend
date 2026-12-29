@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,8 +42,10 @@ type realtimeWorklistE2EState struct {
 	claimed                   []string
 	claimMu                   sync.Mutex
 	claims                    map[string]repositoryTypes.ClaimExecutionForDispatch
-	sentClaims                []string
-	failMarkRetrieved         error
+	// claimTimes: when a claim planted by a test was taken (a process that stopped).
+	claimTimes        map[string]time.Time
+	sentClaims        []string
+	failMarkRetrieved error
 }
 
 func (state *realtimeWorklistE2EState) ListInferenceIngestionCandidates(data repositoryTypes.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error) {
@@ -213,7 +216,13 @@ func (state *realtimeWorklistE2EState) ClaimExecutionForDispatch(_ context.Conte
 		state.claims = map[string]repositoryTypes.ClaimExecutionForDispatch{}
 	}
 	if _, held := state.claims[key]; held {
-		return errors.New(apiError.DuplicateRecord)
+		if slices.Contains(state.sentClaims, key) {
+			return errors.New(apiError.DuplicateRecord)
+		}
+		// Not sent: taken over only when it was left by a process that stopped.
+		if taken, known := state.claimTimes[key]; !known || data.LeftBefore == nil || !taken.Before(*data.LeftBefore) {
+			return errors.New(apiError.DispatchUnderWay)
+		}
 	}
 	state.claims[key] = data
 	state.claimed = append(state.claimed, data.ModelName)

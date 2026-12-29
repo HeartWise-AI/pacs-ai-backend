@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	stdErrors "errors"
+	"log"
 	"net/http"
 	"time"
 
@@ -381,6 +382,7 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		}
 		var httpCode int
 		var errorMsg string
+		errorCode := err.Error()
 
 		switch err.Error() {
 		case apiError.ModelGoingToSleep:
@@ -395,22 +397,22 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		case apiError.InferenceQuotaUnavailable:
 			httpCode = http.StatusServiceUnavailable
 			errorMsg = "Inference quota enforcement is temporarily unavailable."
-		case apiError.StudyNotAvailableLocally:
-			httpCode = http.StatusConflict
-			errorMsg = "The study is not stored locally."
-		case apiError.StudyStillBeingRetrieved:
-			httpCode = http.StatusConflict
-			errorMsg = "The exam is not complete in the local store yet. Try again in a moment."
 		default:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Please contact technical support."
+			// The text of an unexpected error is not sent as a code.
+			errorCode = apiError.ServerError
+			log.Printf("[Predict] unexpected error: %v", err)
+		}
+		if message := serviceTypes.ExamRefusalMessage(err.Error()); message != "" {
+			httpCode, errorMsg, errorCode = http.StatusConflict, message, err.Error()
 		}
 
 		response := viewmodels.HTTPResponseVM{
 			Status:    httpCode,
 			Success:   false,
 			Message:   errorMsg,
-			ErrorCode: err.Error(),
+			ErrorCode: errorCode,
 		}
 
 		response.JSON(w)

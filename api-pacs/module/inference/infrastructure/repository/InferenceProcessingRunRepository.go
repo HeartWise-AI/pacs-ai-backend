@@ -751,7 +751,8 @@ func (repository *InferenceProcessingRunRepository) ClaimExecutionForDispatch(ct
 		WHERE (processing_run_id, candidate_id, model_name) IN (
 			SELECT processing_run_id, candidate_id, model_name FROM ingestion_dispatch_claims
 			WHERE claimed_at < CURRENT_TIMESTAMP - make_interval(days => $1)
-			LIMIT 200)
+			LIMIT 200
+			FOR UPDATE SKIP LOCKED)
 	`, dispatchClaimRetentionDays); err != nil {
 		return processingRunError(err)
 	}
@@ -764,15 +765,28 @@ func (repository *InferenceProcessingRunRepository) ClaimExecutionForDispatch(ct
 		ON CONFLICT (processing_run_id, candidate_id, model_name) DO UPDATE
 		SET claimed_at = CURRENT_TIMESTAMP
 		WHERE ingestion_dispatch_claims.dispatched_at IS NULL
-		  AND ingestion_dispatch_claims.claimed_at < CURRENT_TIMESTAMP - make_interval(secs => $6)
-	`, data.TenantID, data.StudyInstanceUID, data.ProcessingRunID, data.CandidateID, data.ModelName, dispatchClaimLifetimeSeconds)
+		  AND (ingestion_dispatch_claims.claimed_at < CURRENT_TIMESTAMP - make_interval(secs => $6)
+		    OR ingestion_dispatch_claims.claimed_at < CAST($7 AS timestamptz))
+	`, data.TenantID, data.StudyInstanceUID, data.ProcessingRunID, data.CandidateID, data.ModelName, dispatchClaimLifetimeSeconds, data.LeftBefore)
 	if err != nil {
 		return processingRunError(err)
 	}
 	if rows, rowsErr := claimed.RowsAffected(); rowsErr != nil {
 		return processingRunError(rowsErr)
 	} else if rows == 0 {
-		return errors.New(apiError.DuplicateRecord)
+		// Claimed already. Sent, it is never sent again; not sent yet,
+		// another path is sending it (or stopped: the claim then expires).
+		var sent bool
+		if err = tx.GetContext(ctx, &sent, `
+			SELECT dispatched_at IS NOT NULL FROM ingestion_dispatch_claims
+			WHERE processing_run_id = $1 AND candidate_id = $2 AND model_name = $3
+		`, data.ProcessingRunID, data.CandidateID, data.ModelName); err != nil {
+			return processingRunError(err)
+		}
+		if sent {
+			return errors.New(apiError.DuplicateRecord)
+		}
+		return errors.New(apiError.DispatchUnderWay)
 	}
 	if err = tx.Commit(); err != nil {
 		return processingRunError(err)

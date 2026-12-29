@@ -17,8 +17,8 @@ import (
 
 // TestDispatchClaimAgainstPostgreSQL checks, on a migrated database, that an
 // execution is claimed by one path only whatever asks at the same moment,
-// that a claim is given back, completed and taken over when it expired, that
-// a model has one early run per candidate, and that a claimed execution of a
+// that a claim is given back, completed and taken over when it expired or
+// was left by a process that stopped, and that a claimed execution of a
 // flagged run keeps a viewer run of its model from starting. All identifiers
 // are synthetic; the fixture rows are removed at the end.
 func TestDispatchClaimAgainstPostgreSQL(t *testing.T) {
@@ -122,7 +122,7 @@ func TestDispatchClaimAgainstPostgreSQL(t *testing.T) {
 			won++
 			continue
 		}
-		require.EqualError(t, result, apiError.DuplicateRecord)
+		require.EqualError(t, result, apiError.DispatchUnderWay)
 	}
 	require.Equal(t, 1, won)
 
@@ -148,7 +148,22 @@ func TestDispatchClaimAgainstPostgreSQL(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, viewerMayStart(), "an expired claim holds nothing")
 	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, claim))
-	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, claim), apiError.DuplicateRecord)
+	// Claimed and not sent: said as such, not as an execution that was sent
+	// (first review of the gate alone, major 2).
+	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, claim), apiError.DispatchUnderWay)
+
+	// A claim taken before the process that asks started was left by a
+	// process that stopped: taken over at once, not after the lifetime. One
+	// taken since is somebody's, whatever the asker says.
+	_, err = database.Exec(`UPDATE ingestion_dispatch_claims SET claimed_at = $1 WHERE tenant_id = $2`, now.Add(-time.Minute), tenant)
+	require.NoError(t, err)
+	asker := claim
+	startedBefore, startedAfter := now.Add(-2*time.Minute), now.Add(-30*time.Second)
+	asker.LeftBefore = &startedBefore
+	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, asker), apiError.DispatchUnderWay, "claimed after the asker started")
+	asker.LeftBefore = &startedAfter
+	require.NoError(t, repository.ClaimExecutionForDispatch(ctx, asker), "left by a process that stopped")
+	require.EqualError(t, repository.ClaimExecutionForDispatch(ctx, asker), apiError.DispatchUnderWay, "the new claim is the asker's")
 	require.NoError(t, repository.FinishExecutionDispatch(ctx, claim, false))
 
 	// A completed claim is never taken over, however old: the execution was

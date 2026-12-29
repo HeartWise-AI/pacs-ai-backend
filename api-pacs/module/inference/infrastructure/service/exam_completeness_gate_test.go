@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 	orthancApplication "api-pacs/module/orthanc/application"
 	orthancServiceTypes "api-pacs/module/orthanc/infrastructure/service/types"
@@ -127,6 +129,9 @@ type gateFixture struct {
 func newGateFixture(t *testing.T, status entity.InferenceIngestionCandidateStatus, facts ...orthancAPITypes.StudyStoredFacts) *gateFixture {
 	t.Helper()
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
+	// No candidate of an earlier test is still "left waiting".
+	retrievalNotBefore.Clear()
+	t.Cleanup(retrievalNotBefore.Clear)
 
 	job := entity.InferenceIngestionJob{
 		ID: "job-a", TenantID: "tenant-a", ContainerID: "container-a", ModelName: "EchoModel", ModelVersion: "v1",
@@ -722,12 +727,49 @@ func TestAMoveWaitingForASlotIsNotARetrievalTimeout(t *testing.T) {
 	t.Run("a transfer that runs past its time is a timeout, as before", func(t *testing.T) {
 		shortTimeouts(t)
 		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
-		fixture.service.OrthancQueryServiceInterface = jobsIn(orthancAPITypes.JobRunning)
+		running := jobsIn(orthancAPITypes.JobRunning)
+		// The time Orthanc counts for the transfer, in seconds.
+		running.jobs[0].EffectiveRuntime = 2 * inferenceIngestionRetrievalTimeout.Seconds()
+		fixture.service.OrthancQueryServiceInterface = running
 
 		fixture.workerPass()
 
 		require.Equal(t, entity.InferenceIngestionCandidateStatusFailed, fixture.stored().Status)
 		require.Equal(t, "timeout", *fixture.stored().LastRetrievalState)
+	})
+
+	// First review of the gate alone, major 1: the worker follows a transfer
+	// for a short time only, then leaves the exam queued with its moves.
+	t.Run("a transfer under way within its time: left queued, the worker goes on", func(t *testing.T) {
+		shortTimeouts(t)
+		hold := retrievalWorkerHold
+		retrievalWorkerHold = 30 * time.Millisecond
+		t.Cleanup(func() { retrievalWorkerHold = hold })
+		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
+		running := jobsIn(orthancAPITypes.JobRunning)
+		fixture.service.OrthancQueryServiceInterface = running
+
+		started := time.Now()
+		fixture.workerPass()
+
+		require.Less(t, time.Since(started), 120*time.Millisecond, "the worker stayed with the exam")
+		require.Greater(t, running.calls, 1, "the transfer is followed for a short time: most end within it")
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+		require.Equal(t, []string{"move-1"}, []string(fixture.stored().OrthancJobIDs))
+		require.Equal(t, "waiting_move_under_way", *fixture.stored().LastRetrievalState)
+	})
+
+	t.Run("moves that all wait for a slot: left at once", func(t *testing.T) {
+		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
+		pending := jobsIn(orthancAPITypes.JobPending, orthancAPITypes.JobPending)
+		fixture.service.OrthancQueryServiceInterface = pending
+
+		started := time.Now()
+		fixture.workerPass()
+
+		require.Less(t, time.Since(started), time.Second)
+		require.Equal(t, 1, pending.calls)
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
 	})
 
 	t.Run("gate off: waiting for a slot counts, as before the gate", func(t *testing.T) {
@@ -830,6 +872,71 @@ func TestAClaimIsGivenBackWhenNothingIsSent(t *testing.T) {
 	fixture.state.failMarkRetrieved = nil
 	fixture.workerPass()
 	fixture.requireModelsStarted()
+}
+
+// First review of the gate alone, major 2. The process stops between the
+// claim of an execution and the marking of its candidate as retrieved. The
+// candidate must stay queued while the claim is neither sent nor given
+// back: marked retrieved, nobody would send the execution of a manual run
+// again. After a restart the claim of the stopped process is taken over and
+// the execution is sent, for a manual run (one exam or a batch: the same
+// call per exam) and for an automatic one.
+func TestAStopBetweenTheClaimAndTheRetrievedMarkLeavesNothingStranded(t *testing.T) {
+	restart := func(t *testing.T) {
+		started := processStartedAt
+		processStartedAt = time.Now().Add(processStartMargin + time.Second)
+		t.Cleanup(func() { processStartedAt = started })
+	}
+	// The claim the stopped process left: taken, never sent, never given back.
+	leaveClaim := func(fixture *gateFixture, runID string) {
+		key := runID + "/" + fixture.candidate.ID + "/" + fixture.job.ModelName
+		fixture.state.claimMu.Lock()
+		fixture.state.claims = map[string]repositoryTypes.ClaimExecutionForDispatch{key: {ProcessingRunID: runID}}
+		fixture.state.claimTimes = map[string]time.Time{key: time.Now()}
+		fixture.state.claimMu.Unlock()
+	}
+	check := func(t *testing.T, fixture *gateFixture, runID string) {
+		leaveClaim(fixture, runID)
+
+		// Before the restart is known (the claim could be a live dispatch).
+		fixture.workerPass()
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status,
+			"marked retrieved, the execution would never be sent")
+		fixture.requireNoModelStarted()
+
+		restart(t)
+		fixture.workerPass()
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.stored().Status)
+		select {
+		case sent := <-fixture.dispatched:
+			require.Equal(t, runID, trimmedPointerValue(sent.ProcessingRunID), "the execution of the run that waited is sent")
+		case <-time.After(2 * time.Second):
+			t.Fatal("the execution was never sent")
+		}
+	}
+
+	for _, name := range []string{"manual reprocess", "batch reprocess"} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrieved, partExam)
+			result, err := fixture.reprocess()
+			require.NoError(t, err)
+			require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+			fixture.orthanc.mu.Lock()
+			fixture.orthanc.facts = []orthancAPITypes.StudyStoredFacts{wholeExam}
+			fixture.orthanc.mu.Unlock()
+
+			check(t, fixture, result.Run.ID)
+		})
+	}
+	t.Run("automatic run", func(t *testing.T) {
+		fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, wholeExam)
+		plan, err := fixture.service.CreateAutomaticStudyProcessingRun(context.Background(), serviceTypes.CreateStudyProcessingRun{
+			TenantID: fixture.candidate.TenantID, StudyInstanceUID: fixture.candidate.StudyInstanceUID,
+		})
+		require.NoError(t, err)
+
+		check(t, fixture, plan.Run.ID)
+	})
 }
 
 // A viewer run that started before the automatic one: no automatic run is
@@ -1053,6 +1160,142 @@ func TestASlowExamDoesNotDelayTheOtherExamsOfTheNextPass(t *testing.T) {
 	require.Equal(t, 1, exams.askedAbout(slow))
 }
 
+// First review of the gate alone, major 1. Two exams whose moves wait for a
+// slot are at the head of the queue, with two workers. They must not keep
+// the workers: the exam behind them, complete, starts in the same pass, and
+// the pass ends at once. Left waiting, they are not at the head of a pass
+// asked for a moment later; they are again once their time has come.
+func TestExamsWaitingForTheirMovesDoNotHoldTheWorkers(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, wholeExam)
+	t.Setenv("INGESTION_RETRIEVAL_WORKERS", "2")
+	first, second, ready := gateStudy+".1", gateStudy+".2", gateStudy+".3"
+	fixture.service.OrthancCommandServiceInterface = examsByStudy{facts: map[string]orthancAPITypes.StudyStoredFacts{first: nothingStored, second: nothingStored, ready: wholeExam}}
+	pending := &countedJobs{jobs: []orthancAPITypes.GetJobResponse{
+		{ID: "move-1", State: string(orthancAPITypes.JobRunning)}, {ID: "move-2", State: string(orthancAPITypes.JobPending)},
+	}}
+	fixture.service.OrthancQueryServiceInterface = pending
+	hold := retrievalWorkerHold
+	retrievalWorkerHold = 50 * time.Millisecond
+	t.Cleanup(func() { retrievalWorkerHold = hold })
+
+	var queued []entity.InferenceIngestionCandidate
+	for index, study := range []string{first, second, ready} {
+		candidate := fixture.candidate
+		candidate.ID, candidate.StudyInstanceUID = "candidate-"+study, study
+		at := time.Now().Add(time.Duration(index-10) * time.Minute)
+		candidate.RetrievalQueuedAt = &at
+		if study != ready {
+			candidate.OrthancJobIDs = []string{"move-1", "move-2"}
+		}
+		fixture.state.candidates[candidate.ID] = candidate
+		queued = append(queued, candidate)
+	}
+	// Two workers write the candidates of the test's store at once.
+	candidates := &sharedCandidates{realtimeWorklistE2EState: fixture.state, queued: queued}
+	fixture.service.InferenceQueryRepositoryInterface = candidates
+	fixture.service.InferenceCommandRepositoryInterface = sharedCandidateWrites{sharedCandidates: candidates}
+
+	started := time.Now()
+	require.NoError(t, fixture.service.ExecuteInferenceIngestionRetrievalWorker(context.Background()))
+
+	require.Less(t, time.Since(started), 2*time.Second, "the pass stayed with exams that wait")
+	fixture.requireModelsStarted()
+	candidates.mu.Lock()
+	defer candidates.mu.Unlock()
+	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.state.candidates["candidate-"+ready].Status)
+	for _, study := range []string{first, second} {
+		waiting := fixture.state.candidates["candidate-"+study]
+		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, waiting.Status)
+		require.Equal(t, []string{"move-1", "move-2"}, []string(waiting.OrthancJobIDs), "its moves are kept")
+	}
+
+	// A pass asked for at once does not look at them again.
+	asked := pending.calls.Load()
+	candidates.mu.Unlock()
+	passErr := fixture.service.ExecuteInferenceIngestionRetrievalWorker(context.Background())
+	candidates.mu.Lock()
+	require.NoError(t, passErr)
+	require.Equal(t, asked, pending.calls.Load(), "the exams left waiting were looked at again before their time")
+
+	// Their time has come: they are looked at again, oldest first.
+	now := time.Now().Add(retrievalLookAgainAfter + time.Second)
+	again := candidatesReadyForRetrieval(queued[:2], now)
+	require.Len(t, again, 2)
+	require.Equal(t, "candidate-"+first, again[0].ID)
+}
+
+// sharedCandidates is the test's store read and written by several workers
+// at once: the candidates are behind one lock.
+type sharedCandidates struct {
+	*realtimeWorklistE2EState
+	mu     sync.Mutex
+	queued []entity.InferenceIngestionCandidate
+}
+
+func (state *sharedCandidates) ListCandidatesQueuedForRetrieval() ([]entity.InferenceIngestionCandidate, error) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	var queued []entity.InferenceIngestionCandidate
+	for _, candidate := range state.queued {
+		if stored := state.candidates[candidate.ID]; stored.Status == entity.InferenceIngestionCandidateStatusRetrievalQueued {
+			queued = append(queued, stored)
+		}
+	}
+	return queued, nil
+}
+
+func (state *sharedCandidates) ListInferenceIngestionCandidates(data repositoryTypes.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.realtimeWorklistE2EState.ListInferenceIngestionCandidates(data)
+}
+
+func (state *sharedCandidates) SelectInferenceIngestionCandidateByID(id string) (entity.InferenceIngestionCandidate, error) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.realtimeWorklistE2EState.SelectInferenceIngestionCandidateByID(id)
+}
+
+type sharedCandidateWrites struct{ *sharedCandidates }
+
+func (state sharedCandidateWrites) UpdateCandidateRetrievalState(data repositoryTypes.UpdateCandidateRetrievalState) error {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.realtimeWorklistE2EState.UpdateCandidateRetrievalState(data)
+}
+
+func (state sharedCandidateWrites) MarkCandidateRetrievedWithContext(data repositoryTypes.UpdateCandidateRetrievalState) error {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	return state.realtimeWorklistE2EState.MarkCandidateRetrievedWithContext(data)
+}
+
+// countedJobs answers the same moves to every worker, and counts the asks.
+type countedJobs struct {
+	orthancApplication.OrthancQueryServiceInterface
+	jobs  []orthancAPITypes.GetJobResponse
+	calls atomic.Int32
+}
+
+func (query *countedJobs) GetJobsInfo(context.Context, []string) ([]orthancAPITypes.GetJobResponse, error) {
+	query.calls.Add(1)
+	return query.jobs, nil
+}
+
+// examsByStudy answers the stored facts of each exam.
+type examsByStudy struct {
+	orthancApplication.OrthancCommandServiceInterface
+	facts map[string]orthancAPITypes.StudyStoredFacts
+}
+
+func (exams examsByStudy) StudyStoredFacts(_ context.Context, data orthancServiceTypes.StudyStoredFactsQuery) (orthancAPITypes.StudyStoredFacts, error) {
+	return exams.facts[data.StudyInstanceUID], nil
+}
+
+func (examsByStudy) RetrieveModalityStudyBySeries(context.Context, orthancServiceTypes.RetrieveModalityStudyBySeries) ([]orthancAPITypes.QueryModalityResponse, error) {
+	return nil, errors.New("nothing is retrieved in this test")
+}
+
 // --- runs someone asks for ---
 
 func gatedViewerRunFixture(t *testing.T, facts orthancAPITypes.StudyStoredFacts) (*viewerRunFixture, *gateOrthanc) {
@@ -1075,6 +1318,17 @@ func gatedViewerRunFixture(t *testing.T, facts orthancAPITypes.StudyStoredFacts)
 	return fixture, orthanc
 }
 
+// A viewer run that is refused for its exam does not ask the model about
+// itself first (which may wake its container).
+func TestAViewerRunRefusedForItsExamDoesNotAskTheModel(t *testing.T) {
+	fixture, _ := gatedViewerRunFixture(t, partExam)
+	fixture.service.DockerInferenceAPIInterface.(*viewerModelInfoAPI).err = errors.New(apiError.InferenceModelUnavailable)
+
+	_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+
+	require.EqualError(t, err, apiError.StudyNotCompleteLocally)
+}
+
 // Review blocker 3: a run asked from the viewer on an exam that is still
 // being retrieved is refused with a code, starts nothing, and leaves the
 // automatic candidate as it is.
@@ -1093,7 +1347,16 @@ func TestAViewerRunOnAnExamStillBeingRetrievedIsRefused(t *testing.T) {
 
 			_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
-			require.EqualError(t, err, apiError.StudyStillBeingRetrieved)
+			// One code per cause: a retrieval from the PACS is said only
+			// when one is moving (review of the viewer, major 1).
+			require.EqualError(t, err, map[string]string{
+				"series missing":      apiError.StudyNotCompleteLocally,
+				"a move under way":    apiError.StudyStillBeingRetrieved,
+				"not at rest":         apiError.StudyNotCompleteLocally,
+				"the PACS is silent":  apiError.StudyCannotBeVerified,
+				"an upload under way": apiError.StudyStillBeingUploaded,
+			}[name])
+			require.Equal(t, serviceTypes.ExamRefusalMessage(err.Error()) != "", true)
 			require.Equal(t, []string{"PACS"}, orthanc.lastQuery().ModalityIDs, "compared with the PACS of the tenant's ingestion jobs")
 			require.Empty(t, fixture.plans)
 			require.Empty(t, fixture.quota.reserved)
@@ -1160,7 +1423,7 @@ func TestAViewerRunOnPickedSeriesNeedsThoseSeriesOnly(t *testing.T) {
 
 		_, err := fixture.service.CreateViewerModelRun(context.Background(), input)
 
-		require.EqualError(t, err, apiError.StudyStillBeingRetrieved)
+		require.EqualError(t, err, apiError.StudyNotCompleteLocally)
 		require.Empty(t, fixture.dispatchCalls)
 	})
 }
@@ -1208,7 +1471,7 @@ func TestAViewerRunOnAnUploadWhoseLastRequestJustEnded(t *testing.T) {
 
 		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
-		require.EqualError(t, err, apiError.StudyStillBeingRetrieved)
+		require.EqualError(t, err, apiError.StudyStillBeingUploaded)
 		require.Empty(t, fixture.dispatchCalls)
 	})
 
@@ -1220,7 +1483,7 @@ func TestAViewerRunOnAnUploadWhoseLastRequestJustEnded(t *testing.T) {
 
 		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
-		require.EqualError(t, err, apiError.StudyStillBeingRetrieved)
+		require.EqualError(t, err, apiError.StudyStillBeingUploaded)
 		require.Empty(t, fixture.dispatchCalls)
 	})
 }
@@ -1348,4 +1611,34 @@ func TestAFailedMoveOfAShortSeriesSaysWhatIsMissing(t *testing.T) {
 	require.Equal(t, entity.InferenceIngestionCandidateStatusFailed, stored.Status)
 	require.Contains(t, trimmedPointerValue(stored.LastRetrievalError), "Series incomplete on the PACS: announced 10 images, stored 9")
 	fixture.requireNoModelStarted()
+
+	// Said too while other moves of the exam still run; not said for a move
+	// that stored nothing of its series (it failed for another reason).
+	for name, tc := range map[string]struct {
+		change func(*orthancAPITypes.StudyStoredFacts)
+		said   bool
+	}{
+		"other moves still run": {func(f *orthancAPITypes.StudyStoredFacts) { f.MovesActive = true }, true},
+		"nothing of the series stored": {func(f *orthancAPITypes.StudyStoredFacts) {
+			f.IncompleteStored, f.LocalInstances = 0, 20
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			facts := shortExam
+			tc.change(&facts)
+			fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, facts)
+			waiting := fixture.stored()
+			waiting.OrthancJobIDs = []string{"move-1"}
+			fixture.state.candidates[waiting.ID] = waiting
+			fixture.service.OrthancQueryServiceInterface = &manualRetrievalOrthancQuery{jobs: []orthancAPITypes.GetJobResponse{{
+				ID: "move-1", State: string(orthancAPITypes.JobFailure), ErrorDetails: "Failure Reported (0xc000)",
+			}}}
+
+			fixture.workerPass()
+
+			require.Equal(t, entity.InferenceIngestionCandidateStatusFailed, fixture.stored().Status)
+			failure := trimmedPointerValue(fixture.stored().LastRetrievalError)
+			require.Equal(t, tc.said, strings.Contains(failure, "Series incomplete on the PACS: announced 10 images"), failure)
+		})
+	}
 }

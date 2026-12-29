@@ -361,12 +361,46 @@ func examRetrievalDetails(decision examDecision, jobs []orthancAPITypes.GetJobRe
 }
 
 // examRefusal is the error code for a run someone asked for on an exam that
-// is not complete: not stored at all, or not whole yet.
+// is not complete. One code per cause, so that what the user is told is
+// true: a retrieval from the PACS is said only when one is moving.
 func examRefusal(decision examDecision) string {
-	if decision.Reason == examNotStored || decision.Reason == examEmpty {
+	switch decision.Reason {
+	case examNotStored, examEmpty:
 		return apiError.StudyNotAvailableLocally
+	case examMoveUnderWay:
+		return apiError.StudyStillBeingRetrieved
+	case examUploadUnderWay:
+		return apiError.StudyStillBeingUploaded
+	case examCannotVerify:
+		return apiError.StudyCannotBeVerified
 	}
-	return apiError.StudyStillBeingRetrieved
+	// Images missing (of the exam or of the picked series) that nothing is
+	// moving, or images that arrived a moment ago.
+	return apiError.StudyNotCompleteLocally
+}
+
+// settledExamCompleteness is examCompleteness for a run someone asks for.
+// An upload whose last request just ended: the run asked right after an
+// upload waits the short time it takes to know that no request follows,
+// instead of being refused (or queued). A request that does follow makes
+// the upload under way.
+func (service *InferenceCommandService) settledExamCompleteness(ctx context.Context, query examQuery) (examDecision, orthancAPITypes.StudyStoredFacts, error) {
+	decision, facts, err := service.examCompleteness(ctx, query)
+	if err != nil {
+		return decision, facts, err
+	}
+	for waited := time.Duration(0); examCompleteGateEnabled() && !decision.Complete &&
+		facts.Upload == orthancAPITypes.UploadSettling && waited < orthancEntity.UploadSettleAfter+time.Second; waited += uploadSettlePoll {
+		select {
+		case <-ctx.Done():
+			return decision, facts, ctx.Err()
+		case <-time.After(uploadSettlePoll):
+		}
+		if decision, facts, err = service.examCompleteness(ctx, query); err != nil {
+			return decision, facts, err
+		}
+	}
+	return decision, facts, nil
 }
 
 // requireCompleteExam is the gate for a run someone asks for on a stored
@@ -378,24 +412,9 @@ func (service *InferenceCommandService) requireCompleteExam(ctx context.Context,
 		return err
 	}
 	query.series = pickedSeries
-	decision, facts, err := service.examCompleteness(ctx, query)
+	decision, _, err := service.settledExamCompleteness(ctx, query)
 	if err != nil {
 		return err
-	}
-	// An upload whose last request just ended: the run asked right after an
-	// upload waits the short time it takes to know that no request follows,
-	// instead of being refused. A request that does follow makes the upload
-	// under way, and the run is refused.
-	for waited := time.Duration(0); examCompleteGateEnabled() && !decision.Complete &&
-		facts.Upload == orthancAPITypes.UploadSettling && waited < orthancEntity.UploadSettleAfter+time.Second; waited += uploadSettlePoll {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(uploadSettlePoll):
-		}
-		if decision, facts, err = service.examCompleteness(ctx, query); err != nil {
-			return err
-		}
 	}
 	if !decision.Complete {
 		if examCompleteGateEnabled() {
