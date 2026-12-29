@@ -42,6 +42,15 @@ func (middleware *IAMMiddleware) withAccess(ctx context.Context, tenantID, userI
 	})
 }
 
+// WithUser puts a user that another guard authenticated in the context, with
+// the same access resolution as a session: the permission guards then apply.
+func (middleware *IAMMiddleware) WithUser(ctx context.Context, tenantID, userID, role string) context.Context {
+	ctx = context.WithValue(ctx, types.TenantIDCtx, tenantID)
+	ctx = context.WithValue(ctx, types.UserIDCtx, userID)
+	ctx = context.WithValue(ctx, types.RoleCtx, role)
+	return middleware.withAccess(ctx, tenantID, userID, role)
+}
+
 // RequirePermission allows the request only when the authenticated user holds
 // permission. OWNER and ADMIN hold every permission. Access that cannot be
 // resolved is denied with 503 (fail closed). Mount after a token-session guard.

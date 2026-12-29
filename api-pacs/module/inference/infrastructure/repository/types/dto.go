@@ -92,6 +92,9 @@ func ExecutionProcedurePhase(declared string) string {
 type CreateInferenceIngestionProcessingRunPlan struct {
 	Run        CreateInferenceIngestionProcessingRun
 	Executions []CreateInferenceIngestionProcessingExecution
+	// FirstRunOnly refuses (DuplicateRecord) a study that had a study-wide run,
+	// finished or not. Checked under the study's lock.
+	FirstRunOnly bool
 }
 
 // CreateInferenceIngestionProcessingRunPlanResult reports whether a plan was created or reused.

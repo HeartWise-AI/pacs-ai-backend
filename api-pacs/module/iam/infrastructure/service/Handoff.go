@@ -58,6 +58,7 @@ var (
 	ErrHandoffInvalidCode    = errors.New("handoff_invalid_code")
 	ErrHandoffRateLimited    = errors.New("handoff_rate_limited")
 	ErrHandoffUnavailable    = errors.New("handoff_unavailable")
+	ErrHandoffNotLinked      = errors.New("handoff_not_linked")
 )
 
 // HandoffCodeStore keeps one-time codes (Redis).
@@ -275,6 +276,33 @@ func (service *HandoffService) MintHandoff(ctx context.Context, request MintHand
 	}
 	log.Printf("[security] event=handoff_minted tenant_id=%s user_id=%s external=%s", tenantID, link.PacsUserID, hashForLog(externalUID))
 	return MintHandoffResult{URL: service.url("handoff", code), ExpiresIn: int(handoffSessionCodeTTL.Seconds())}, nil
+}
+
+// ResolveLinkedUser returns the PACS-AI user linked to a user of the other app,
+// for a request that app's backend makes for them. The rules are those of a
+// sign-in: an active link and an account that may sign in.
+func (service *HandoffService) ResolveLinkedUser(ctx context.Context, tenantID, externalUID string) (userServiceTypes.GetTenantUser, error) {
+	if service == nil || service.Links == nil || service.Users == nil {
+		return userServiceTypes.GetTenantUser{}, ErrHandoffUnavailable
+	}
+	tenantID, externalUID = strings.TrimSpace(tenantID), strings.TrimSpace(externalUID)
+	if tenantID == "" || externalUID == "" || len(tenantID) > handoffMaxFieldLength || len(externalUID) > handoffMaxFieldLength {
+		return userServiceTypes.GetTenantUser{}, ErrHandoffInvalidRequest
+	}
+	link, linked, err := service.Links.FindActiveAccountLink(ctx, HandoffProviderCardioAgent, tenantID, externalUID)
+	if err != nil {
+		log.Printf("[security] event=linked_user_failed reason=link_lookup tenant_id=%s", tenantID)
+		return userServiceTypes.GetTenantUser{}, ErrHandoffUnavailable
+	}
+	if !linked {
+		return userServiceTypes.GetTenantUser{}, ErrHandoffNotLinked
+	}
+	user, err := service.Users.GetTenantUserByID(ctx, tenantID, link.PacsUserID)
+	if err != nil || !handoffUserAllowed(user) {
+		log.Printf("[security] event=linked_user_rejected reason=user_not_allowed tenant_id=%s user_id=%s", tenantID, link.PacsUserID)
+		return userServiceTypes.GetTenantUser{}, ErrHandoffNotAllowed
+	}
+	return user, nil
 }
 
 // ExchangeHandoff turns a session code into a normal PACS-AI session.

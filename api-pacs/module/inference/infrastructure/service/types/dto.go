@@ -87,6 +87,8 @@ type CreateStudyProcessingRun struct {
 	UserID           *string
 	// RunOrigin is recorded in the AI usage log (reprocess-batch).
 	RunOrigin string
+	// FirstRunOnly refuses (DuplicateRecord) a study that had a study-wide run.
+	FirstRunOnly bool
 }
 
 type CreateStudyProcessingRunResult struct {

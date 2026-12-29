@@ -204,8 +204,8 @@ func (o *OrthancAPI) FindModalityStudies(ctx context.Context, modalityID string,
 		return nil, "", err
 	}
 
-	if len(queryModalitiesResponse.ID) == 0 {
-		return nil, "", errors.New(apiError.MissingRecord)
+	if len(queryModalitiesResponse.ID) == 0 { // not an answered query: MissingRecord would read as "no study"
+		return nil, "", errors.New(apiError.OrthancError)
 	}
 
 	// query answers

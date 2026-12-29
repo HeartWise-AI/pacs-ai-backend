@@ -521,7 +521,8 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 			RequestedByUserID: requestedByUserID,
 			RunOrigin:         data.RunOrigin,
 		},
-		Executions: expected,
+		Executions:   expected,
+		FirstRunOnly: data.FirstRunOnly,
 	})
 	if err != nil {
 		service.finishInferenceQuotaReservation(quotaReservation, true)

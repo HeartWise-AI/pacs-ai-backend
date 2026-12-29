@@ -694,6 +694,19 @@ func (repository *InferenceProcessingRunRepository) CreateProcessingRunPlan(ctx 
 		return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
 	}
 
+	if data.FirstRunOnly {
+		var hadRun bool
+		if err = tx.GetContext(ctx, &hadRun, `
+			SELECT EXISTS (SELECT 1 FROM ingestion_processing_runs
+			WHERE tenant_id = $1 AND study_instance_uid = $2 `+viewerRunExclusion+`)
+		`, data.Run.TenantID, data.Run.StudyInstanceUID); err != nil {
+			return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
+		}
+		if hadRun {
+			return types.CreateInferenceIngestionProcessingRunPlanResult{}, errors.New(apiError.DuplicateRecord)
+		}
+	}
+
 	return insertProcessingRunPlan(ctx, tx, data)
 }
 

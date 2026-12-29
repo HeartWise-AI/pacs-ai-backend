@@ -91,6 +91,7 @@ type ServiceContainerInterface interface {
 	RegisterElasticsearchRESTQueryController() elasticsearchREST.ElasticsearchQueryController
 	RegisterIAMRESTCommandController() iamREST.IAMCommandController
 	RegisterIAMHandoffController() iamREST.HandoffController
+	RegisterArchiveStudyController() *inferenceREST.ArchiveStudyController
 	RegisterInferenceRESTCommandController() inferenceREST.InferenceCommandController
 	RegisterInferenceRESTQueryController() inferenceREST.InferenceQueryController
 	RegisterInferenceRESTPredictionsController() inferenceREST.InferencePredictionsController
@@ -352,10 +353,17 @@ func (k *kernel) RegisterIAMHandoffController() iamREST.HandoffController {
 	}
 	return iamREST.HandoffController{
 		Service:            service,
+		LinkedUsers:        service,
 		ServiceToken:       os.Getenv("PACS_AI_HANDOFF_TOKEN"),
 		TrustedProxyCIDRs:  trustedProxyCIDRs,
 		AllowedRemoteCIDRs: allowedRemoteCIDRs,
 	}
+}
+
+// RegisterArchiveStudyController wires the internal archive routes
+// (docs/archive-studies.md).
+func (k *kernel) RegisterArchiveStudyController() *inferenceREST.ArchiveStudyController {
+	return &inferenceREST.ArchiveStudyController{Service: k.inferenceCommandServiceContainer()}
 }
 
 // RegisterInferenceRESTCommandController performs dependency injection to the RegisterInferenceRESTCommandController

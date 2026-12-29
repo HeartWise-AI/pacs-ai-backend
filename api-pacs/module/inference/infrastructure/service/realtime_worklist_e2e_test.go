@@ -95,6 +95,9 @@ func (state *realtimeWorklistE2EState) SelectActiveProcessingRun(_ context.Conte
 func (state *realtimeWorklistE2EState) CreateProcessingRunPlan(_ context.Context, data repositoryTypes.CreateInferenceIngestionProcessingRunPlan) (repositoryTypes.CreateInferenceIngestionProcessingRunPlanResult, error) {
 	runNumber := 1
 	for _, existing := range state.runs {
+		if existing.TenantID == data.Run.TenantID && existing.StudyInstanceUID == data.Run.StudyInstanceUID && data.FirstRunOnly {
+			return repositoryTypes.CreateInferenceIngestionProcessingRunPlanResult{}, errors.New(apiError.DuplicateRecord)
+		}
 		if existing.TenantID == data.Run.TenantID && existing.StudyInstanceUID == data.Run.StudyInstanceUID && existing.RunNumber >= runNumber {
 			runNumber = existing.RunNumber + 1
 		}
