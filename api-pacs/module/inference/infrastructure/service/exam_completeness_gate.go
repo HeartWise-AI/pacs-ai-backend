@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"expvar"
+	"fmt"
 	"log"
 	"os"
 	"strconv"
@@ -37,17 +38,17 @@ import (
 //  3. A series stored with fewer images than announced is complete when
 //     every PACS that announces it, asked image by image, lists no image
 //     that is not stored (the announced count can be wrong). The mover
-//     applies the same rule to its moves (orthanc.shortSeriesState). An
-//     empty or failed answer to that question is "not known".
+//     applies the same rule to its moves (orthanc.shortSeriesState). Only
+//     a real list is an answer: an empty one, an error, a timeout leave the
+//     series not complete, and are never read as "no more images". Such an
+//     exam starts no model by itself: at the longest wait its candidate is
+//     closed with the counts, for a run on picked series.
 //  4. Rules 1 to 3 prove the exam complete at once: the store's "stable"
 //     mark is not waited for. Where they cannot prove it, the exam is
 //     accepted only on a stored copy at rest (the store itself says no
 //     series of it received an image lately, Orthanc's IsStable; nothing is
 //     remembered in this process), and recorded as not verifiable: a stored
-//     series without an announced count; an exam no PACS lists; a short
-//     series its PACS cannot list, once this server moved it with success
-//     and the PACS announced the same count again. A short series that was
-//     never moved stays incomplete: a retrieval moves it whole.
+//     series without an announced count; an exam no PACS lists.
 //  5. A finished upload of the tenant that no PACS lists is complete as it
 //     is; for a run someone asks on their upload, no PACS is asked.
 //  6. A run on series someone picked needs those series only: each stored
@@ -85,9 +86,6 @@ const (
 	examBasisNoPACSSource     = "no_pacs_source"
 	examBasisSeriesNotCounted = "series_without_count"
 	examBasisCountsShort      = "counts_short_images_match"
-	// The PACS cannot list the images of a short series: its move ended
-	// well and the same counts were announced again.
-	examBasisCountsShortUnlisted = "counts_short_images_not_listed"
 )
 
 // examDecision is the gate's answer for one exam at one moment.
@@ -227,7 +225,7 @@ func (service *InferenceCommandService) examCompleteness(ctx context.Context, qu
 		outcome = "complete"
 		if decision.NotVerifiable {
 			outcome = "complete_not_verifiable"
-			log.Printf("[Exam gate] completeness not verifiable by PACS image counts; accepted on a copy at rest study=%s basis=%s series=%d short=%d uncounted=%d stored_instances=%d announced_instances=%d",
+			log.Printf("[Exam gate] completeness not verifiable by PACS image counts study=%s basis=%s series=%d short=%d uncounted=%d stored_instances=%d announced_instances=%d",
 				logredact.UID(query.studyInstanceUID), decision.Basis, facts.Series, facts.Missing, facts.Uncounted, facts.LocalInstances, facts.Announced)
 		}
 	}
@@ -253,8 +251,7 @@ func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts) examDecision
 	if facts.SourceUnanswered {
 		return examDecision{Reason: examCannotVerify}
 	}
-	shortAccepted := facts.ShortVerified || facts.ShortUnlisted
-	if facts.Picked && facts.Missing > 0 && !shortAccepted {
+	if facts.Picked && facts.Missing > 0 && !facts.ShortVerified {
 		// A picked series that is not stored, or not whole: whatever the
 		// exam is (an upload, an exam no PACS lists), the run is not made on
 		// the others alone.
@@ -272,15 +269,11 @@ func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts) examDecision
 	case !facts.PACSSource:
 		basis, atRest = examBasisNoPACSSource, true
 	case facts.Missing > 0:
-		switch {
-		case facts.ShortVerified:
-			// The PACS lists every image: as good a proof as its counts.
-			basis = examBasisCountsShort
-		case facts.ShortUnlisted:
-			basis, atRest = examBasisCountsShortUnlisted, true
-		default:
+		if !facts.ShortVerified {
 			return examDecision{Reason: examImagesMissing}
 		}
+		// The PACS lists every image: as good a proof as its counts.
+		basis = examBasisCountsShort
 	}
 	if facts.PACSSource && facts.Uncounted > 0 {
 		atRest = true
@@ -303,6 +296,9 @@ func decideExamCompleteness(facts orthancAPITypes.StudyStoredFacts) examDecision
 // holds no image on its PACS: every series announced with no image, or no
 // series at all for an exam the PACS announced with none.
 func candidateExamIsEmpty(decision examDecision, facts orthancAPITypes.StudyStoredFacts, query examQuery, candidate entity.InferenceIngestionCandidate) bool {
+	if !examCompleteGateEnabled() {
+		return false // before the gate, no candidate was closed as empty
+	}
 	if decision.Reason == examEmpty {
 		return true
 	}
@@ -322,11 +318,26 @@ const candidateRetrievalStateWaiting = "waiting_"
 // emptyExamGotImages reports whether a candidate closed as an empty exam
 // (rule 7) is announced with images now: an exam that was only scheduled
 // when it was first seen. It is followed again, like a new one.
-func emptyExamGotImages(prior entity.InferenceIngestionCandidate, instanceCount *int) bool {
+//
+// A PACS that gives no image count for its exams says it with a series
+// count that is not zero.
+func emptyExamGotImages(prior entity.InferenceIngestionCandidate, seriesCount, instanceCount *int) bool {
+	hasImages := instanceCount != nil && *instanceCount > 0 ||
+		instanceCount == nil && seriesCount != nil && *seriesCount > 0
 	return examCompleteGateEnabled() &&
 		prior.Status == entity.InferenceIngestionCandidateStatusFailed &&
 		trimmedPointerValue(prior.LastRetrievalState) == entity.InferenceIngestionCandidateRetrievalStateEmptyExam &&
-		instanceCount != nil && *instanceCount > 0
+		hasImages
+}
+
+// examIncompleteDescription is the reason recorded on a candidate closed
+// because its exam did not become complete: counts only.
+func examIncompleteDescription(reason string, facts orthancAPITypes.StudyStoredFacts) string {
+	if reason == string(examImagesMissing) && facts.IncompleteAnnounced > 0 {
+		return fmt.Sprintf("Series incomplete on the PACS: announced %d images, stored %d. Run the models on picked series if these are enough.",
+			facts.IncompleteAnnounced, facts.IncompleteStored)
+	}
+	return "Series incomplete after retrieve: the exam did not become complete in time (" + reason + ")"
 }
 
 // examRetrievalDetails is stored with a candidate taken as retrieved: the

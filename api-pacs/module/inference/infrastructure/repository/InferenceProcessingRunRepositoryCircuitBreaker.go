@@ -69,6 +69,32 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) CreateProcessi
 	})
 }
 
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ClaimExecutionForDispatch(ctx context.Context, data types.ClaimExecutionForDispatch) error {
+	_, err := withProcessingRunCircuit("claim_execution_for_dispatch", func() (struct{}, error) {
+		return struct{}{}, repository.InferenceProcessingRunRepositoryInterface.ClaimExecutionForDispatch(ctx, data)
+	})
+	return err
+}
+
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) FinishExecutionDispatch(ctx context.Context, data types.ClaimExecutionForDispatch, sent bool) error {
+	_, err := withProcessingRunCircuit("finish_execution_dispatch", func() (struct{}, error) {
+		return struct{}{}, repository.InferenceProcessingRunRepositoryInterface.FinishExecutionDispatch(ctx, data, sent)
+	})
+	return err
+}
+
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ViewerRunActiveForModel(ctx context.Context, tenantID, studyInstanceUID, modelName string) (bool, error) {
+	return withProcessingRunCircuit("viewer_run_active_for_model", func() (bool, error) {
+		return repository.InferenceProcessingRunRepositoryInterface.ViewerRunActiveForModel(ctx, tenantID, studyInstanceUID, modelName)
+	})
+}
+
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectEarlyDispatchClaim(ctx context.Context, tenantID, candidateID, modelName string) (types.ExecutionDispatchClaim, error) {
+	return withProcessingRunCircuit("select_early_dispatch_claim", func() (types.ExecutionDispatchClaim, error) {
+		return repository.InferenceProcessingRunRepositoryInterface.SelectEarlyDispatchClaim(ctx, tenantID, candidateID, modelName)
+	})
+}
+
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error) {
 	return withProcessingRunCircuit("open_skip_retry_run", func() (types.OpenSkipRetryRunResult, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.OpenSkipRetryRun(ctx, data)

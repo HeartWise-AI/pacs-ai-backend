@@ -82,11 +82,11 @@ type StudyStoredFacts struct {
 	// every PACS that announces them, asked image by image, lists no image
 	// of them that is not stored. An empty or failed answer leaves it false.
 	ShortVerified bool
-	// ShortUnlisted: some of those series cannot be listed image by image
-	// by their PACS; each was moved by this server and the move ended well,
-	// and the PACS, asked again, announces the same counts. The others are
-	// as for ShortVerified. Accepted only on a copy at rest.
-	ShortUnlisted bool
+	// SeriesFacts describes each required series (those counted in Series).
+	SeriesFacts []SeriesStoredFacts
+	// IncompleteAnnounced and IncompleteStored: the images announced and
+	// stored of the counted series that are not complete.
+	IncompleteAnnounced, IncompleteStored int
 	// MovesActive: a move of a series of the study, sent or waiting, started
 	// by the viewer or in the background, has no final state yet.
 	MovesActive bool
@@ -96,6 +96,25 @@ type StudyStoredFacts struct {
 	// the tenant's upload whose last request ended a moment ago (another
 	// may follow).
 	Upload StudyUploadState
+}
+
+// SeriesStoredFacts is one required series of a study against the store.
+type SeriesStoredFacts struct {
+	SeriesInstanceUID string
+	// Modality as the PACS announces it, or as stored; may be empty.
+	Modality string
+	// Announced images (the highest count given), when Counted.
+	Announced int
+	Counted   bool
+	Stored    int
+	// Moving: a move of the series has no final state yet.
+	Moving bool
+	// Complete: proven wholly stored, and not moving. Stored with at least
+	// the announced count, or holding every image its PACS lists
+	// (ShortVerified's rule, for this series). A series with no count, one
+	// stored in part whose PACS gave no list, and one being moved are not
+	// complete.
+	Complete bool
 }
 
 // StudyUploadState is what an open upload means for the stored copy of a study.

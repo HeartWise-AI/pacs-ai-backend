@@ -92,7 +92,8 @@ func TestStudyStoredFactsComparesEverySeriesWithThePACS(t *testing.T) {
 			types.StudyStoredFacts{Picked: true, LocalSeries: 1, LocalInstances: 1, Stable: true}},
 	} {
 		facts, _ := studyStoredFacts(tc.remote, tc.local, tc.picked)
-		require.Equal(t, tc.want, facts, name)
+		require.Len(t, facts.SeriesFacts, tc.want.Series, name)
+		require.Equal(t, tc.want, totalsOnly(facts), name)
 	}
 
 	// The series stored in part are named: only those can be compared with
@@ -147,6 +148,7 @@ type factsOrthanc struct {
 	// "modality/series". Missing: it lists none.
 	pacsImages     map[string][]string
 	pacsImagesDown bool
+	onImageQuery   func() // called when a modality is asked for images
 	imageQueries   int
 	stored         []map[string]interface{}
 	storedImages   map[string][]string // by series UID
@@ -175,6 +177,9 @@ func (fake *factsOrthanc) handler(t *testing.T) http.Handler {
 			id := fmt.Sprintf("query-%d", len(fake.answers))
 			if request.Level == "Instance" {
 				fake.imageQueries++
+				if fake.onImageQuery != nil {
+					fake.onImageQuery()
+				}
 				if fake.pacsImagesDown {
 					fake.mu.Unlock()
 					http.Error(w, "no instance-level query", http.StatusInternalServerError)
@@ -258,6 +263,12 @@ func (fake *factsOrthanc) queries(modality string) int {
 	return fake.pacsQueries[modality]
 }
 
+// totalsOnly drops the per-series description of the facts.
+func totalsOnly(facts types.StudyStoredFacts) types.StudyStoredFacts {
+	facts.SeriesFacts, facts.IncompleteAnnounced, facts.IncompleteStored = nil, 0, 0
+	return facts
+}
+
 func pacsSeries(uid, count string) map[string]string {
 	return map[string]string{"StudyInstanceUID": factsStudy, "SeriesInstanceUID": uid, "NumberOfSeriesRelatedInstances": count}
 }
@@ -298,7 +309,7 @@ func TestStudyStoredFactsReadsThePACSTheStoreAndTheMoves(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, types.StudyStoredFacts{
 		PACSSource: true, Series: 2, AnnouncedSeries: 3, Announced: 14, Missing: 1, LocalSeries: 2, LocalInstances: 13,
-	}, facts)
+	}, totalsOnly(facts))
 
 	// A move of the exam under way, the viewer's included, is reported.
 	trackMove("job-viewer", types.QueryModalitySeriesAnswersResponse{StudyInstanceUID: factsStudy, SeriesInstanceUID: "s2"})
@@ -528,7 +539,7 @@ func TestStudyStoredFactsChecksAShortSeriesImageByImage(t *testing.T) {
 		// Third review, blocker 1: the list proves it at once, at rest or not.
 		"the stored copy is not stable: the list decides all the same": {
 			listed: map[string][]string{"pacs/s2": nine}, verified: true, asked: true},
-		"a move of the exam is under way: not asked": {listed: map[string][]string{"pacs/s2": nine}, stable: true, moving: true},
+		"the series is being moved: not asked": {listed: map[string][]string{"pacs/s2": nine}, stable: true, moving: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fake := &factsOrthanc{
@@ -540,7 +551,7 @@ func TestStudyStoredFactsChecksAShortSeriesImageByImage(t *testing.T) {
 			fake.pacsImagesDown = tc.down
 			api := factsAPI(t, fake)
 			if tc.moving {
-				trackMove("job-other", types.QueryModalitySeriesAnswersResponse{StudyInstanceUID: factsStudy, SeriesInstanceUID: "s1"})
+				trackMove("job-short", types.QueryModalitySeriesAnswersResponse{StudyInstanceUID: factsStudy, SeriesInstanceUID: "s2"})
 			}
 
 			facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
@@ -563,7 +574,25 @@ func TestStudyStoredFactsChecksAShortSeriesImageByImage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 2, facts.Missing)
 		require.False(t, facts.ShortVerified)
-		require.Zero(t, fake.imageQueries)
+		// The short series is whole by its PACS's list; the exam is not.
+		complete := map[string]bool{}
+		for _, series := range facts.SeriesFacts {
+			complete[series.SeriesInstanceUID] = series.Complete
+		}
+		require.Equal(t, map[string]bool{"s1": true, "s2": true, "s3": false}, complete)
+	})
+
+	t.Run("a move of another series is under way: the exam is not verified, the series is", func(t *testing.T) {
+		fake := shortExamFake(map[string][]string{"pacs/s2": nine})
+		api := factsAPI(t, fake)
+		trackMove("job-other", types.QueryModalitySeriesAnswersResponse{StudyInstanceUID: factsStudy, SeriesInstanceUID: "s1"})
+		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+		require.NoError(t, err)
+		require.True(t, facts.MovesActive)
+		require.False(t, facts.ShortVerified)
+		for _, series := range facts.SeriesFacts {
+			require.Equal(t, series.SeriesInstanceUID == "s2", series.Complete, "a series being moved is not complete")
+		}
 	})
 
 	t.Run("two PACS list the series: both must answer, and every image either lists must be stored", func(t *testing.T) {
@@ -598,7 +627,6 @@ func TestStudyStoredFactsChecksAShortSeriesImageByImage(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, 1, facts.Missing)
 		require.False(t, facts.ShortVerified)
-		require.False(t, facts.ShortUnlisted)
 	})
 
 	// A PACS that lists the study without that series is not asked about it.

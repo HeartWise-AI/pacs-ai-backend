@@ -273,15 +273,19 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 	}
 	if examCompleteGateEnabled() {
 		// Claimed like any execution about to be sent: not while the viewer
-		// runs the model on the exam (ClaimExecutionForDispatch).
-		claimErr := service.InferenceProcessingRunRepositoryInterface.ClaimExecutionForDispatch(context.Background(), repositoryTypes.ClaimExecutionForDispatch{
+		// runs the model on the exam, and not while another path sends it
+		// (ClaimExecutionForDispatch).
+		claimErr := service.claimExecutionForDispatch(context.Background(), repositoryTypes.ClaimExecutionForDispatch{
 			TenantID: run.TenantID, StudyInstanceUID: candidate.StudyInstanceUID,
 			ProcessingRunID: run.ID, CandidateID: candidate.ID, ModelName: execution.ModelName,
 		})
 		if claimErr != nil {
 			liveStudyServiceDispatches.end(key)
-			if claimErr.Error() == apiError.RunAlreadyActive {
+			switch claimErr.Error() {
+			case apiError.RunAlreadyActive:
 				return orphanedExecutionRecoveryResult{Reason: "the viewer runs the model on the exam"}
+			case apiError.DuplicateRecord:
+				return orphanedExecutionRecoveryResult{Reason: "the execution is claimed by a dispatch"}
 			}
 			return orphanedExecutionRecoveryResult{Reason: "the execution cannot be claimed: " + claimErr.Error()}
 		}
@@ -291,6 +295,7 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 	go func() {
 		defer liveStudyServiceDispatches.end(key)
 		err := service.runStudyServiceDispatch(job, candidate, run.ID, strings.TrimSpace(candidate.ID), "", "")
+		service.finishDispatchClaim(key, err == nil)
 		if err != nil && isPermanentRedispatchError(err) {
 			service.failUndispatchableExecution(run, candidate, job, execution, err)
 		}
@@ -357,7 +362,8 @@ func (service *InferenceCommandService) launchStudyServiceDispatch(
 ) {
 	go func() {
 		defer liveStudyServiceDispatches.end(key)
-		_ = service.runStudyServiceDispatch(job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
+		err := service.runStudyServiceDispatch(job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
+		service.finishDispatchClaim(key, err == nil)
 	}()
 }
 

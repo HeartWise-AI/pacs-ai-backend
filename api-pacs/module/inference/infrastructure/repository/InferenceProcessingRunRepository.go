@@ -1,6 +1,7 @@
 package repository
 
 import (
+	orthancProvider "api-pacs/infrastructures/providers/api/orthanc"
 	"context"
 	"database/sql"
 	"errors"
@@ -697,10 +698,17 @@ func (repository *InferenceProcessingRunRepository) CreateProcessingRunPlan(ctx 
 	return insertProcessingRunPlan(ctx, tx, data)
 }
 
-// ClaimExecutionForDispatch: see the interface. The execution stops counting
-// as never sent (staleUndispatchedExecution) because its run loses the
-// EXPECTED_JOB_MISSING reason; the reconciliation does not give it back while
-// the dispatch is under way.
+// DispatchClaimLifetime is how long a claim that was never finished keeps
+// its execution: longer than a dispatch takes, retries and the waking of a
+// model included. After it another path may take the execution over (the
+// process that claimed it stopped).
+const DispatchClaimLifetime = 10 * time.Minute
+
+var dispatchClaimLifetimeSeconds = int(DispatchClaimLifetime / time.Second)
+
+// ClaimExecutionForDispatch: see the interface. The claim is one statement:
+// the row is inserted, or an expired one is taken over, or nothing changes
+// and the execution is someone else's.
 func (repository *InferenceProcessingRunRepository) ClaimExecutionForDispatch(ctx context.Context, data types.ClaimExecutionForDispatch) error {
 	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
 	if err != nil {
@@ -732,22 +740,111 @@ func (repository *InferenceProcessingRunRepository) ClaimExecutionForDispatch(ct
 	if active > 0 {
 		return errors.New(apiError.RunAlreadyActive)
 	}
-	if _, err = tx.ExecContext(ctx, `
-		UPDATE ingestion_processing_runs
-		SET attention_reasons = COALESCE((
-			SELECT jsonb_agg(reason)
-			FROM jsonb_array_elements(COALESCE(attention_reasons, '[]'::jsonb)) AS reason
-			WHERE reason->>'code' <> 'EXPECTED_JOB_MISSING'
-		), '[]'::jsonb)
-		WHERE id = $1 AND tenant_id = $2
-		  AND COALESCE(attention_reasons, '[]'::jsonb) @> '[{"code": "EXPECTED_JOB_MISSING"}]'::jsonb
-	`, data.ProcessingRunID, data.TenantID); err != nil {
+	stage := "final"
+	var completeSeries, announcedSeries, minimumSeries *int
+	if data.Early {
+		stage = "early"
+		// One early run per candidate and model, whatever the run.
+		var others int
+		if err = tx.GetContext(ctx, &others, `
+			SELECT COUNT(*) FROM ingestion_dispatch_claims
+			WHERE tenant_id = $1 AND candidate_id = $2 AND model_name = $3 AND stage = 'early'
+			  AND processing_run_id <> $4
+		`, data.TenantID, data.CandidateID, data.ModelName, data.ProcessingRunID); err != nil {
+			return processingRunError(err)
+		}
+		if others > 0 {
+			return errors.New(apiError.DuplicateRecord)
+		}
+		if data.Partial != nil {
+			completeSeries, announcedSeries, minimumSeries = &data.Partial.CompleteSeries, &data.Partial.AnnouncedSeries, &data.Partial.MinimumSeries
+		}
+	}
+	claimed, err := tx.ExecContext(ctx, `
+		INSERT INTO ingestion_dispatch_claims (
+			tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name, stage,
+			claimed_at, complete_series, announced_series, minimum_series
+		) VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP, $7, $8, $9)
+		ON CONFLICT (processing_run_id, candidate_id, model_name) DO UPDATE
+		SET claimed_at = CURRENT_TIMESTAMP, dispatched_at = NULL
+		WHERE ingestion_dispatch_claims.claimed_at < CURRENT_TIMESTAMP - make_interval(secs => $10)
+	`, data.TenantID, data.StudyInstanceUID, data.ProcessingRunID, data.CandidateID, data.ModelName, stage,
+		completeSeries, announcedSeries, minimumSeries, dispatchClaimLifetimeSeconds)
+	if err != nil {
 		return processingRunError(err)
+	}
+	if rows, rowsErr := claimed.RowsAffected(); rowsErr != nil {
+		return processingRunError(rowsErr)
+	} else if rows == 0 {
+		return errors.New(apiError.DuplicateRecord)
 	}
 	if err = tx.Commit(); err != nil {
 		return processingRunError(err)
 	}
 	return nil
+}
+
+// FinishExecutionDispatch: see the interface.
+func (repository *InferenceProcessingRunRepository) FinishExecutionDispatch(ctx context.Context, data types.ClaimExecutionForDispatch, sent bool) error {
+	statement := `DELETE FROM ingestion_dispatch_claims
+		WHERE processing_run_id = $1 AND candidate_id = $2 AND model_name = $3 AND tenant_id = $4 AND dispatched_at IS NULL`
+	if sent {
+		statement = `UPDATE ingestion_dispatch_claims SET dispatched_at = CURRENT_TIMESTAMP
+		WHERE processing_run_id = $1 AND candidate_id = $2 AND model_name = $3 AND tenant_id = $4 AND dispatched_at IS NULL`
+	}
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return processingRunError(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, statement, data.ProcessingRunID, data.CandidateID, data.ModelName, data.TenantID); err != nil {
+		return processingRunError(err)
+	}
+	return processingRunError(tx.Commit())
+}
+
+// ViewerRunActiveForModel: see the interface.
+func (repository *InferenceProcessingRunRepository) ViewerRunActiveForModel(ctx context.Context, tenantID, studyInstanceUID, modelName string) (bool, error) {
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return false, processingRunError(err)
+	}
+	defer tx.Rollback()
+	var active int
+	if err = tx.GetContext(ctx, &active, `
+		SELECT COUNT(*) FROM ingestion_processing_jobs jobs
+		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
+		WHERE runs.tenant_id = $1
+		  AND jobs.tenant_id = $1
+		  AND runs.study_instance_uid = $2
+		  AND runs.phase <> 'TERMINAL'
+		  AND CAST(runs.run_trigger AS text) = 'VIEWER_REQUEST'
+		  AND jobs.model_name = $3
+		  AND jobs.status IN ('pending', 'queued', 'running')
+		  AND jobs.procedure_phase = 'diagnostic'
+	`, tenantID, studyInstanceUID, modelName); err != nil {
+		return false, processingRunError(err)
+	}
+	return active > 0, nil
+}
+
+// SelectEarlyDispatchClaim: see the interface.
+func (repository *InferenceProcessingRunRepository) SelectEarlyDispatchClaim(ctx context.Context, tenantID, candidateID, modelName string) (types.ExecutionDispatchClaim, error) {
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return types.ExecutionDispatchClaim{}, processingRunError(err)
+	}
+	defer tx.Rollback()
+	var claim types.ExecutionDispatchClaim
+	err = tx.GetContext(ctx, &claim, `
+		SELECT processing_run_id, stage, claimed_at, dispatched_at, complete_series, announced_series, minimum_series
+		FROM ingestion_dispatch_claims
+		WHERE tenant_id = $1 AND candidate_id = $2 AND model_name = $3 AND stage = 'early'
+	`, tenantID, candidateID, modelName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return types.ExecutionDispatchClaim{}, errors.New(apiError.MissingRecord)
+	}
+	return claim, processingRunError(err)
 }
 
 // diagnosticRunsOnly leaves out the run of another procedure phase than the
@@ -770,6 +867,25 @@ const viewerRunExclusion = "AND CAST(run_trigger AS text) <> 'VIEWER_REQUEST' AN
 // EXPECTED_JOB_MISSING. Such executions will never run (the reconciler leaves
 // them for operator attention), so they must not block a viewer run.
 const staleUndispatchedExecution = `jobs.status = 'pending' AND jobs.study_service_job_id IS NULL AND COALESCE(runs.attention_reasons, '[]'::jsonb) @> '[{"code": "EXPECTED_JOB_MISSING"}]'::jsonb`
+
+// unclaimedExecution keeps an execution that a path is sending (a claim
+// younger than DispatchClaimLifetime) from counting as never sent: the flag
+// above is the run's, raised for any of its executions.
+var unclaimedExecution = fmt.Sprintf(`NOT EXISTS (
+			SELECT 1 FROM ingestion_dispatch_claims claims
+			WHERE claims.processing_run_id = jobs.processing_run_id
+			  AND claims.candidate_id = jobs.candidate_id
+			  AND claims.model_name = jobs.model_name
+			  AND claims.claimed_at >= CURRENT_TIMESTAMP - make_interval(secs => %d))`, dispatchClaimLifetimeSeconds)
+
+// staleUndispatchedExecutionRule is staleUndispatchedExecution, and with the
+// exam completeness gate on (the only writer of claims) unclaimedExecution.
+func staleUndispatchedExecutionRule() string {
+	if !orthancProvider.ExamCompleteGateEnabled() {
+		return staleUndispatchedExecution
+	}
+	return staleUndispatchedExecution + " AND " + unclaimedExecution
+}
 
 func ensureNoActiveModelExecution(ctx context.Context, tx *sqlx.Tx, data types.CreateInferenceIngestionProcessingRunPlan) error {
 	// A model runs once at a time per procedure phase, as in study-service: a
@@ -802,7 +918,7 @@ func ensureNoActiveExecutionOfPhase(
 		  AND jobs.model_name = ANY($3)
 		  AND jobs.status IN ('pending', 'queued', 'running')
 		  AND jobs.procedure_phase = $4
-		  AND NOT (`+staleUndispatchedExecution+`)
+		  AND NOT (`+staleUndispatchedExecutionRule()+`)
 	`, data.Run.TenantID, data.Run.StudyInstanceUID, pq.Array(modelNames),
 		types.ExecutionProcedurePhase(execution.ProcedurePhase)); err != nil {
 		return processingRunError(err)

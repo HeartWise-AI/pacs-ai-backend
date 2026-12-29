@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,7 +35,14 @@ type realtimeWorklistE2EState struct {
 	dispatchUpdates chan string
 	// viewerRunsModel: the models a viewer run is running on the exam.
 	viewerRunsModel map[string]bool
-	claimed         []string
+	// viewerRunsModelBeforePlan: the viewer run is seen before the plan is
+	// made too, not only by the claim (it started earlier).
+	viewerRunsModelBeforePlan bool
+	claimed                   []string
+	claimMu                   sync.Mutex
+	claims                    map[string]repositoryTypes.ClaimExecutionForDispatch
+	sentClaims                []string
+	failMarkRetrieved         error
 }
 
 func (state *realtimeWorklistE2EState) ListInferenceIngestionCandidates(data repositoryTypes.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error) {
@@ -192,14 +200,64 @@ func (state *realtimeWorklistE2EState) UpdateCandidateRetrievalState(data reposi
 	return nil
 }
 
-// ClaimExecutionForDispatch refuses while the viewer runs the model, as the
-// repository does under the study's lock.
+// ClaimExecutionForDispatch refuses while the viewer runs the model, and an
+// execution that is claimed already, as the repository does.
 func (state *realtimeWorklistE2EState) ClaimExecutionForDispatch(_ context.Context, data repositoryTypes.ClaimExecutionForDispatch) error {
+	state.claimMu.Lock()
+	defer state.claimMu.Unlock()
 	if state.viewerRunsModel[data.ModelName] {
 		return errors.New(apiError.RunAlreadyActive)
 	}
+	key := data.ProcessingRunID + "/" + data.CandidateID + "/" + data.ModelName
+	if state.claims == nil {
+		state.claims = map[string]repositoryTypes.ClaimExecutionForDispatch{}
+	}
+	if _, held := state.claims[key]; held {
+		return errors.New(apiError.DuplicateRecord)
+	}
+	if data.Early {
+		for _, other := range state.claims {
+			if other.Early && other.CandidateID == data.CandidateID && other.ModelName == data.ModelName {
+				return errors.New(apiError.DuplicateRecord)
+			}
+		}
+	}
+	state.claims[key] = data
 	state.claimed = append(state.claimed, data.ModelName)
 	return nil
+}
+
+func (state *realtimeWorklistE2EState) FinishExecutionDispatch(_ context.Context, data repositoryTypes.ClaimExecutionForDispatch, sent bool) error {
+	state.claimMu.Lock()
+	defer state.claimMu.Unlock()
+	key := data.ProcessingRunID + "/" + data.CandidateID + "/" + data.ModelName
+	if sent {
+		state.sentClaims = append(state.sentClaims, key)
+	} else {
+		delete(state.claims, key)
+	}
+	return nil
+}
+
+func (state *realtimeWorklistE2EState) ViewerRunActiveForModel(_ context.Context, _, _, modelName string) (bool, error) {
+	state.claimMu.Lock()
+	defer state.claimMu.Unlock()
+	return state.viewerRunsModelBeforePlan && state.viewerRunsModel[modelName], nil
+}
+
+func (state *realtimeWorklistE2EState) SelectEarlyDispatchClaim(_ context.Context, _, candidateID, modelName string) (repositoryTypes.ExecutionDispatchClaim, error) {
+	state.claimMu.Lock()
+	defer state.claimMu.Unlock()
+	for _, claim := range state.claims {
+		if claim.Early && claim.CandidateID == candidateID && claim.ModelName == modelName {
+			stored := repositoryTypes.ExecutionDispatchClaim{ProcessingRunID: claim.ProcessingRunID, Stage: "early"}
+			if claim.Partial != nil {
+				stored.CompleteSeries, stored.AnnouncedSeries, stored.MinimumSeries = &claim.Partial.CompleteSeries, &claim.Partial.AnnouncedSeries, &claim.Partial.MinimumSeries
+			}
+			return stored, nil
+		}
+	}
+	return repositoryTypes.ExecutionDispatchClaim{}, errors.New(apiError.MissingRecord)
 }
 
 func (state *realtimeWorklistE2EState) MarkCandidateRetrievalQueued(id string) error {
@@ -274,6 +332,9 @@ func (state *realtimeWorklistE2EState) UpsertRetrievedIngestionCandidates(ctx co
 }
 
 func (state *realtimeWorklistE2EState) MarkCandidateRetrievedWithContext(data repositoryTypes.UpdateCandidateRetrievalState) error {
+	if state.failMarkRetrieved != nil {
+		return state.failMarkRetrieved
+	}
 	candidate, exists := state.candidates[data.ID]
 	if !exists {
 		return errors.New(apiError.MissingRecord)

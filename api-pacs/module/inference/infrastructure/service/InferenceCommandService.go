@@ -1383,7 +1383,7 @@ func (service *InferenceCommandService) executeInferenceIngestionJob(ctx context
 
 		if hasPriorCandidate &&
 			candidateCountsChanged(priorCandidate.SeriesCount, seriesCount, priorCandidate.InstanceCount, instanceCount) &&
-			(shouldMarkCandidateGrowing(priorCandidate.Status) || emptyExamGotImages(priorCandidate, instanceCount)) {
+			(shouldMarkCandidateGrowing(priorCandidate.Status) || emptyExamGotImages(priorCandidate, seriesCount, instanceCount)) {
 			log.Printf("[Ingestion service] candidate growing job_id=%s candidate_id=%s study_instance_uid=%s previous_series_count=%s new_series_count=%s previous_instance_count=%s new_instance_count=%s previous_status=%s",
 				job.ID,
 				priorCandidate.ID,
@@ -2624,9 +2624,9 @@ func (service *InferenceCommandService) retrieveQueuedIngestionCandidate(ctx con
 		// Waited long enough: the candidate fails, which the work list shows.
 		retrievalResult.Outcome = candidateRetrievalOutcomeFailure
 		retrievalResult.LastRetrievalState = stringPointer(string(candidateRetrievalOutcomeFailure))
+		_, lastFacts, _ := service.examCompleteness(ctx, candidateExamQuery(job, candidate.StudyInstanceUID))
 		retrievalResult.LastRetrievalError = stringPointer(
-			"Series incomplete after retrieve: the exam did not become complete in time (" +
-				trimmedPointerValue(retrievalResult.LastRetrievalError) + ")")
+			examIncompleteDescription(trimmedPointerValue(retrievalResult.LastRetrievalError), lastFacts))
 	}
 
 	return service.persistCandidateRetrievalResult(ctx, job, candidate, retrievalResult)
@@ -2800,6 +2800,16 @@ func (service *InferenceCommandService) startCompleteCandidate(ctx context.Conte
 		LastRetrievalError:        retrievalResult.LastRetrievalError,
 		LastRetrievalErrorDetails: retrievalResult.LastRetrievalErrorDetails,
 	}
+	// While the viewer runs the model on the exam the automatic run waits,
+	// and no run is created for it: the work list keeps showing the run
+	// that computes. The candidate is left as it is and looked at again.
+	if busy, busyErr := service.viewerRunsModel(ctx, candidate, job.ModelName); busyErr != nil {
+		return busyErr
+	} else if busy {
+		log.Printf("[Ingestion retrieval worker] the viewer runs the model on the exam; the automatic run waits candidate_id=%s study=%s",
+			candidate.ID, logredact.UID(candidate.StudyInstanceUID))
+		return nil
+	}
 	plan, err := service.CreateAutomaticStudyProcessingRun(ctx, types.CreateStudyProcessingRun{
 		TenantID:         candidate.TenantID,
 		StudyInstanceUID: candidate.StudyInstanceUID,
@@ -2810,35 +2820,43 @@ func (service *InferenceCommandService) startCompleteCandidate(ctx context.Conte
 			candidate.ID)
 		return service.InferenceCommandRepositoryInterface.MarkCandidateRetrievedWithContext(retrieved)
 	}
-	if err != nil && err.Error() == apiError.RunAlreadyActive {
-		log.Printf("[Ingestion retrieval worker] automatic run waits for a viewer run of the exam candidate_id=%s study=%s",
-			candidate.ID, logredact.UID(candidate.StudyInstanceUID))
-		return nil
-	}
 	if err != nil {
 		log.Printf("[Ingestion retrieval worker] cannot create automatic processing plan candidate_id=%s study_instance_uid=%s err=%v",
 			candidate.ID, candidate.StudyInstanceUID, err)
 		return err
 	}
 
+	claim := repositoryTypes.ClaimExecutionForDispatch{
+		TenantID: candidate.TenantID, StudyInstanceUID: candidate.StudyInstanceUID,
+		ProcessingRunID: plan.Run.ID, CandidateID: candidate.ID, ModelName: job.ModelName,
+	}
 	// From here the dispatch counts as under way: the reconciliation does
 	// not call the execution missing between the claim and the sending.
 	key := studyServiceDispatchKey(candidate.TenantID, plan.Run.ID, candidate.ID, job.ModelName)
 	liveStudyServiceDispatches.begin(key)
 	defer liveStudyServiceDispatches.end(key)
-
-	err = service.InferenceProcessingRunRepositoryInterface.ClaimExecutionForDispatch(ctx, repositoryTypes.ClaimExecutionForDispatch{
-		TenantID: candidate.TenantID, StudyInstanceUID: candidate.StudyInstanceUID,
-		ProcessingRunID: plan.Run.ID, CandidateID: candidate.ID, ModelName: job.ModelName,
-	})
-	if err != nil && err.Error() == apiError.RunAlreadyActive {
+	err = service.claimExecutionForDispatch(ctx, claim)
+	switch {
+	case err == nil:
+	case err.Error() == apiError.RunAlreadyActive:
 		log.Printf("[Ingestion retrieval worker] the viewer runs the model on the exam; the automatic execution waits candidate_id=%s study=%s processing_run_id=%s",
 			candidate.ID, logredact.UID(candidate.StudyInstanceUID), plan.Run.ID)
 		return nil
-	}
-	if err != nil {
+	case err.Error() == apiError.DuplicateRecord:
+		// Another path is sending this execution, or sent it: the
+		// candidate is retrieved, and nothing is sent twice.
+		log.Printf("[Ingestion retrieval worker] execution already claimed; nothing sent candidate_id=%s processing_run_id=%s", candidate.ID, plan.Run.ID)
+		return service.InferenceCommandRepositoryInterface.MarkCandidateRetrievedWithContext(retrieved)
+	default:
 		return err
 	}
+	// The claim is finished by the dispatch it is handed to, or here.
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			service.finishDispatchClaim(key, false)
+		}
+	}()
 
 	if err = service.InferenceCommandRepositoryInterface.MarkCandidateRetrievedWithContext(retrieved); err != nil {
 		log.Println("[Ingestion retrieval worker] cannot mark ingestion candidate retrieved:", err)
@@ -2846,7 +2864,54 @@ func (service *InferenceCommandService) startCompleteCandidate(ctx context.Conte
 	}
 	log.Printf("[Ingestion retrieval worker] processing plan ready candidate_id=%s processing_run_id=%s created=%t expected_executions=%d",
 		candidate.ID, plan.Run.ID, plan.Created, len(plan.Executions))
-	return service.scheduleCandidateForProcessingPlan(job, candidate, plan)
+	if err = service.scheduleCandidateForProcessingPlan(job, candidate, plan); err != nil {
+		return err
+	}
+	handedOver = true
+	return nil
+}
+
+// dispatchClaimTimeout bounds the claim of an execution and its end.
+const dispatchClaimTimeout = 10 * time.Second
+
+// claimedDispatches holds the claims this process took and has not
+// finished, by dispatch key: the dispatch that ends finishes its claim.
+var claimedDispatches sync.Map
+
+// viewerRunsModel reports whether a viewer run of the model is active on
+// the candidate's exam.
+func (service *InferenceCommandService) viewerRunsModel(ctx context.Context, candidate entity.InferenceIngestionCandidate, modelName string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, dispatchClaimTimeout)
+	defer cancel()
+	return service.InferenceProcessingRunRepositoryInterface.ViewerRunActiveForModel(ctx, candidate.TenantID, candidate.StudyInstanceUID, modelName)
+}
+
+// claimExecutionForDispatch claims an execution that is about to be sent
+// (ClaimExecutionForDispatch). The dispatch that is then started ends the
+// claim (finishDispatchClaim); when none is started, the caller does.
+func (service *InferenceCommandService) claimExecutionForDispatch(ctx context.Context, claim repositoryTypes.ClaimExecutionForDispatch) error {
+	claimCtx, cancel := context.WithTimeout(ctx, dispatchClaimTimeout)
+	defer cancel()
+	if err := service.InferenceProcessingRunRepositoryInterface.ClaimExecutionForDispatch(claimCtx, claim); err != nil {
+		return err
+	}
+	claimedDispatches.Store(studyServiceDispatchKey(claim.TenantID, claim.ProcessingRunID, claim.CandidateID, claim.ModelName), claim)
+	return nil
+}
+
+// finishDispatchClaim ends the claim of the dispatch key, if this process
+// holds one: completed when the execution was sent, removed when it was not.
+func (service *InferenceCommandService) finishDispatchClaim(key string, sent bool) {
+	held, ok := claimedDispatches.LoadAndDelete(key)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), dispatchClaimTimeout)
+	defer cancel()
+	if err := service.InferenceProcessingRunRepositoryInterface.FinishExecutionDispatch(ctx, held.(repositoryTypes.ClaimExecutionForDispatch), sent); err != nil {
+		// Left to expire (DispatchClaimLifetime): nothing is sent twice.
+		log.Printf("[Ingestion dispatch] cannot finish the claim of an execution sent=%t err=%v", sent, err)
+	}
 }
 
 func (service *InferenceCommandService) scheduleStudyServiceDispatch(job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, processingRunID string) {

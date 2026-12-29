@@ -20,10 +20,25 @@ type InferenceProcessingRunRepositoryInterface interface {
 	// ClaimExecutionForDispatch is called before an execution of a study-wide
 	// run is sent, under the study's lock, the one a viewer run is created
 	// under. It refuses with RunAlreadyActive while a viewer run of the same
-	// model and procedure phase is active on the study. Otherwise the
-	// execution stops counting as one that was never sent, so a viewer run
-	// of that model asked from then on is refused: of the two, one runs.
+	// model and procedure phase is active on the study, and with
+	// DuplicateRecord when the execution is claimed already (another path is
+	// sending it) or, for an early claim, when the candidate's model already
+	// had its early run. Otherwise the claim is stored in one statement:
+	// from then on no other path sends the execution, and a viewer run of
+	// that model is refused. Of all of them, one runs.
+	// FinishExecutionDispatch must follow, whatever happened.
 	ClaimExecutionForDispatch(ctx context.Context, data types.ClaimExecutionForDispatch) error
+	// FinishExecutionDispatch ends a claim: completed when the execution was
+	// sent, removed when it was not (it may be claimed again at once). A
+	// claim that is never finished (the process stopped) may be taken over
+	// after DispatchClaimLifetime.
+	FinishExecutionDispatch(ctx context.Context, data types.ClaimExecutionForDispatch, sent bool) error
+	// ViewerRunActiveForModel reports whether a viewer run of the model is
+	// active on the study.
+	ViewerRunActiveForModel(ctx context.Context, tenantID, studyInstanceUID, modelName string) (bool, error)
+	// SelectEarlyDispatchClaim returns the early claim of a candidate's
+	// model, MissingRecord when it never had one.
+	SelectEarlyDispatchClaim(ctx context.Context, tenantID, candidateID, modelName string) (types.ExecutionDispatchClaim, error)
 	// OpenSkipRetryRun opens, or finds, the run of a study-service job that runs a skipped execution again.
 	OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error)
 	// ListIngestionTenants returns the tenants that have an ingestion job.

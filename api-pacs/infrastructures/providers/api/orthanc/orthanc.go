@@ -325,27 +325,17 @@ func (o *OrthancAPI) moveView(jobID string, job types.GetJobResponse) types.GetJ
 			state = o.shortPartsState(jobID, short)
 		}
 		if state == shortNothingMissing {
+			// A positive answer of the PACS: idempotent, so two readers of
+			// the same move reach the same end.
 			log.Printf("[retrieve] move job %s ended with %d of %d images, and the PACS lists no image that is not stored: complete", jobID, local, expected)
 			seriesMoves.acceptShort(jobID)
 			return job
 		}
+		// An image is missing, or the PACS did not say (no list, an error, a
+		// timeout): the move is tried again and, after its attempts, fails.
 		log.Printf("[retrieve] move job %s ended with %d of %d images", jobID, local, expected)
-		// Whether the attempt before this one ended with the same images.
-		noProgress := seriesMoves.endedShortWith(jobID, local)
 		action = seriesMoves.failed(jobID)
 		if action == moveReport {
-			if state == shortUnknown && noProgress {
-				// Every attempt is used up, the last two ended well with the
-				// same images, and the PACS cannot say which image would be
-				// missing. The move is not failed for a count that may be
-				// wrong: it ends, and the gate accepts the exam only at rest
-				// and with the same counts announced again, recorded as not
-				// verifiable. A count that still grew is a transfer that
-				// loses images: that one fails.
-				log.Printf("[retrieve] move job %s: the PACS does not list the images of its series; ended with %d of %d images, left to the exam completeness gate", jobID, local, expected)
-				seriesMoves.acceptShort(jobID)
-				return job
-			}
 			return incompleteView(job, local, expected)
 		}
 	}
@@ -385,6 +375,9 @@ func (o *OrthancAPI) shortPartsState(jobID string, short []movePart) shortSeries
 	modalityID, localAet := seriesMoves.source(jobID)
 	ctx, cancel := context.WithTimeout(context.Background(), localStoreReadTimeout+modalityQueryTimeout)
 	defer cancel()
+	if len(short) > maxShortSeriesChecked {
+		return shortUnknown // more than is asked of a PACS for one decision
+	}
 	state := shortNothingMissing
 	byStudy := map[string]map[string]storedSeries{}
 	for _, part := range short {
@@ -645,6 +638,9 @@ func (o *OrthancAPI) RetrieveModalityStudyBySeries(ctx context.Context, modality
 				var missing []string
 				if gated {
 					listed, listErr := o.seriesInstanceList(ctx, modalityID, localAet, move.series.StudyInstanceUID, move.series.SeriesInstanceUID)
+					if ctx.Err() != nil {
+						return nil, ctx.Err() // the caller left: nothing is moved for it
+					}
 					if listErr != nil || len(listed) == 0 {
 						// The PACS does not say which images it has: the
 						// series is moved whole, or it would never be
@@ -757,14 +753,30 @@ func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityIDs []string,
 	}
 	facts.PACSSource = len(announced.sources) > 0
 	facts.SourceUnanswered = len(announced.sources) == 0 && announced.unanswered
+
+	// Series short of their announced count: the count may be wrong, and
+	// the images their PACS lists decide (short_series.go).
+	var verified map[string]bool
+	if len(short) > 0 && !announced.unanswered {
+		verified = o.judgeShortSeries(ctx, short, announced, local, localAet, studyInstanceUID)
+	}
 	// Read last: a move that started while the store was read is seen.
 	facts.MovesActive = seriesMoves.unfinishedForStudy(studyInstanceUID, seriesInstanceUIDs)
-
-	// Every series that is short of its announced count is stored in part
-	// and nothing is moving: the count may be wrong (short_series.go).
-	if len(short) > 0 && len(short) == facts.Missing && len(short) <= maxShortSeriesChecked &&
-		!facts.MovesActive && !announced.unanswered {
-		o.judgeShortSeries(ctx, &facts, short, announced, local, modalityIDs, localAet, studyInstanceUID)
+	facts.ShortVerified = len(short) > 0 && len(short) == facts.Missing && len(verified) == len(short) && !facts.MovesActive
+	for index := range facts.SeriesFacts {
+		series := &facts.SeriesFacts[index]
+		series.Moving = facts.MovesActive && seriesMoves.unfinishedForStudy(studyInstanceUID, []string{series.SeriesInstanceUID})
+		series.Complete = !series.Moving && series.Stored > 0 && series.Counted &&
+			(series.Stored >= series.Announced || verified[series.SeriesInstanceUID])
+		if series.Counted && !series.Complete {
+			facts.IncompleteAnnounced += series.Announced
+			facts.IncompleteStored += series.Stored
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		// The caller left while a PACS was asked: what was gathered is not
+		// a decision.
+		return types.StudyStoredFacts{}, err
 	}
 	return facts, nil
 }
@@ -842,6 +854,7 @@ type storedSeries struct {
 	orthancID string
 	instances int
 	stable    bool // Orthanc says the series received nothing lately
+	modality  string
 }
 
 // studyStoredFacts compares the series the modalities announce with the
@@ -887,8 +900,9 @@ func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local m
 	}
 
 	type announced struct {
-		images int
-		known  bool
+		images   int
+		known    bool
+		modality string
 	}
 	wanted := map[string]announced{}
 	var order []string
@@ -905,9 +919,15 @@ func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local m
 		if !seen {
 			order = append(order, uid)
 		}
-		if !seen || (known && (!kept.known || images > kept.images)) {
-			wanted[uid] = announced{images: images, known: known}
+		modality := strings.TrimSpace(series.Modality)
+		if modality == "" {
+			modality = kept.modality
 		}
+		if !seen || (known && (!kept.known || images > kept.images)) {
+			kept.images, kept.known = images, known
+		}
+		kept.modality = modality
+		wanted[uid] = kept
 	}
 	for _, uid := range order {
 		want := wanted[uid]
@@ -918,6 +938,13 @@ func studyStoredFacts(remote []types.QueryModalitySeriesAnswersResponse, local m
 		facts.Series++
 		facts.Announced += want.images
 		stored := local[uid].instances
+		modality := want.modality
+		if modality == "" {
+			modality = local[uid].modality
+		}
+		facts.SeriesFacts = append(facts.SeriesFacts, types.SeriesStoredFacts{
+			SeriesInstanceUID: uid, Modality: modality, Announced: want.images, Counted: want.known, Stored: stored,
+		})
 		switch {
 		case stored == 0:
 			facts.Missing++
@@ -1036,6 +1063,7 @@ func (o *OrthancAPI) storedSeriesOfStudy(ctx context.Context, studyInstanceUID s
 			IsStable      *bool    `json:"IsStable"`
 			MainDicomTags struct {
 				SeriesInstanceUID string `json:"SeriesInstanceUID"`
+				Modality          string `json:"Modality"`
 			} `json:"MainDicomTags"`
 		}
 		err := o.findLocalResourcesContext(ctx, map[string]interface{}{
@@ -1058,6 +1086,7 @@ func (o *OrthancAPI) storedSeriesOfStudy(ctx context.Context, studyInstanceUID s
 				orthancID: item.ID,
 				instances: len(item.Instances),
 				stable:    item.IsStable != nil && *item.IsStable,
+				modality:  strings.TrimSpace(item.MainDicomTags.Modality),
 			}
 		}
 		// A short page is the last one; a page that brings nothing new comes

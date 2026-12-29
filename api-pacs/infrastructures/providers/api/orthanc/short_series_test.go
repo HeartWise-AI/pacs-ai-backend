@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,62 +67,74 @@ func TestAPACSWhoseImageLevelQueryFailsIsNotAskedDecisionAfterDecision(t *testin
 	require.Equal(t, 1, fake.imageQueries)
 }
 
-// Third review, blocker 2: a PACS that cannot list the images of a series.
-func TestAShortSeriesItsPACSCannotListIsAcceptedOnlyAfterAMoveThatEndedWell(t *testing.T) {
-	t.Run("never moved: incomplete, a retrieval moves it whole first", func(t *testing.T) {
-		api := factsAPI(t, shortExamFake(nil))
-		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
-		require.NoError(t, err)
-		require.False(t, facts.ShortVerified)
-		require.False(t, facts.ShortUnlisted)
-	})
-
-	t.Run("its move failed: incomplete", func(t *testing.T) {
-		api := factsAPI(t, shortExamFake(nil))
-		finishedMove(t, "job-s2", "s2", string(types.JobFailure))
-		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
-		require.NoError(t, err)
-		require.False(t, facts.ShortUnlisted)
-	})
-
-	t.Run("moved with success, and the PACS announces the same count again", func(t *testing.T) {
-		fake := shortExamFake(nil)
+// Fourth review, blocker 1: a series stored with fewer images than
+// announced is complete only on a positive answer of its PACS. No list, an
+// empty list, a failure: the series is not complete, whatever happened to it
+// before (a move that ended well, a copy at rest), and that is never read as
+// "the PACS has no more images".
+func TestAShortSeriesIsNeverCompleteWithoutAListFromItsPACS(t *testing.T) {
+	requireIncomplete := func(t *testing.T, fake *factsOrthanc) {
+		t.Helper()
 		api := factsAPI(t, fake)
 		finishedMove(t, "job-s2", "s2", string(types.JobSuccess))
-		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
-		require.NoError(t, err)
-		require.False(t, facts.ShortVerified)
-		require.True(t, facts.ShortUnlisted)
-		require.Equal(t, 2, fake.queries("pacs"), "the counts are asked a second time, not read from the kept answer")
+		for range 2 {
+			facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+			require.NoError(t, err)
+			require.True(t, facts.Stable)
+			require.Equal(t, 1, facts.Missing)
+			require.False(t, facts.ShortVerified)
+			require.Equal(t, 10, facts.IncompleteAnnounced)
+			require.Equal(t, 9, facts.IncompleteStored)
+			for _, series := range facts.SeriesFacts {
+				require.Equal(t, series.SeriesInstanceUID == "s1", series.Complete, series.SeriesInstanceUID)
+			}
+		}
+	}
+
+	t.Run("the PACS lists no image", func(t *testing.T) { requireIncomplete(t, shortExamFake(nil)) })
+
+	t.Run("the image-level query fails", func(t *testing.T) {
+		fake := shortExamFake(map[string][]string{"pacs/s2": {"i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9"}})
+		fake.pacsImagesDown = true
+		requireIncomplete(t, fake)
 	})
 
-	t.Run("moved with success, but the PACS now announces another count", func(t *testing.T) {
+	t.Run("the series was moved when fewer images were announced", func(t *testing.T) {
 		fake := shortExamFake(nil)
-		api := factsAPI(t, fake)
-		finishedMove(t, "job-s2", "s2", string(types.JobSuccess))
-		_, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
-		require.NoError(t, err)
-		fake.mu.Lock()
 		fake.pacsSeries["pacs"] = []map[string]string{pacsSeries("s1", "10"), pacsSeries("s2", "12")}
-		fake.mu.Unlock()
-		studySeriesAnswers.forget()
-		// The first answer of this decision says 12, as the second does;
-		// the exam is short of 12 and was moved when 10 were announced.
+		api := factsAPI(t, fake)
+		finishedMove(t, "job-s2", "s2", string(types.JobSuccess))
 		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
 		require.NoError(t, err)
 		require.Equal(t, 1, facts.Missing)
-		require.True(t, facts.ShortUnlisted, "same count twice in this decision")
-
-		// The count changes between the two questions of one decision.
-		studySeriesAnswers.forget()
-		fake.mu.Lock()
-		fake.changeCountAfter = fake.pacsQueries["pacs"] + 1
-		fake.mu.Unlock()
-		facts, err = api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
-		require.NoError(t, err)
-		require.Equal(t, 1, facts.Missing)
-		require.False(t, facts.ShortUnlisted)
+		require.False(t, facts.ShortVerified)
+		require.Equal(t, 12, facts.IncompleteAnnounced)
 	})
+
+	t.Run("a positive list: complete", func(t *testing.T) {
+		api := factsAPI(t, shortExamFake(map[string][]string{"pacs/s2": {"i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9"}}))
+		facts, err := api.StudyStoredFacts(context.Background(), []string{"pacs"}, "LOCAL", factsStudy, nil)
+		require.NoError(t, err)
+		require.True(t, facts.ShortVerified)
+		require.Zero(t, facts.IncompleteAnnounced)
+		for _, series := range facts.SeriesFacts {
+			require.True(t, series.Complete, series.SeriesInstanceUID)
+		}
+	})
+}
+
+// A caller who leaves while a PACS is asked gets its own error, not facts.
+func TestStudyStoredFactsOfACallerWhoLeftAreNotADecision(t *testing.T) {
+	nine := []string{"i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9"}
+	fake := shortExamFake(map[string][]string{"pacs/s2": nine})
+	ctx, cancel := context.WithCancel(context.Background())
+	fake.onImageQuery = cancel // the caller leaves while the PACS lists the images
+	api := factsAPI(t, fake)
+
+	_, err := api.StudyStoredFacts(ctx, []string{"pacs"}, "LOCAL", factsStudy, nil)
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, fake.imageQueries)
 }
 
 // Third review, blocker 1: counts decide for a copy that received images a
@@ -169,11 +182,15 @@ type shortMoveOrthanc struct {
 	// for good.
 	storedAfter [][]string
 	listed      []string // the images the PACS lists; nil: it lists none
+	listFails   bool     // the image-level query fails
+	mu          sync.Mutex
 	moves       []map[string]interface{}
 	attempts    int
 }
 
 func (fake *shortMoveOrthanc) stored() []string {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
 	return fake.storedAfter[min(max(fake.attempts-1, 0), len(fake.storedAfter)-1)]
 }
 
@@ -187,6 +204,8 @@ func (fake *shortMoveOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		var request struct{ Level string }
 		_ = json.NewDecoder(r.Body).Decode(&request)
 		_ = json.NewEncoder(w).Encode(types.QueryModalityResponse{ID: strings.ToLower(request.Level)})
+	case r.Method == http.MethodGet && r.URL.Path == "/queries/instance/answers" && fake.listFails:
+		w.WriteHeader(http.StatusInternalServerError)
 	case r.Method == http.MethodGet && r.URL.Path == "/queries/instance/answers":
 		answers := []map[string]string{}
 		for _, uid := range fake.listed {
@@ -198,8 +217,10 @@ func (fake *shortMoveOrthanc) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/move"):
 		var body map[string]interface{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		fake.mu.Lock()
 		fake.moves = append(fake.moves, body)
 		fake.attempts++
+		fake.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(types.QueryModalityResponse{ID: "attempt"})
 	case r.Method == http.MethodPost && r.URL.Path == "/tools/find":
 		stored := []map[string]interface{}{}
@@ -255,7 +276,6 @@ func TestAMoveShortOfAnInflatedCountIsCompleteWhenThePACSListsNoOtherImage(t *te
 
 	require.Equal(t, "Success", job.State)
 	require.Empty(t, fake.moves, "nothing is moved again")
-	require.True(t, seriesMoves.movedWithSuccess("1.2.3", "s1"))
 }
 
 func TestAMoveThatLeftAListedImageBehindIsRetriedAndFails(t *testing.T) {
@@ -266,27 +286,60 @@ func TestAMoveThatLeftAListedImageBehindIsRetriedAndFails(t *testing.T) {
 	require.Equal(t, "Failure", job.State)
 	require.Contains(t, job.ErrorDescription, "2 of 3")
 	require.Len(t, fake.moves, maxSeriesMoveAttempts-1)
-	require.False(t, seriesMoves.movedWithSuccess("1.2.3", "s1"))
 }
 
-func TestAMoveShortOnAPACSThatListsNoImage(t *testing.T) {
-	t.Run("every attempt ends with the same images: ended, left to the gate", func(t *testing.T) {
+// Fourth review, blocker 1: a move that ends short on a PACS that gives no
+// list, or whose list cannot be read, fails after its attempts. It is never
+// accepted for having ended twice with the same images.
+func TestAMoveShortOnAPACSThatGivesNoListFails(t *testing.T) {
+	for name, fake := range map[string]*shortMoveOrthanc{
+		"it lists no image":               {storedAfter: [][]string{{"i1", "i2"}}},
+		"the image-level query fails":     {storedAfter: [][]string{{"i1", "i2"}}, listed: []string{"i1", "i2"}, listFails: true},
+		"the transfer still loses images": {storedAfter: [][]string{{"i1"}, {"i1"}, {"i1"}, {"i1", "i2"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			job := endOfMove(t, fake)
+
+			require.Equal(t, "Failure", job.State)
+			require.Contains(t, job.ErrorDescription, "2 of 3")
+			require.Len(t, fake.moves, maxSeriesMoveAttempts-1, "the series is moved again first")
+		})
+	}
+
+	// Two readers of the same move at its last attempt reach the same end.
+	t.Run("read by several at once", func(t *testing.T) {
 		fake := &shortMoveOrthanc{storedAfter: [][]string{{"i1", "i2"}}}
-
-		job := endOfMove(t, fake)
-
-		require.Equal(t, "Success", job.State)
-		require.Len(t, fake.moves, maxSeriesMoveAttempts-1, "the series is moved again first")
-		require.True(t, seriesMoves.movedWithSuccess("1.2.3", "s1"))
-	})
-
-	t.Run("the last attempt still brought an image: a transfer that loses images fails", func(t *testing.T) {
-		fake := &shortMoveOrthanc{storedAfter: [][]string{{"i1"}, {"i1"}, {"i1"}, {"i1", "i2"}}}
-
-		job := endOfMove(t, fake)
-
+		now := time.Unix(1000, 0)
+		withTracker(t, &now)
+		seriesInstanceLists.forget()
+		t.Cleanup(seriesInstanceLists.forget)
+		fake.t, fake.attempts = t, 1
+		server := httptest.NewServer(fake)
+		t.Cleanup(server.Close)
+		api := Init(server.URL)
+		trackMove("job-1", series("s1", "1", "3"))
+		states := make(chan string, 64)
+		for range 16 {
+			var readers sync.WaitGroup
+			for range 4 {
+				readers.Add(1)
+				go func() {
+					defer readers.Done()
+					job, _ := api.GetJobInfo(context.Background(), "job-1")
+					states <- job.State
+				}()
+			}
+			readers.Wait()
+			seriesMoves.mu.Lock()
+			now = now.Add(time.Minute)
+			seriesMoves.mu.Unlock()
+		}
+		close(states)
+		for state := range states {
+			require.NotEqual(t, "Success", state)
+		}
+		job, _ := api.GetJobInfo(context.Background(), "job-1")
 		require.Equal(t, "Failure", job.State)
-		require.Contains(t, job.ErrorDescription, "2 of 3")
 	})
 
 	t.Run("with the gate off: failed on the count, as before", func(t *testing.T) {
@@ -353,4 +406,19 @@ func TestASeriesAnnouncedWithNoImageIsMovedOnlyWithTheGateOff(t *testing.T) {
 	plan := planStudyMoves(stub, nil)
 	require.Len(t, plan, 1)
 	require.Equal(t, moveWholeSeries, plan[0].kind)
+}
+
+// Fourth review, minor: a move of more short series than a PACS is asked
+// about for one decision is not verified image by image, and no PACS is asked.
+func TestAMoveOfManyShortSeriesIsNotVerifiedImageByImage(t *testing.T) {
+	asked := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked = true
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(server.Close)
+	short := make([]movePart, maxShortSeriesChecked+1)
+
+	require.Equal(t, shortUnknown, Init(server.URL).shortPartsState("job-many", short))
+	require.False(t, asked)
 }

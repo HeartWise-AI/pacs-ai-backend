@@ -736,10 +736,11 @@ func TestClaimExecutionForDispatchRefusesWhileTheViewerRunsTheModel(t *testing.T
 			if viewerRuns {
 				mock.ExpectRollback()
 			} else {
-				// The execution stops counting as never sent: a viewer run
-				// of the model asked from now on is refused.
-				mock.ExpectExec("UPDATE ingestion_processing_runs\\s+SET attention_reasons").
-					WithArgs("run-auto", "tenant-a").WillReturnResult(sqlmock.NewResult(0, 1))
+				// The claim is one statement; the run's attention is not
+				// touched (fourth review, major 2).
+				mock.ExpectExec("INSERT INTO ingestion_dispatch_claims").
+					WithArgs("tenant-a", "1.2.3", "run-auto", "candidate-1", "EchoPrime", "final", nil, nil, nil, 600).
+					WillReturnResult(sqlmock.NewResult(0, 1))
 				mock.ExpectCommit()
 			}
 

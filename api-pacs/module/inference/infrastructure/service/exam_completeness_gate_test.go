@@ -103,6 +103,7 @@ var (
 	// One series announced with ten images holds nine, and nothing moves.
 	shortExam = storedFacts(func(facts *orthancAPITypes.StudyStoredFacts) {
 		facts.Missing, facts.LocalInstances = 1, 29
+		facts.IncompleteAnnounced, facts.IncompleteStored = 10, 9
 	})
 	nothingStored = storedFacts(func(facts *orthancAPITypes.StudyStoredFacts) {
 		facts.Missing, facts.LocalSeries, facts.LocalInstances, facts.Stable = 3, 0, 0, false
@@ -227,15 +228,6 @@ func TestGateRule(t *testing.T) {
 		"a series short, the PACS lists no image that is not stored, stored a moment ago": {
 			facts:    storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Missing, f.ShortVerified, f.Stable = 1, true, false }),
 			complete: true, notVerifiable: true,
-		},
-		// Third review, blocker 2: a PACS that cannot list the images.
-		"a series short its PACS cannot list, moved with success, same counts again, at rest": {
-			facts:    storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Missing, f.ShortUnlisted = 1, true }),
-			complete: true, notVerifiable: true,
-		},
-		"a series short its PACS cannot list, moved with success, not at rest": {
-			facts:  storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Missing, f.ShortUnlisted, f.Stable = 1, true, false }),
-			reason: examStillArriving, waits: true,
 		},
 		// Third review, major 6.
 		"a picked series that is not stored, on a finished upload": {
@@ -411,13 +403,15 @@ func TestAnExamClosedAsEmptyIsFollowedAgainWhenImagesAreAnnounced(t *testing.T) 
 	closed := entity.InferenceIngestionCandidate{Status: entity.InferenceIngestionCandidateStatusFailed, LastRetrievalState: &emptyState}
 	failed := entity.InferenceIngestionCandidate{Status: entity.InferenceIngestionCandidateStatusFailed, LastRetrievalState: &failedState}
 
-	require.True(t, emptyExamGotImages(closed, &images))
-	require.False(t, emptyExamGotImages(closed, &none))
-	require.False(t, emptyExamGotImages(closed, nil))
-	require.False(t, emptyExamGotImages(failed, &images), "a failed retrieval is not started again by the runner")
+	require.True(t, emptyExamGotImages(closed, nil, &images))
+	require.False(t, emptyExamGotImages(closed, &images, &none))
+	require.False(t, emptyExamGotImages(closed, nil, nil))
+	require.True(t, emptyExamGotImages(closed, &images, nil), "a PACS that gives no image count for its exams")
+	require.False(t, emptyExamGotImages(closed, &none, nil))
+	require.False(t, emptyExamGotImages(failed, nil, &images), "a failed retrieval is not started again by the runner")
 
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
-	require.False(t, emptyExamGotImages(closed, &images))
+	require.False(t, emptyExamGotImages(closed, nil, &images))
 }
 
 // The setting of the retrieval workers is read in one place.
@@ -537,7 +531,28 @@ func TestAnExamThatStaysShortIsNeverRunAndFailsInTheEnd(t *testing.T) {
 	fixture.state.candidates[candidate.ID] = candidate
 	fixture.workerPass()
 	require.Equal(t, entity.InferenceIngestionCandidateStatusFailed, fixture.stored().Status)
+	// Fourth review: closed with the counts, and nothing else, for whoever
+	// reads the list of failed retrievals.
+	require.Equal(t, "Series incomplete on the PACS: announced 10 images, stored 9. Run the models on picked series if these are enough.",
+		*fixture.stored().LastRetrievalError)
 	fixture.requireNoModelStarted()
+}
+
+// Fourth review, major 3: with the gate off no candidate is closed as an
+// empty exam, whatever its PACS announces: it is retrieved, as before.
+func TestWithTheGateOffAnExamAnnouncedWithNoImageIsRetrievedAsBefore(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusStable, orthancAPITypes.StudyStoredFacts{})
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
+	fixture.service.OrthancAPIInterface = &manualReprocessOrthancAPI{local: false}
+	zero := 0
+	candidate := fixture.stored()
+	candidate.InstanceCount, candidate.SeriesCount = &zero, &zero
+	fixture.state.candidates[candidate.ID] = candidate
+
+	fixture.service.finishOrQueueStableCandidate(context.Background(), fixture.job, fixture.stored())
+
+	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+	require.False(t, candidateExamIsEmpty(examDecision{Reason: examEmpty}, orthancAPITypes.StudyStoredFacts{}, examQuery{sources: []string{"pacs"}}, fixture.stored()))
 }
 
 // Second review, blocker 3. One image of twenty is stored. The mover asks
@@ -771,6 +786,62 @@ func TestAnExecutionOfAnExistingAutomaticRunIsClaimedBeforeItIsSent(t *testing.T
 
 	fixture.workerPass()
 
+	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+	fixture.requireNoModelStarted()
+}
+
+// Fourth review, major 2. An execution is claimed in one statement where
+// executions are stored: of all the paths that may send it at the same
+// moment, one does. The claim is completed by the dispatch, and given back
+// on every path that sends nothing.
+func TestAnExecutionIsSentOnceWhateverAsksForIt(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, wholeExam)
+	candidate := fixture.stored() // every asker read the candidate before any claim
+	complete := localRetrievalResult(examDecision{Complete: true}, nil, nil)
+
+	require.NoError(t, fixture.service.startCompleteCandidate(context.Background(), fixture.job, candidate, complete))
+	fixture.requireModelsStarted()
+	require.Eventually(t, func() bool {
+		fixture.state.claimMu.Lock()
+		defer fixture.state.claimMu.Unlock()
+		return len(fixture.state.sentClaims) == 1
+	}, 2*time.Second, time.Millisecond, "the dispatch completes its claim")
+
+	// The others still hold the candidate as it was before the claim.
+	for range 3 {
+		require.NoError(t, fixture.service.startCompleteCandidate(context.Background(), fixture.job, candidate, complete))
+	}
+	fixture.requireNoModelStarted()
+	require.Equal(t, []string{fixture.job.ModelName}, fixture.state.claimed)
+	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, fixture.stored().Status)
+}
+
+func TestAClaimIsGivenBackWhenNothingIsSent(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, wholeExam)
+	fixture.state.failMarkRetrieved = errors.New(apiError.DatabaseError)
+
+	require.Error(t, fixture.service.startCompleteCandidate(context.Background(), fixture.job, fixture.stored(), localRetrievalResult(examDecision{Complete: true}, nil, nil)))
+
+	fixture.requireNoModelStarted()
+	require.Empty(t, fixture.state.claims, "the claim does not keep the execution from the next pass")
+	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
+
+	// The next pass claims it again and sends it.
+	fixture.state.failMarkRetrieved = nil
+	fixture.workerPass()
+	fixture.requireModelsStarted()
+}
+
+// A viewer run that started before the automatic one: no automatic run is
+// created to wait behind it, so the work list keeps showing the viewer's.
+func TestNoAutomaticRunIsCreatedWhileTheViewerRunsTheModel(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, wholeExam)
+	fixture.state.viewerRunsModel = map[string]bool{fixture.job.ModelName: true}
+	fixture.state.viewerRunsModelBeforePlan = true
+
+	fixture.workerPass()
+
+	require.Empty(t, fixture.state.runs, "no automatic run waits behind the viewer's")
 	require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, fixture.stored().Status)
 	fixture.requireNoModelStarted()
 }
@@ -1116,8 +1187,10 @@ func TestAViewerRunOnAnUploadWhoseLastRequestJustEnded(t *testing.T) {
 	uploadSettlePoll = time.Millisecond
 	t.Cleanup(func() { uploadSettlePoll = previous })
 	upload := func(state orthancAPITypes.StudyUploadState) orthancAPITypes.StudyStoredFacts {
-		return orthancAPITypes.StudyStoredFacts{LocalSeries: 1, LocalInstances: 4, Upload: state}
+		return orthancAPITypes.StudyStoredFacts{LocalSeries: 1, LocalInstances: 4, Stable: true, Upload: state}
 	}
+	require.Equal(t, examUploadUnderWay, decideExamCompleteness(upload(orthancAPITypes.UploadSettling)).Reason,
+		"not accepted as a copy at rest: a request may follow")
 
 	t.Run("no request follows: the run waits and starts", func(t *testing.T) {
 		fixture, orthanc := gatedViewerRunFixture(t, upload(orthancAPITypes.UploadSettling))
@@ -1180,6 +1253,27 @@ func TestAnOrphanedExecutionIsNotSentWhileTheViewerRunsItsModel(t *testing.T) {
 	<-fixture.dispatched
 	close(fixture.release)
 	require.Eventually(t, func() bool { return !liveStudyServiceDispatches.isLive(fixture.key) }, 5*time.Second, time.Millisecond)
+}
+
+// Fourth review, major 2: nor while another path holds its claim.
+func TestAnOrphanedExecutionClaimedByAnotherPathIsNotSent(t *testing.T) {
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
+	fixture := newRecoveryFixture(t)
+	fixture.service.OrthancCommandServiceInterface = &gateOrthanc{facts: []orthancAPITypes.StudyStoredFacts{wholeExam}}
+	runs := fixture.service.InferenceProcessingRunRepositoryInterface.(*recoveryRunRepository)
+	runs.claimedElsewhere = true
+
+	require.Zero(t, fixture.cycle(t))
+	require.Empty(t, fixture.dispatched)
+	require.False(t, liveStudyServiceDispatches.isLive(fixture.key))
+
+	// The claim ended, or expired: the next pass sends it and ends its own.
+	runs.claimedElsewhere = false
+	require.Equal(t, 1, fixture.cycle(t))
+	<-fixture.dispatched
+	close(fixture.release)
+	require.Eventually(t, func() bool { return !liveStudyServiceDispatches.isLive(fixture.key) }, 5*time.Second, time.Millisecond)
+	require.Len(t, runs.finished, 1)
 }
 
 func TestAnOrphanedExecutionIsNotSentAgainOnAnExamThatIsNotComplete(t *testing.T) {

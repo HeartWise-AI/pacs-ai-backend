@@ -26,14 +26,25 @@ type reconciliationWorkerRunRepository struct {
 	attempts           []repositoryTypes.RecordInferenceIngestionProcessingRunReconciliationAttempt
 	// viewerRunsModel: a viewer run of the execution's model is active.
 	viewerRunsModel bool
-	claims          int
+	// claimedElsewhere: another path holds the claim of the execution.
+	claimedElsewhere bool
+	claims           int
+	finished         []bool
 }
 
 func (repository *reconciliationWorkerRunRepository) ClaimExecutionForDispatch(context.Context, repositoryTypes.ClaimExecutionForDispatch) error {
 	if repository.viewerRunsModel {
 		return errors.New(apiError.RunAlreadyActive)
 	}
+	if repository.claimedElsewhere {
+		return errors.New(apiError.DuplicateRecord)
+	}
 	repository.claims++
+	return nil
+}
+
+func (repository *reconciliationWorkerRunRepository) FinishExecutionDispatch(_ context.Context, _ repositoryTypes.ClaimExecutionForDispatch, sent bool) error {
+	repository.finished = append(repository.finished, sent)
 	return nil
 }
 

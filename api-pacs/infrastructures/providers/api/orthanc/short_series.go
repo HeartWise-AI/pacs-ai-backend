@@ -28,6 +28,12 @@ func ExamCompleteGateEnabled() bool {
 // rule, for the gate (StudyStoredFacts) and for the mover (moveView), is
 // shortSeriesState: the PACS is asked for the images of the series, one by
 // one, and the series is complete when it lists none that is not stored.
+//
+// Nothing else makes a short series complete. A PACS that gives no list, an
+// error, a timeout: the series is not complete, and that is never read as
+// "no more images". The move of such a series fails after its attempts, and
+// the exam is not complete; a model that needs only some series
+// (minimum_series) can still run on the complete ones.
 type shortSeriesState int
 
 const (
@@ -178,8 +184,6 @@ const (
 	// For a copy the store does not call stable: images arrived lately, so
 	// the counts they are compared with must be as recent.
 	unstableSeriesAnswerLifetime = 15 * time.Second
-	// Asked now, whatever is kept.
-	askSeriesAnswerNow = time.Duration(-1)
 )
 
 // announcedSeries asks each modality for the series of the study, or takes
@@ -215,46 +219,24 @@ func (o *OrthancAPI) announcedSeries(ctx context.Context, modalityIDs []string, 
 	return announced
 }
 
-// judgeShortSeries decides for the series stored with fewer images than
-// announced (short), with shortSeriesState.
-//
-// ShortVerified: every one of them holds every image its PACS lists.
-//
-// ShortUnlisted: for those the PACS cannot list, the series was moved by
-// this server and the move ended well, and the PACS, asked again now,
-// announces the same count. Nothing more can be asked of such a PACS: the
-// gate then accepts the exam once its stored copy is at rest, recorded as
-// not verifiable. Without a finished move of the series the exam stays
-// incomplete: a retrieval moves the series whole first.
-func (o *OrthancAPI) judgeShortSeries(ctx context.Context, facts *types.StudyStoredFacts, short []string, announced announcedStudy, local map[string]storedSeries, modalityIDs []string, localAet, studyInstanceUID string) {
-	var unknown []string
-	for _, uid := range short {
-		switch o.shortSeriesState(ctx, announced.announcers[uid], localAet, studyInstanceUID, uid, local[uid].orthancID) {
-		case shortImagesMissing:
-			return
-		case shortUnknown:
-			unknown = append(unknown, uid)
+// judgeShortSeries asks, for each series stored with fewer images than
+// announced (short), whether an image its PACS lists is not stored
+// (shortSeriesState), and returns those that hold every listed image. A
+// series that is being moved, one beyond maxShortSeriesChecked and one whose
+// PACS gave no real list (an error, a timeout, an empty answer) are not
+// among them: such a series is not complete, whatever else is known.
+func (o *OrthancAPI) judgeShortSeries(ctx context.Context, short []string, announced announcedStudy, local map[string]storedSeries, localAet, studyInstanceUID string) map[string]bool {
+	verified := map[string]bool{}
+	for index, uid := range short {
+		if index >= maxShortSeriesChecked || ctx.Err() != nil {
+			break
+		}
+		if seriesMoves.unfinishedForStudy(studyInstanceUID, []string{uid}) {
+			continue
+		}
+		if o.shortSeriesState(ctx, announced.announcers[uid], localAet, studyInstanceUID, uid, local[uid].orthancID) == shortNothingMissing {
+			verified[uid] = true
 		}
 	}
-	if len(unknown) == 0 {
-		facts.ShortVerified = true
-		return
-	}
-	for _, uid := range unknown {
-		if !seriesMoves.movedWithSuccess(studyInstanceUID, uid) {
-			return
-		}
-	}
-	again := o.announcedSeries(ctx, modalityIDs, localAet, studyInstanceUID, askSeriesAnswerNow)
-	if again.unanswered {
-		return
-	}
-	for _, uid := range unknown {
-		before, known := highestAnnounced(announced.series, uid)
-		now, knownNow := highestAnnounced(again.series, uid)
-		if !known || !knownNow || before != now {
-			return
-		}
-	}
-	facts.ShortUnlisted = true
+	return verified
 }
