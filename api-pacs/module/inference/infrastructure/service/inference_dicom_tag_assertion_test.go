@@ -117,6 +117,7 @@ func predictDICOMTags(t *testing.T, supportedTags []string, instances []map[stri
 		DockerSDKInterface:                &retrievedSeriesDockerSDK{},
 		DockerInferenceAPIInterface:       &dicomTagModelAPI{tags: supportedTags},
 		OrthancAPIInterface:               orthanc,
+		OrthancCommandServiceInterface:    completeExamGate(),
 		TenantStudies:                     retrievedTenantStudies{"tenant-a": {dicomTagStudyUID}},
 	}
 	_, _, err := service.GenerateInferenceModelPredictRequest(

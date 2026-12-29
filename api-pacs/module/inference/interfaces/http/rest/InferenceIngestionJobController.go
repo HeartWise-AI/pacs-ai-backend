@@ -172,7 +172,15 @@ func (controller *InferenceCommandController) ReprocessStudy(w http.ResponseWrit
 		}
 		httpCode := http.StatusInternalServerError
 		errorMessage := "Please contact technical support."
-		switch err.Error() {
+		// The code, also of an error the service wrapped ("cannot verify
+		// local study ...: %w"); an error without one is answered as a
+		// server error, never with its own text as the code.
+		errorCode := errorCodeInChain(err, apiError.InvalidPayload, apiError.MissingRecord, apiError.DuplicateRecord,
+			apiError.DatabaseError, apiError.InferenceQuotaUnavailable)
+		if errorCode == "" {
+			errorCode = apiError.ServerError
+		}
+		switch errorCode {
 		case apiError.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMessage = "Invalid Study Instance UID."
@@ -193,7 +201,7 @@ func (controller *InferenceCommandController) ReprocessStudy(w http.ResponseWrit
 			Status:    httpCode,
 			Success:   false,
 			Message:   errorMessage,
-			ErrorCode: err.Error(),
+			ErrorCode: errorCode,
 		}
 		response.JSON(w)
 		return

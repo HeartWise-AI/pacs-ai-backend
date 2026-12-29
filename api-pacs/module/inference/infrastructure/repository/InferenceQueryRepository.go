@@ -298,8 +298,10 @@ WHERE candidates.tenant_id = :tenant_id`, candidate.GetModelName())
 	}
 
 	if data.RetrievalFailures {
-		stmt = fmt.Sprintf("%s AND (status = :failed_status OR last_retrieval_error IS NOT NULL)", stmt)
+		stmt = fmt.Sprintf("%s AND (status = :failed_status OR last_retrieval_error IS NOT NULL)"+
+			" AND COALESCE(last_retrieval_state, '') <> :empty_exam_state", stmt)
 		args["failed_status"] = entity.InferenceIngestionCandidateStatusFailed
+		args["empty_exam_state"] = entity.InferenceIngestionCandidateRetrievalStateEmptyExam
 	}
 
 	stmt = fmt.Sprintf("%s ORDER BY updated_at DESC", stmt)

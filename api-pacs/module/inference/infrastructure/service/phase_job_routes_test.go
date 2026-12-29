@@ -99,6 +99,7 @@ func TestPredictRequestRefusesAnUpstreamRunOfAnotherPhase(t *testing.T) {
 		DockerSDKInterface:                &retrievedSeriesDockerSDK{},
 		DockerInferenceAPIInterface:       &upstreamModelInfoAPI{},
 		OrthancAPIInterface:               &retrievedSeriesOrthancAPI{},
+		OrthancCommandServiceInterface:    completeExamGate(),
 		TenantStudies:                     retrievedTenantStudies{"tenant-a": {"1.2.3"}},
 		UpstreamResults:                   query,
 	}

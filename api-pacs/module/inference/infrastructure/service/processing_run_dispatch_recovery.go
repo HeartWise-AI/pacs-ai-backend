@@ -1,6 +1,7 @@
 package service
 
 import (
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"context"
 	"fmt"
 	"log"
@@ -255,14 +256,46 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 	case strings.TrimSpace(job.ModelName) != strings.TrimSpace(execution.ModelName):
 		return orphanedExecutionRecoveryResult{Reason: "ingestion job names another model"}
 	}
+	// A retrieved candidate is not enough: the execution is sent only on an
+	// exam that is complete now (exam_completeness_gate.go). Otherwise it
+	// stays pending and is looked at again on the next pass.
+	if examCompleteGateEnabled() {
+		decision, _, gateErr := service.examCompleteness(context.Background(), candidateExamQuery(job, candidate.StudyInstanceUID))
+		if gateErr != nil {
+			return orphanedExecutionRecoveryResult{Reason: "the exam cannot be verified complete: " + gateErr.Error()}
+		}
+		if !decision.Complete {
+			return orphanedExecutionRecoveryResult{Reason: "the exam is not complete: " + string(decision.Reason)}
+		}
+	}
 	if !liveStudyServiceDispatches.beginIfIdle(key) {
 		return orphanedExecutionRecoveryResult{Reason: "a dispatch is under way"}
+	}
+	if examCompleteGateEnabled() {
+		// Claimed like any execution about to be sent: not while the viewer
+		// runs the model on the exam, and not while another path sends it
+		// (ClaimExecutionForDispatch).
+		claimErr := service.claimExecutionForDispatch(context.Background(), repositoryTypes.ClaimExecutionForDispatch{
+			TenantID: run.TenantID, StudyInstanceUID: candidate.StudyInstanceUID,
+			ProcessingRunID: run.ID, CandidateID: candidate.ID, ModelName: execution.ModelName,
+		})
+		if claimErr != nil {
+			liveStudyServiceDispatches.end(key)
+			switch claimErr.Error() {
+			case apiError.RunAlreadyActive:
+				return orphanedExecutionRecoveryResult{Reason: "the viewer runs the model on the exam"}
+			case apiError.DuplicateRecord, apiError.DispatchUnderWay:
+				return orphanedExecutionRecoveryResult{Reason: "the execution is claimed by a dispatch"}
+			}
+			return orphanedExecutionRecoveryResult{Reason: "the execution cannot be claimed: " + claimErr.Error()}
+		}
 	}
 	log.Printf("[Ingestion reconciliation worker] re-dispatching orphaned execution processing_run_id=%s execution_id=%s candidate_id=%s ingestion_job_id=%s model_name=%s pending_since=%s",
 		run.ID, execution.ID, candidate.ID, job.ID, execution.ModelName, formatEasternTime(pendingSince))
 	go func() {
 		defer liveStudyServiceDispatches.end(key)
-		err := service.runStudyServiceDispatch(job, candidate, run.ID, strings.TrimSpace(candidate.ID), "", "")
+		sent, err := service.runStudyServiceDispatch(job, candidate, run.ID, strings.TrimSpace(candidate.ID), "", "")
+		service.finishDispatchClaim(key, sent)
 		if err != nil && isPermanentRedispatchError(err) {
 			service.failUndispatchableExecution(run, candidate, job, execution, err)
 		}
@@ -329,12 +362,15 @@ func (service *InferenceCommandService) launchStudyServiceDispatch(
 ) {
 	go func() {
 		defer liveStudyServiceDispatches.end(key)
-		_ = service.runStudyServiceDispatch(job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
+		sent, _ := service.runStudyServiceDispatch(job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...)
+		service.finishDispatchClaim(key, sent)
 	}()
 }
 
 // runStudyServiceDispatch waits for a dispatch slot, dispatches, and returns
-// the final error after logging it.
+// whether the execution was sent, and the final error after logging it. An
+// execution that is no longer pending (cancelled meanwhile) is not sent and
+// is no error: its claim is given back, never completed.
 func (service *InferenceCommandService) runStudyServiceDispatch(
 	job entity.InferenceIngestionJob,
 	candidate entity.InferenceIngestionCandidate,
@@ -343,7 +379,7 @@ func (service *InferenceCommandService) runStudyServiceDispatch(
 	processingExecutionID string,
 	dispatchIntent types.DispatchStudyIntent,
 	selection ...dispatchSelection,
-) error {
+) (bool, error) {
 	if limiter := service.StudyServiceDispatchSemaphore; limiter != nil {
 		limiter <- struct{}{}
 		defer func() {
@@ -351,7 +387,7 @@ func (service *InferenceCommandService) runStudyServiceDispatch(
 		}()
 	}
 
-	err := service.dispatchRetrievedCandidateToStudyServiceWithExecutionID(
+	sent, err := service.sendCandidateToStudyService(
 		context.Background(), job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent,
 		selection...,
 	)
@@ -363,5 +399,5 @@ func (service *InferenceCommandService) runStudyServiceDispatch(
 			err,
 		)
 	}
-	return err
+	return sent, err
 }

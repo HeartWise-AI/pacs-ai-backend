@@ -11,6 +11,8 @@ import (
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
+	domainRepository "api-pacs/module/inference/domain/repository"
+	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
 	orthancApplication "api-pacs/module/orthanc/application"
 	orthancServiceTypes "api-pacs/module/orthanc/infrastructure/service/types"
@@ -111,12 +113,26 @@ func manualBootstrapState() *realtimeWorklistE2EState {
 }
 
 func TestBootstrapLocalManualStudyCandidatesCreatesOnlyCurrentCompatibleModels(t *testing.T) {
+	// With the exam completeness gate the candidates are created as
+	// discovered: they are taken as retrieved once the gate has found the
+	// exam complete and the run exists. Gate off, as before: retrieved.
+	t.Run("gate on", func(t *testing.T) {
+		bootstrapsCurrentCompatibleModels(t, "true", entity.InferenceIngestionCandidateStatusDiscovered)
+	})
+	t.Run("gate off", func(t *testing.T) {
+		bootstrapsCurrentCompatibleModels(t, "false", entity.InferenceIngestionCandidateStatusRetrieved)
+	})
+}
+
+func bootstrapsCurrentCompatibleModels(t *testing.T, gate string, status entity.InferenceIngestionCandidateStatus) {
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", gate)
 	state := manualBootstrapState()
 	orthanc := &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()}}
 	service := &InferenceCommandService{
 		InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
-		OrthancAPIInterface: orthanc,
-		TenantStudies:       retrievedTenantStudies{"tenant-a": {"1.2.3"}},
+		OrthancAPIInterface:            orthanc,
+		OrthancCommandServiceInterface: storedExamGate(orthanc),
+		TenantStudies:                  retrievedTenantStudies{"tenant-a": {"1.2.3"}},
 	}
 
 	candidates, err := service.bootstrapLocalManualStudyCandidates(context.Background(), "tenant-a", "1.2.3")
@@ -127,7 +143,7 @@ func TestBootstrapLocalManualStudyCandidatesCreatesOnlyCurrentCompatibleModels(t
 	jobIDs := map[string]bool{}
 	for _, candidate := range candidates {
 		jobIDs[candidate.IngestionJobID] = true
-		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, candidate.Status)
+		require.Equal(t, status, candidate.Status)
 		require.Equal(t, "XA\\SR", *candidate.ModalitiesInStudy)
 		require.Equal(t, 46, *candidate.InstanceCount)
 	}
@@ -202,6 +218,9 @@ func TestCreateManualStudyProcessingRunReconcilesCurrentModelSet(t *testing.T) {
 		OrthancAPIInterface: &manualBootstrapOrthancAPI{
 			resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()},
 		},
+		OrthancCommandServiceInterface: storedExamGate(&manualBootstrapOrthancAPI{
+			resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()},
+		}),
 		ProcessingDispatcherInterface: &guardedProcessingDispatcher{
 			dispatchCall: dispatchCalls, response: serviceTypes.DispatchStudyResponse{JobID: "study-service-job"},
 			echoManualCorrelation: true,
@@ -238,8 +257,9 @@ func TestBootstrapLocalManualStudyCandidatesIsIdempotent(t *testing.T) {
 	state := manualBootstrapState()
 	service := &InferenceCommandService{
 		InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
-		OrthancAPIInterface: &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()}},
-		TenantStudies:       retrievedTenantStudies{"tenant-a": {"1.2.3"}},
+		OrthancAPIInterface:            &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()}},
+		OrthancCommandServiceInterface: storedExamGate(&manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()}}),
+		TenantStudies:                  retrievedTenantStudies{"tenant-a": {"1.2.3"}},
 	}
 
 	first, err := service.bootstrapLocalManualStudyCandidates(context.Background(), "tenant-a", "1.2.3")
@@ -256,7 +276,8 @@ func TestBootstrapLocalManualStudyCandidatesFailsSafelyWithoutLocalStudyOrCompat
 		state := manualBootstrapState()
 		service := &InferenceCommandService{
 			InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
-			OrthancAPIInterface: &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)},
+			OrthancAPIInterface:            &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)},
+			OrthancCommandServiceInterface: storedExamGate(&manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)}),
 		}
 		_, err := service.bootstrapLocalManualStudyCandidates(context.Background(), "tenant-a", "1.2.3")
 		require.EqualError(t, err, apiError.MissingRecord)
@@ -269,7 +290,8 @@ func TestBootstrapLocalManualStudyCandidatesFailsSafelyWithoutLocalStudyOrCompat
 		resource.RequestedTags["ModalitiesInStudy"] = "CT"
 		service := &InferenceCommandService{
 			InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
-			OrthancAPIInterface: &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{resource}},
+			OrthancAPIInterface:            &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{resource}},
+			OrthancCommandServiceInterface: storedExamGate(&manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{resource}}),
 		}
 		_, err := service.bootstrapLocalManualStudyCandidates(context.Background(), "tenant-a", "1.2.3")
 		require.EqualError(t, err, apiError.MissingRecord)
@@ -347,6 +369,7 @@ func TestCreateManualStudyProcessingRunBootstrapsRemoteStudyAndQueuesRetrieval(t
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            &recordingInferenceQuotaManager{},
 		OrthancAPIInterface:                       &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)},
+		OrthancCommandServiceInterface:            storedExamGate(&manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)}),
 		OrthancQueryServiceInterface: &manualBootstrapOrthancQuery{studies: map[string][]orthancAPITypes.QueryModalityStudyAnswersResponse{
 			"PACS_QUERY": {remoteXAStudy()},
 		}},
@@ -376,6 +399,7 @@ func TestCreateManualStudyProcessingRunBootstrapsHistoricalLocalStudy(t *testing
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            &recordingInferenceQuotaManager{},
 		OrthancAPIInterface:                       &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()}},
+		OrthancCommandServiceInterface:            storedExamGate(&manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()}}),
 		TenantStudies:                             retrievedTenantStudies{"tenant-a": {"1.2.3"}},
 		ProcessingDispatcherInterface: &guardedProcessingDispatcher{
 			dispatchCall: dispatchCalls, response: serviceTypes.DispatchStudyResponse{JobID: "study-service-job"},
@@ -437,7 +461,8 @@ func TestManualReconcileKeepsEveryExistingModelWhenCandidatesLackModalities(t *t
 		resource.RequestedTags["ModalitiesInStudy"] = "US\\XA"
 		service := &InferenceCommandService{
 			InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
-			OrthancAPIInterface: &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{resource}},
+			OrthancAPIInterface:            &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{resource}},
+			OrthancCommandServiceInterface: storedExamGate(&manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{resource}}),
 		}
 
 		candidates, err := service.reconcileExistingManualStudyCandidates(context.Background(), "tenant-a", "1.2.3", existing(state))
@@ -450,7 +475,8 @@ func TestManualReconcileKeepsEveryExistingModelWhenCandidatesLackModalities(t *t
 		state := newState()
 		service := &InferenceCommandService{
 			InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
-			OrthancAPIInterface: &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)},
+			OrthancAPIInterface:            &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)},
+			OrthancCommandServiceInterface: storedExamGate(&manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)}),
 		}
 
 		candidates, err := service.reconcileExistingManualStudyCandidates(context.Background(), "tenant-a", "1.2.3", existing(state))
@@ -475,8 +501,9 @@ func TestManualReprocessRebootstrapsWhenEveryCandidateDisappeared(t *testing.T) 
 	}}
 	service := &InferenceCommandService{
 		InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
-		OrthancAPIInterface:          &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)},
-		OrthancQueryServiceInterface: query,
+		OrthancAPIInterface:            &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)},
+		OrthancCommandServiceInterface: storedExamGate(&manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)}),
+		OrthancQueryServiceInterface:   query,
 	}
 
 	candidates, err := service.reconcileExistingManualStudyCandidates(
@@ -489,4 +516,59 @@ func TestManualReprocessRebootstrapsWhenEveryCandidateDisappeared(t *testing.T) 
 		require.NotEqual(t, entity.InferenceIngestionCandidateStatusDisappeared, candidate.Status)
 	}
 	require.Len(t, query.requests, 1)
+}
+
+// Second review, major 5. A manual reprocess of an exam stored in part, with
+// no candidate yet: its candidates are not taken as retrieved before the
+// gate has spoken and the run exists. Otherwise the automatic pipeline would
+// never retrieve the rest of the exam.
+func TestManualReprocessDoesNotTakeAPartlyStoredExamAsRetrieved(t *testing.T) {
+	newService := func(state *realtimeWorklistE2EState, runs domainRepository.InferenceProcessingRunRepositoryInterface) *InferenceCommandService {
+		t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
+		delete(state.jobs, "xa-second")
+		service := &InferenceCommandService{
+			InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
+			InferenceProcessingRunRepositoryInterface: runs,
+			InferenceQuotaManagerInterface:            &recordingInferenceQuotaManager{},
+			OrthancAPIInterface:                       &manualBootstrapOrthancAPI{resources: []orthancAPITypes.GetLocalResourceResponse{localXAStudyResource()}},
+			OrthancCommandServiceInterface:            &gateOrthanc{facts: []orthancAPITypes.StudyStoredFacts{partExam}},
+			TenantStudies:                             retrievedTenantStudies{"tenant-a": {"1.2.3"}},
+			ProcessingDispatcherInterface:             &guardedProcessingDispatcher{dispatchCall: make(chan serviceTypes.DispatchStudyRequest, 1)},
+			StudyServiceDispatchSemaphore:             make(chan struct{}, 1),
+		}
+		configureReadyInferenceContainer(service)
+		return service
+	}
+	userID := "user-a"
+	input := serviceTypes.CreateStudyProcessingRun{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", UserID: &userID}
+
+	t.Run("the run is created: its candidate is queued for retrieval", func(t *testing.T) {
+		state := manualBootstrapState()
+		_, err := newService(state, state).CreateManualStudyProcessingRun(context.Background(), input)
+
+		require.NoError(t, err)
+		require.Len(t, state.candidates, 1)
+		for _, candidate := range state.candidates {
+			require.Equal(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, candidate.Status)
+		}
+	})
+
+	t.Run("the run is refused (a viewer run is active): no candidate is left retrieved", func(t *testing.T) {
+		state := manualBootstrapState()
+		_, err := newService(state, refusingRunPlans{state}).CreateManualStudyProcessingRun(context.Background(), input)
+
+		require.EqualError(t, err, apiError.DuplicateRecord)
+		require.Len(t, state.candidates, 1)
+		for _, candidate := range state.candidates {
+			require.NotEqual(t, entity.InferenceIngestionCandidateStatusRetrieved, candidate.Status)
+		}
+	})
+}
+
+// refusingRunPlans refuses every plan, as the repository does for a manual
+// run while another run of the study is active.
+type refusingRunPlans struct{ *realtimeWorklistE2EState }
+
+func (refusingRunPlans) CreateProcessingRunPlan(context.Context, repositoryTypes.CreateInferenceIngestionProcessingRunPlan) (repositoryTypes.CreateInferenceIngestionProcessingRunPlanResult, error) {
+	return repositoryTypes.CreateInferenceIngestionProcessingRunPlanResult{}, errors.New(apiError.DuplicateRecord)
 }

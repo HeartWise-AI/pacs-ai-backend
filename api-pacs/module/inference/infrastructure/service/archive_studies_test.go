@@ -27,11 +27,13 @@ func archiveAnswer(uid, date, modality, patient string) orthancAPITypes.QueryMod
 }
 
 func archiveService(state *realtimeWorklistE2EState, query *manualBootstrapOrthancQuery) *InferenceCommandService {
+	store := &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)}
 	return &InferenceCommandService{
 		InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            &recordingInferenceQuotaManager{},
-		OrthancAPIInterface:                       &manualBootstrapOrthancAPI{err: errors.New(apiError.MissingRecord)},
+		OrthancAPIInterface:                       store,
+		OrthancCommandServiceInterface:            storedExamGate(store),
 		OrthancQueryServiceInterface:              query,
 	}
 }

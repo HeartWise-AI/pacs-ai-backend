@@ -123,6 +123,8 @@ const (
 	InferenceAdmissionBlocked string = "INFERENCE_ADMISSION_BLOCKED"
 	// RunAlreadyActive rejects a viewer run while the same model is already pending/queued/running for the study.
 	RunAlreadyActive string = "RUN_ALREADY_ACTIVE"
+	// DispatchUnderWay refuses the claim of an execution another path claimed and has not sent yet.
+	DispatchUnderWay string = "DISPATCH_UNDER_WAY"
 	// ProcessingRunNotCancellable rejects a cancellation while every remaining model of the run is already computing.
 	ProcessingRunNotCancellable string = "PROCESSING_RUN_NOT_CANCELLABLE"
 	// PhaseRequired refuses a run on hand-picked series of a model with procedure phases when the phase is not declared.
@@ -139,6 +141,14 @@ const (
 	ReportRenderFailed string = "REPORT_RENDER_FAILED"
 	// StudyNotAvailableLocally rejects a viewer run for a study that is not stored in the local Orthanc.
 	StudyNotAvailableLocally string = "STUDY_NOT_AVAILABLE_LOCALLY"
+	// StudyStillBeingRetrieved rejects a run asked for a study that a retrieval from its PACS is still moving.
+	StudyStillBeingRetrieved string = "STUDY_STILL_BEING_RETRIEVED"
+	// StudyStillBeingUploaded rejects a run asked for a study whose upload is still under way.
+	StudyStillBeingUploaded string = "STUDY_STILL_BEING_UPLOADED"
+	// StudyNotCompleteLocally rejects a run asked for a study, or picked series, that are not wholly stored and that nothing is moving.
+	StudyNotCompleteLocally string = "STUDY_NOT_COMPLETE_LOCALLY"
+	// StudyCannotBeVerified rejects a run asked for a study that cannot be compared with its PACS now.
+	StudyCannotBeVerified string = "STUDY_CANNOT_BE_VERIFIED"
 	// StudyAlreadyExists refuses a DICOMweb upload into a study already in PACS-AI that is not the caller's own upload
 	StudyAlreadyExists string = "STUDY_ALREADY_EXISTS"
 	// InferenceModelUnavailable is returned when a registered model container cannot be made ready.

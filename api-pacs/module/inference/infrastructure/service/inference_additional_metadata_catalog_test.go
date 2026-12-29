@@ -59,6 +59,7 @@ func predictRequestWithCallerLabels(t *testing.T, outputMode entity.OutputMode, 
 		DockerSDKInterface:                &catalogMetadataDockerSDK{},
 		DockerInferenceAPIInterface:       &catalogMetadataDockerAPI{supported: supported},
 		OrthancAPIInterface:               &retrievedSeriesOrthancAPI{},
+		OrthancCommandServiceInterface:    completeExamGate(),
 		TenantStudies:                     retrievedTenantStudies{"tenant-a": {"1.2.3"}},
 	}
 	request, containerName, err := service.GenerateInferenceModelPredictRequest(
@@ -115,4 +116,10 @@ func TestPredictRequestKeepsCallerMetadataWhenCatalogDeclaresIt(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "Left Coronary", series["main_structure"])
 	require.Equal(t, "diagnostic", series["status"])
+}
+
+// The tenant of this test has no ingestion job: the exam completeness gate
+// compares its exam with no modality.
+func (*catalogMetadataModelRepository) SelectInferenceIngestionJobs(*string) ([]entity.InferenceIngestionJob, error) {
+	return nil, nil
 }
