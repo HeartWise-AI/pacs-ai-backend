@@ -263,7 +263,10 @@ func exportResultFields(raw json.RawMessage) (json.RawMessage, bool) {
 // the model's current name matches an execution with its former name and the
 // same version.
 func exportJobMatches(job types.StudyServiceJob, tenantID, jobID string, row *repositoryTypes.PredictionExecutionRow) bool {
-	return strings.TrimSpace(job.JobID) == jobID &&
+	// A run of another procedure phase (post-PCI) is not the model's
+	// diagnostic reading: its predictions are never exported as such.
+	return job.Diagnostic() &&
+		strings.TrimSpace(job.JobID) == jobID &&
 		trimmedPointerValue(job.TenantID) == tenantID &&
 		strings.TrimSpace(job.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) &&
 		(strings.TrimSpace(job.ModelName) == strings.TrimSpace(row.ModelName) ||

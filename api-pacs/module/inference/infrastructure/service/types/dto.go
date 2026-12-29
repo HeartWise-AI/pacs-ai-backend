@@ -127,6 +127,9 @@ type BuildStudyServiceDispatchRequestInput struct {
 	// SeriesInstanceUIDs is the caller-selected series of a viewer run; empty
 	// lets study-service use every series of the modality.
 	SeriesInstanceUIDs []string
+	// RunPhase is the procedure phase the user declared for those series;
+	// empty lets study-service decide.
+	RunPhase string
 }
 
 type DispatchStudyRequest struct {
@@ -147,6 +150,8 @@ type DispatchStudyRequest struct {
 	// SeriesInstanceUIDs restricts the job to these series. It is omitted for
 	// automatic and study-wide manual dispatches.
 	SeriesInstanceUIDs []string `json:"series_instance_uids,omitempty"`
+	// The phase the user declared for the picked series; not sent when empty.
+	DeclaredRunPhase
 }
 
 type DispatchStudyResponse struct {
@@ -340,6 +345,10 @@ type HandleStudyServiceProcessingCallback struct {
 	// JobCreatedAt is known when the job was read from study-service; an event
 	// carries it only as the time of its first one (queued).
 	JobCreatedAt *time.Time
+
+	// RunPhase is the procedure phase the callback names; empty from a
+	// study-service that does not say it.
+	RunPhase string
 }
 
 type HandleStudyServiceProcessingCallbackResult struct {

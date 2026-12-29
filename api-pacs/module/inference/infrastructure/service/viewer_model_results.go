@@ -182,7 +182,10 @@ func (service *InferenceQueryService) identifyFromLastModelInfo(ctx context.Cont
 			continue
 		}
 		if cached, ok := service.lastModelInfo(ctx, strings.TrimSpace(entries[index].model.ContainerID)); ok && strings.TrimSpace(cached.ModelID) != "" {
-			info := &dockerInferenceTypes.ModelInfo{ModelID: cached.ModelID, ModelName: cached.ModelName, Version: cached.Version}
+			info := &dockerInferenceTypes.ModelInfo{
+				ModelID: cached.ModelID, ModelName: cached.ModelName, Version: cached.Version,
+				SupportedDicomModalities: append([]string(nil), cached.SupportedDicomModalities...),
+			}
 			if entries[index].running && cached.Capabilities != nil {
 				capabilities := *cached.Capabilities
 				info.Capabilities = &capabilities
@@ -302,8 +305,50 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 	runs := map[string]*entity.InferenceIngestionProcessingRun{}
 	runExecutions := map[string][]entity.InferenceIngestionProcessingJob{}
 
+	// stored is the run and the execution api-pacs keeps for one study-service
+	// run. Runs and executions are loaded once per run ID.
+	stored := func(result types.StudyServiceLatestResult) (*entity.InferenceIngestionProcessingRun, *entity.InferenceIngestionProcessingJob) {
+		runID := trimmedPointerValue(result.ProcessingRunID)
+		if runID == "" && trimmedPointerValue(result.RetryOfJobID) != "" {
+			runID = entity.SkipRetryRunID(tenantID, strings.TrimSpace(result.JobID))
+		}
+		if runID == "" {
+			return nil, nil
+		}
+		run, cached := runs[runID]
+		if !cached {
+			if loaded, runErr := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID); runErr == nil &&
+				strings.TrimSpace(loaded.StudyInstanceUID) == studyInstanceUID {
+				run = &loaded
+			}
+			runs[runID] = run
+		}
+		if run == nil {
+			return nil, nil
+		}
+		executions, listed := runExecutions[runID]
+		if !listed {
+			executions, _ = service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
+			runExecutions[runID] = executions
+		}
+		return run, matchLatestResultExecution(directory, executions, result)
+	}
+	// phaseOf is the phase a run is shown with. The phase stored on its
+	// execution when it was dispatched, when it is not the diagnostic one,
+	// is kept whatever study-service says (one that does not know phases,
+	// or a later reclassification): the report, the vote and the write to
+	// the study already decide on it. The plan is consistent with a stored
+	// phase only when it names that phase.
+	phaseOf := func(result types.StudyServiceLatestResult) (string, bool) {
+		if _, execution := stored(result); otherProcedurePhase(execution) != "" {
+			phase := otherProcedurePhase(execution)
+			return phase, types.PhasePlanPhase(result.PhasePlan) == phase
+		}
+		return runPhaseOf(result)
+	}
+
 	// join adds the registration, processing run and report capability to one
-	// study-service run. Runs and executions are loaded once per run ID.
+	// study-service run.
 	join := func(result types.StudyServiceLatestResult) types.StudyLatestModelResult {
 		item := types.StudyLatestModelResult{
 			ModelName:         strings.TrimSpace(result.ModelName),
@@ -318,7 +363,7 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 			EligibleVideoCount:         nonNegativeIntPointer(result.EligibleVideoCount),
 			Labels:                     nonNilLabels(result.Labels),
 		}
-		phase, consistent := runPhaseOf(result)
+		phase, consistent := phaseOf(result)
 		if allPhases {
 			item.RunPhase = phase
 			if consistent {
@@ -333,35 +378,23 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 				sameModelName(entry.info.ModelName, item.ModelName)
 		}
 
-		runID := trimmedPointerValue(result.ProcessingRunID)
-		if runID == "" && trimmedPointerValue(result.RetryOfJobID) != "" {
-			runID = entity.SkipRetryRunID(tenantID, item.StudyServiceJobID)
-		}
-		if runID != "" {
-			run, cached := runs[runID]
-			if !cached {
-				if loaded, runErr := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID); runErr == nil &&
-					strings.TrimSpace(loaded.StudyInstanceUID) == studyInstanceUID {
-					run = &loaded
-				}
-				runs[runID] = run
-			}
-			if run != nil {
-				item.RunID = &run.ID
-				trigger := run.RunTrigger
-				item.Trigger = &trigger
-				executions, listed := runExecutions[runID]
-				if !listed {
-					executions, _ = service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
-					runExecutions[runID] = executions
-				}
-				item.ExecutionID = matchLatestResultExecution(directory, executions, result)
-				if item.ExecutionID == nil && phase != types.DefaultRunPhase {
-					// api-pacs has one execution per run and model, the
-					// diagnostic one: a run of another phase is addressed by
-					// its job alone, not by a run that is not its own.
-					item.RunID, item.Trigger = nil, nil
-				}
+		if run, execution := stored(result); run != nil {
+			item.RunID = &run.ID
+			trigger := run.RunTrigger
+			item.Trigger = &trigger
+			switch {
+			case phase != types.DefaultRunPhase && execution == nil:
+				// A run of another phase without an execution here is
+				// addressed by its job alone, not by a run that is not its
+				// own.
+				item.RunID, item.Trigger = nil, nil
+			case phase != types.DefaultRunPhase:
+				// The execution report is the diagnostic one's alone: a run
+				// of another phase keeps its run (who started it, and how)
+				// and is read through its job, like one without execution.
+			case execution != nil:
+				id := execution.ID
+				item.ExecutionID = &id
 			}
 		}
 		return item
@@ -377,10 +410,13 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		// phase, the two results of a model stay two entries. Without, a
 		// result of another phase is never shown as the model's result, nor
 		// one whose phase and plan disagree.
-		phase, consistent := runPhaseOf(result)
+		phase, consistent := phaseOf(result)
 		if !allPhases && (phase != types.DefaultRunPhase || !consistent) {
 			continue
 		}
+		// What study-service says of the result is what it says of the runs
+		// it lists without a phase.
+		said, _ := runPhaseOf(result)
 		result.RunPhase = phase
 		item := join(result)
 		// The runs of a result are those of its phase: one of another phase
@@ -388,9 +424,11 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		samePhase := make([]types.StudyServiceLatestResult, 0, len(result.Runs))
 		for _, listed := range result.Runs {
 			if strings.TrimSpace(listed.RunPhase) == "" && types.PhasePlanPhase(listed.PhasePlan) == "" {
-				listed.RunPhase = phase
+				listed.RunPhase = said
 			}
-			if listedPhase, listedConsistent := runPhaseOf(listed); listedPhase == phase && (allPhases || listedConsistent) {
+			// A listed run is a completed run of the same model and modality.
+			listed.ModelName, listed.Modality = result.ModelName, result.Modality
+			if listedPhase, listedConsistent := phaseOf(listed); listedPhase == phase && (allPhases || listedConsistent) {
 				samePhase = append(samePhase, listed)
 			}
 		}
@@ -472,7 +510,7 @@ func nonNegativeIntPointer(value *int) *int {
 
 // matchLatestResultExecution returns the local execution that produced the
 // study-service job; nil means callers must use the legacy job report route.
-func matchLatestResultExecution(directory viewerModelDirectory, executions []entity.InferenceIngestionProcessingJob, result types.StudyServiceLatestResult) *string {
+func matchLatestResultExecution(directory viewerModelDirectory, executions []entity.InferenceIngestionProcessingJob, result types.StudyServiceLatestResult) *entity.InferenceIngestionProcessingJob {
 	jobID := strings.TrimSpace(result.JobID)
 	executionID := trimmedPointerValue(result.ProcessingExecutionID)
 	for index := range executions {
@@ -487,8 +525,7 @@ func matchLatestResultExecution(directory viewerModelDirectory, executions []ent
 		if executionID != "" && strings.TrimSpace(execution.ID) != executionID {
 			continue
 		}
-		id := execution.ID
-		return &id
+		return execution
 	}
 	return nil
 }
@@ -527,6 +564,11 @@ func (service *InferenceQueryService) GetProcessingRunExecutionReport(ctx contex
 	})
 	if err != nil {
 		return types.ModelReport{}, err
+	}
+	// This route is the diagnostic report's and carries no phase: the report
+	// of another phase is read by its job (GetStudyJobReport), with its phase.
+	if result.RunPhase != "" {
+		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
 	return service.renderStoredResultIn(ctx, directory, currentName, trimmedPointerValue(result.ModelVersion), result.Result, data.Language)
 }

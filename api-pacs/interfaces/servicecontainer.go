@@ -379,6 +379,7 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 	controller := inferenceREST.InferenceCommandController{
 		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
 		UpstreamInputs:                   k.inferenceQueryServiceContainer(),
+		RunPhaseSuggestions:              k.inferenceQueryServiceContainer(),
 		ViewerUploads:                    orthancStudyUploadRepository(),
 		ModelWake:                        k.modelWakeContainer(),
 		SleepingModels:                   k.inferenceQueryServiceContainer(),
@@ -883,6 +884,7 @@ func (k *kernel) inferenceCommandServiceContainer() *inferenceService.InferenceC
 		// Upstream model inputs read stored results through the query side.
 		queries := k.inferenceQueryServiceContainer()
 		service.UpstreamResults, service.ModelAccess = queries, queries
+		service.RunPhaseRule = queries
 	}
 	return service
 }
@@ -918,6 +920,8 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		InferenceQuotaManagerInterface:    inferenceQuotaManager,
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
+		RunPhaseSuggestions:               studyResults,
+		TenantStudies:                     orthancVisibleStudyRepository(),
 		RunLabelProvider:                  studyResults,
 		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,

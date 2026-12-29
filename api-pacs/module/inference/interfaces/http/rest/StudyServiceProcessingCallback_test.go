@@ -152,6 +152,27 @@ func TestStudyServiceProcessingCallbackPreservesLegacyPayloadCompatibility(t *te
 	require.Nil(t, service.input.Sequence)
 	require.Nil(t, service.input.OccurredAt)
 	require.Nil(t, service.input.SkipReason)
+	require.Empty(t, service.input.RunPhase)
+}
+
+func TestStudyServiceProcessingCallbackReadsTheRunPhase(t *testing.T) {
+	service := &callbackCaptureService{}
+	controller := InferenceCommandController{InferenceCommandServiceInterface: service}
+	recorder := httptest.NewRecorder()
+	payload := `{
+		"study_instance_uid":"1.2.3.4",
+		"model_name":"DeepCORO-JEPA",
+		"model_version":"2.2.6",
+		"modality":"angiogram",
+		"status":"completed",
+		"run_phase":" post_pci ",
+		"study_service_job_id":"python-job-1"
+	}`
+
+	controller.StudyServiceProcessingCallback(recorder, studyServiceCallbackRequest(t, payload))
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "post_pci", service.input.RunPhase)
 }
 
 func TestStudyServiceProcessingCallbackRequiresBearerAuthentication(t *testing.T) {

@@ -214,6 +214,7 @@ func (dispatcher *guardedProcessingDispatcher) BuildDispatchStudyRequest(_ conte
 		Modality:              "US",
 		ModelName:             data.IngestionJob.ModelName,
 		SeriesInstanceUIDs:    data.SeriesInstanceUIDs,
+		DeclaredRunPhase:      serviceTypes.DeclaredRunPhase{RunPhase: data.RunPhase},
 	}, nil
 }
 

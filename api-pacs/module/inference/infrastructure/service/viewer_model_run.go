@@ -53,6 +53,14 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 		seriesInstanceUIDs = append(seriesInstanceUIDs, trimmed)
 	}
 
+	// The declared phase goes with hand-picked series only: without them the
+	// planner decides. Its value is study-service's to check; here it must be
+	// a short identifier.
+	runPhase := strings.TrimSpace(data.RunPhase)
+	if data.RunPhase != "" && (!types.ValidRunPhaseToken(runPhase) || len(seriesInstanceUIDs) == 0) {
+		return types.CreateViewerModelRunResult{}, errors.New(apiError.InvalidPayload)
+	}
+
 	model, err := service.resolveViewerModelRegistration(ctx, tenantID, modelRef)
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
@@ -78,7 +86,6 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	if modelName == "" || modelVersion == "" {
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.InferenceModelUnavailable)
 	}
-
 	retrieved, err := service.tenantRetrievedStudy(ctx, tenantID, studyInstanceUID)
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
@@ -92,6 +99,20 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	}
 	if !local {
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.StudyNotAvailableLocally)
+	}
+	// Hand-picked series without a declared phase: refused for a model that
+	// has procedure phases, before anything is stored. Only for a study the
+	// caller may run on (checked above): study-service is asked about no other.
+	if runPhase == "" && len(seriesInstanceUIDs) > 0 && service.RunPhaseRule != nil && RunPhaseRequired() {
+		modality, err := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
+		if err != nil {
+			return types.CreateViewerModelRunResult{}, err
+		}
+		if err := service.RunPhaseRule.RequireRunPhase(
+			ctx, tenantID, studyInstanceUID, modelName, canonicalStudyServiceModality(modality), seriesInstanceUIDs,
+		); err != nil {
+			return types.CreateViewerModelRunResult{}, err
+		}
 	}
 
 	job, candidate, err := service.ensureViewerCandidate(ctx, tenantID, studyInstanceUID, model, modelInfo, modelName, modelVersion, data.Modality)
@@ -143,6 +164,9 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 			ModelName:    job.ModelName,
 			ModelVersion: nonEmptyStringPointer(job.ModelVersion),
 			Modality:     executionModality,
+			// Kept here from the start, whatever the callbacks say later: no
+			// reader may take this run for a diagnostic one.
+			ProcedurePhase: runPhase,
 		}},
 	})
 	if err != nil {
@@ -158,11 +182,11 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	}
 
 	execution := plan.Executions[0]
-	log.Printf("[Viewer run] created processing_run_id=%s execution_id=%s candidate_id=%s model_name=%s selected_series=%d",
-		plan.Run.ID, execution.ID, candidate.ID, job.ModelName, len(seriesInstanceUIDs))
+	log.Printf("[Viewer run] created processing_run_id=%s execution_id=%s candidate_id=%s model_name=%s selected_series=%d declared_phase=%q",
+		plan.Run.ID, execution.ID, candidate.ID, job.ModelName, len(seriesInstanceUIDs), runPhase)
 	service.scheduleStudyServiceDispatchWithRequestID(
 		job, candidate, plan.Run.ID, execution.ID, execution.ID, types.DispatchStudyIntentManualReprocess,
-		seriesInstanceUIDs...,
+		dispatchSelection{SeriesInstanceUIDs: seriesInstanceUIDs, RunPhase: runPhase},
 	)
 
 	return types.CreateViewerModelRunResult{

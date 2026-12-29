@@ -1,6 +1,7 @@
 package types
 
 import (
+	"strings"
 	"time"
 
 	"api-pacs/module/inference/domain/entity"
@@ -74,6 +75,17 @@ type CreateInferenceIngestionProcessingExecution struct {
 	ModelName    string
 	ModelVersion *string
 	Modality     *string
+	// ProcedurePhase is the phase the user declared for a viewer run on
+	// chosen series; empty is the diagnostic phase.
+	ProcedurePhase string
+}
+
+// ExecutionProcedurePhase is the phase an execution is stored with.
+func ExecutionProcedurePhase(declared string) string {
+	if declared = strings.TrimSpace(declared); declared != "" {
+		return declared
+	}
+	return entity.DiagnosticProcedurePhase
 }
 
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.

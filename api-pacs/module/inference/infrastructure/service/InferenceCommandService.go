@@ -65,6 +65,11 @@ type InferenceCommandService struct {
 	// TenantStudies lists the studies each tenant may read from the shared
 	// Orthanc. Nil leaves no local study reachable by a tenant's request.
 	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
+	// RunPhaseRule refuses a run on hand-picked series that declares no
+	// procedure phase for a model that has phases. Nil: no such rule.
+	RunPhaseRule interface {
+		RequireRunPhase(ctx context.Context, tenantID, studyInstanceUID, modelName, modality string, seriesInstanceUIDs []string) error
+	}
 	// ResultVisibility answers whether the signed-in user may read a study's
 	// results: what the user cannot read, the user cannot cancel, reprocess or
 	// vote on. Nil disables the check.
@@ -630,7 +635,17 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 	orderedEvent := hasEventID && hasEventSequence
 	lastEventID := nonEmptyStringPointer(eventID)
 
+	callbackPhase := strings.TrimSpace(data.RunPhase)
+	if callbackPhase != "" && !types.ValidRunPhaseToken(callbackPhase) {
+		return types.HandleStudyServiceProcessingCallbackResult{}, errors.New(apiError.InvalidPayload)
+	}
 	processingRunID := strings.TrimSpace(data.ProcessingRunID)
+	// A job of another procedure phase that has no run here is not the
+	// model's execution for the exam: its callback neither creates a run or
+	// an execution nor moves the diagnostic one.
+	if processingRunID == "" && callbackPhase != "" && callbackPhase != entity.DiagnosticProcedurePhase {
+		return types.HandleStudyServiceProcessingCallbackResult{Outcome: "ignored"}, nil
+	}
 	if processingRunID == "" && strings.TrimSpace(data.RetryOfJobID) != "" {
 		if processingRunID, err = service.openSkipRetryRun(ctx, candidate, status, data); err != nil {
 			return types.HandleStudyServiceProcessingCallbackResult{}, err
@@ -680,6 +695,11 @@ func (service *InferenceCommandService) HandleStudyServiceProcessingCallback(ctx
 		}
 	} else {
 		existing, err = service.InferenceQueryRepositoryInterface.SelectInferenceIngestionProcessingJobByCandidateModel(candidate.ID, modelName)
+	}
+	if err == nil && callbackPhase != "" && callbackPhase != repositoryTypes.ExecutionProcedurePhase(existing.ProcedurePhase) {
+		// The phase stored when the run was dispatched is the one kept: every
+		// reader already decided on it. No identifier in the log.
+		log.Printf("[Ingestion callback] the procedure phase of the callback differs from the one stored at dispatch: the stored one is kept")
 	}
 	if err != nil {
 		if processingRunID != "" {
@@ -816,6 +836,12 @@ func (service *InferenceCommandService) publishCommittedWorklistNotification(
 		transition.Outcome,
 	)
 	if service.WorklistNotificationPublisherInterface == nil {
+		return
+	}
+	// The worklist shows the diagnostic status of a study, and its live events
+	// carry no phase: the run of another procedure phase is not announced
+	// there (it would replace the study's status until the next reload).
+	if !transition.Execution.Diagnostic() {
 		return
 	}
 	attentionReasons := transition.Run.AttentionReasons
@@ -2147,6 +2173,7 @@ func reconciledStudyServiceCallback(candidateID string, job types.StudyServiceJo
 		StudyServiceJobID: strings.TrimSpace(job.JobID),
 		StartedAt:         job.StartedAt,
 		CompletedAt:       job.CompletedAt,
+		RunPhase:          strings.TrimSpace(job.RunPhase),
 	}
 }
 
@@ -2520,7 +2547,7 @@ func (service *InferenceCommandService) scheduleStudyServiceDispatchWithRequestI
 	requestID string,
 	processingExecutionID string,
 	dispatchIntent types.DispatchStudyIntent,
-	seriesInstanceUIDs ...string,
+	selection ...dispatchSelection,
 ) {
 	requestID = strings.TrimSpace(requestID)
 	if requestID == "" {
@@ -2533,7 +2560,7 @@ func (service *InferenceCommandService) scheduleStudyServiceDispatchWithRequestI
 	key := studyServiceDispatchKey(candidate.TenantID, processingRunID, candidate.ID, job.ModelName)
 	liveStudyServiceDispatches.begin(key)
 	service.launchStudyServiceDispatch(
-		key, job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, seriesInstanceUIDs...,
+		key, job, candidate, processingRunID, requestID, processingExecutionID, dispatchIntent, selection...,
 	)
 }
 
@@ -2551,7 +2578,7 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 	requestID string,
 	processingExecutionID string,
 	dispatchIntent types.DispatchStudyIntent,
-	seriesInstanceUIDs ...string,
+	selection ...dispatchSelection,
 ) error {
 	if service.RequireProcessingRunID && strings.TrimSpace(processingRunID) == "" {
 		return errors.New(apiError.InvalidPayload)
@@ -2607,7 +2634,8 @@ func (service *InferenceCommandService) dispatchRetrievedCandidateToStudyService
 		ProcessingExecutionID: nonEmptyStringPointer(strings.TrimSpace(processingExecutionID)),
 		DispatchIntent:        dispatchIntent,
 		RequestID:             &requestID,
-		SeriesInstanceUIDs:    seriesInstanceUIDs,
+		SeriesInstanceUIDs:    selectionOf(selection).SeriesInstanceUIDs,
+		RunPhase:              selectionOf(selection).RunPhase,
 	})
 	if err != nil {
 		ObserveStudyServiceDispatchAttempt("permanent_error", 0)

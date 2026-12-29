@@ -553,6 +553,10 @@ func (controller *InferenceCommandController) StudyServiceProcessingCallback(w h
 	if request.RetryOfJobID != nil {
 		retryOfJobID = strings.TrimSpace(*request.RetryOfJobID)
 	}
+	runPhase := ""
+	if request.RunPhase != nil {
+		runPhase = strings.TrimSpace(*request.RunPhase)
+	}
 
 	result, err := controller.InferenceCommandServiceInterface.HandleStudyServiceProcessingCallback(context.TODO(), serviceTypes.HandleStudyServiceProcessingCallback{
 		CandidateID:           candidateID,
@@ -567,6 +571,7 @@ func (controller *InferenceCommandController) StudyServiceProcessingCallback(w h
 		ProcessingRunID:       processingRunID,
 		ProcessingExecutionID: processingExecutionID,
 		RetryOfJobID:          retryOfJobID,
+		RunPhase:              runPhase,
 		StudyInstanceUID:      request.StudyInstanceUID,
 		ModelName:             request.ModelName,
 		ModelVersion:          request.ModelVersion,

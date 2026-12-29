@@ -21,6 +21,7 @@ import (
 	"api-pacs/module/inference/domain/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"api-pacs/module/inference/infrastructure/service/types"
+	orthancRepository "api-pacs/module/orthanc/domain/repository"
 )
 
 // InferenceQueryService handles the Inference query service logic
@@ -34,6 +35,12 @@ type InferenceQueryService struct {
 	application.ProcessingResultProviderInterface
 	// StudyResultsProvider reads study-service latest results for the viewer.
 	StudyResultsProvider application.StudyResultsProviderInterface
+	// RunPhaseSuggestions lists the phases a model's run can be declared with
+	// (series picker). Nil answers that route with unavailable.
+	RunPhaseSuggestions application.RunPhaseSuggestionProviderInterface
+	// TenantStudies lists the studies a workspace may read; the phase advice
+	// is refused for any other, as a viewer run is.
+	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
 	// RunLabelProvider reads and changes study-service run labels (PACS-447).
 	RunLabelProvider application.RunLabelProviderInterface
 	// MedLogRuns resolves the execution of a study-service job, forwarded
@@ -877,6 +884,7 @@ func (service *InferenceQueryService) processingRunExecutionResult(ctx context.C
 		CompletedAt:      *execution.CompletedAt,
 		Result:           append(json.RawMessage(nil), job.ResultJSON...),
 		SelectedViews:    normalizeSelectedViews(job.SelectedViews),
+		RunPhase:         resultRunPhase(execution, job.StudyServiceJob),
 	}, currentName, nil
 }
 
@@ -940,6 +948,7 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			ModelName:    execution.ModelName,
 			ModelVersion: execution.ModelVersion,
 			Modality:     execution.Modality,
+			RunPhase:     otherProcedurePhase(execution),
 			Status:       execution.Status,
 			ErrorMessage: execution.ErrorMessage,
 			SkipReason:   execution.GetSkipReason(),

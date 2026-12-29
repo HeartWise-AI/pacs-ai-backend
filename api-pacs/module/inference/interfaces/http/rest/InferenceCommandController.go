@@ -160,6 +160,9 @@ type InferenceCommandController struct {
 	// UpstreamInputs previews the values a model computes from other models'
 	// stored results (derive-inputs). Nil answers that route with unavailable.
 	UpstreamInputs UpstreamInputsPreviewer
+	// RunPhaseSuggestions lists the procedure phases a run started by hand
+	// can be declared with. Nil answers that route with unavailable.
+	RunPhaseSuggestions RunPhaseSuggester
 	// ViewerUploads checks a viewer's upload-autorun claim for the AI usage
 	// log; nil logs every such claim as client-claimed.
 	ViewerUploads ViewerUploadChecker

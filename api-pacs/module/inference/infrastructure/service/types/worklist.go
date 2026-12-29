@@ -121,6 +121,10 @@ type ProcessingRunSummary struct {
 // failure/skip context. Detailed Python inference results are intentionally not
 // part of this contract.
 type ProcessingRunExecutionSummary struct {
+	// RunPhase is the procedure phase of an execution of another phase than
+	// the diagnostic one (a viewer run the user declared post_pci); absent
+	// for a diagnostic execution. Such a result is never the model's result.
+	RunPhase     string                                            `json:"runPhase,omitempty"`
 	ExecutionID  string                                            `json:"executionId"`
 	ModelName    string                                            `json:"modelName"`
 	ModelVersion *string                                           `json:"modelVersion"`
@@ -186,6 +190,10 @@ type ProcessingRunExecutionResult struct {
 	Result           json.RawMessage                              `json:"result"`
 	// SelectedViews is null when the run did not record its view selection.
 	SelectedViews json.RawMessage `json:"selectedViews"`
+	// RunPhase is the procedure phase of a result of another phase than the
+	// diagnostic one: the one stored at dispatch, else the one the job says
+	// (a run reclassified later). Absent for a diagnostic result.
+	RunPhase string `json:"runPhase,omitempty"`
 }
 
 // StudyProcessingRunHistoryPage returns complete runs newest first.

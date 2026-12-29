@@ -118,6 +118,7 @@ func (service *StudyServiceDispatcher) BuildDispatchStudyRequest(ctx context.Con
 		ModelName:             strings.TrimSpace(data.IngestionJob.ModelName),
 		ModelVersion:          strings.TrimSpace(data.IngestionJob.ModelVersion),
 		SeriesInstanceUIDs:    append([]string(nil), data.SeriesInstanceUIDs...),
+		DeclaredRunPhase:      serviceTypes.DeclaredRunPhase{RunPhase: strings.TrimSpace(data.RunPhase)},
 	}, nil
 }
 

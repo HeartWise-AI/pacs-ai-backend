@@ -201,6 +201,24 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectReportSt
 	})
 }
 
+// SelectExecutionProcedurePhase passes through when the repository has it.
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, string, error) {
+	reader, ok := repository.InferenceProcessingRunRepositoryInterface.(interface {
+		SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, string, error)
+	})
+	if !ok {
+		return "", "", nil
+	}
+	// Both values come back through the circuit: after a timeout the query
+	// may still be running, and must not write what the caller reads.
+	type phaseAndJob struct{ phase, job string }
+	row, err := withProcessingRunCircuit("select_execution_procedure_phase", func() (phaseAndJob, error) {
+		phase, job, err := reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
+		return phaseAndJob{phase, job}, err
+	})
+	return row.phase, row.job, err
+}
+
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error) {
 	return withProcessingRunCircuit("update_processing_run_aggregate", func() (entity.InferenceIngestionProcessingRun, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.UpdateProcessingRunAggregate(ctx, data)

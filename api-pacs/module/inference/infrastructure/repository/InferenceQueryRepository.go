@@ -228,12 +228,15 @@ func (repository *InferenceQueryRepository) SelectInferenceIngestionCandidateByI
 }
 
 // SelectInferenceIngestionProcessingJobByCandidateModel gets the latest run-aware processing job by candidate/model.
+// A callback without a run is a diagnostic job's: the execution of another
+// procedure phase is never the one it moves.
 func (repository *InferenceQueryRepository) SelectInferenceIngestionProcessingJobByCandidateModel(candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error) {
 	var processingJob entity.InferenceIngestionProcessingJob
 
 	stmt := fmt.Sprintf(`SELECT jobs.* FROM %s jobs
 LEFT JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
 WHERE jobs.candidate_id = :candidate_id AND jobs.model_name = :model_name
+	AND jobs.procedure_phase = 'diagnostic'
 ORDER BY runs.run_number DESC NULLS LAST, jobs.updated_at DESC, jobs.id DESC
 LIMIT 1`, processingJob.GetModelName())
 
@@ -269,7 +272,8 @@ LEFT JOIN LATERAL (
 		AND candidates.processing_status IS NOT NULL
 		AND EXISTS (
 			SELECT 1 FROM ingestion_processing_jobs jobs
-			WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id)
+			WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id
+				AND jobs.procedure_phase = 'diagnostic')
 	ORDER BY runs.run_number DESC
 	LIMIT 1
 ) candidate_run ON TRUE
@@ -375,6 +379,10 @@ LEFT JOIN LATERAL (
 	FROM ingestion_processing_runs selected_run
 	WHERE selected_run.tenant_id = :tenant_id
 		AND selected_run.study_instance_uid = candidates.study_instance_uid
+		AND NOT EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs phase_jobs
+			WHERE phase_jobs.processing_run_id = selected_run.id
+				AND phase_jobs.procedure_phase <> 'diagnostic')
 	ORDER BY (selected_run.phase <> 'TERMINAL') DESC,
 		selected_run.run_number DESC,
 		selected_run.created_at DESC,
