@@ -94,10 +94,13 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	}
 	// Refused here, before the model is asked, unless the run may be one on
 	// a partial exam (partial_exam.go): the switch is on, no series were
-	// picked, and the exam is one of a PACS, stored in part (being
-	// retrieved, or with images missing), that can be compared with it.
+	// picked, the exam is one of a PACS, stored in part (being retrieved,
+	// or with images missing), that can be compared with it, and the model
+	// is known to have a rule for such an exam. That is known without
+	// asking its container: a run that is refused wakes nothing.
 	if examErr != nil && (!partialExamEnabled() || len(seriesInstanceUIDs) > 0 ||
-		(examErr.Error() != apiError.StudyStillBeingRetrieved && examErr.Error() != apiError.StudyNotCompleteLocally)) {
+		(examErr.Error() != apiError.StudyStillBeingRetrieved && examErr.Error() != apiError.StudyNotCompleteLocally) ||
+		!service.modelMayRunOnAPartialExam(ctx, model.ContainerID)) {
 		return types.CreateViewerModelRunResult{}, examErr
 	}
 	modelInfo, err := service.viewerModelInfo(ctx, model)
@@ -206,6 +209,10 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 			// Kept here from the start, whatever the callbacks say later: no
 			// reader may take this run for a diagnostic one.
 			ProcedurePhase: runPhase,
+			// What the run is sent of its exam is stored with the execution,
+			// in the transaction that creates it (partial_exam.go): a run on
+			// a part of the exam never exists without saying so.
+			ExamCoverage: viewerExamCoverage(partialExam, partialCounts),
 		}},
 	})
 	if err != nil {
@@ -221,19 +228,6 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	}
 
 	execution := plan.Executions[0]
-	if partialExam != nil {
-		// Recorded before anything is sent: a result of this run is marked
-		// as based on a partial exam. Without the record the run is not sent.
-		if recordErr := service.PartialExamRuns.RecordPartialExamRun(ctx, repositoryTypes.PartialExamRun{
-			TenantID: tenantID, StudyInstanceUID: studyInstanceUID, ProcessingRunID: plan.Run.ID, CandidateID: candidate.ID,
-			ModelName: job.ModelName, Origin: repositoryTypes.PartialExamOriginViewer, State: repositoryTypes.PartialExamStateSent,
-			CompleteSeries: len(partialCounts.Complete), AnnouncedSeries: partialCounts.Announced, MinimumSeries: partialExam.MinimumEligibleViews,
-		}); recordErr != nil {
-			log.Printf("[Viewer run] cannot record a run on a partial exam; not sent processing_run_id=%s err=%v", plan.Run.ID, recordErr)
-			service.finishInferenceQuotaReservation(quotaReservation, true)
-			return types.CreateViewerModelRunResult{}, errors.New(apiError.DatabaseError)
-		}
-	}
 	log.Printf("[Viewer run] created processing_run_id=%s execution_id=%s candidate_id=%s model_name=%s selected_series=%d declared_phase=%q",
 		plan.Run.ID, execution.ID, candidate.ID, job.ModelName, len(seriesInstanceUIDs), runPhase)
 	service.scheduleStudyServiceDispatchWithRequestID(
@@ -544,4 +538,18 @@ func viewerJobModality(supported []string, requested string) (string, error) {
 		return normalized[0], nil
 	}
 	return "", errors.New(apiError.InvalidPayload)
+}
+
+// viewerExamCoverage is what the execution of a viewer run is created with:
+// the part of the exam it is sent, for a run on a partial exam; otherwise
+// what any execution is born with (examCoverageAtBirth), which the dispatch
+// replaces with the whole exam or the picked series.
+func viewerExamCoverage(partial *types.PartialExamDispatch, counts modelSeries) *entity.ExamCoverage {
+	if partial == nil {
+		return examCoverageAtBirth()
+	}
+	read, announced := len(partial.SeriesInstanceUIDs), counts.Announced
+	return &entity.ExamCoverage{
+		Kind: entity.ExamCoveragePartial, SeriesRead: &read, SeriesAnnounced: &announced, Reason: entity.ExamCoverageReasonViewer,
+	}
 }

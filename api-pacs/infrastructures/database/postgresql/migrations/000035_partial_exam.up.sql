@@ -1,50 +1,85 @@
--- Runs of a model on an exam that is not wholly stored yet (model facts,
--- input_requirements.partial_exam). Written and read only with
--- PARTIAL_EXAM_ENABLED on (and EXAM_COMPLETE_GATE_ENABLED on): a build
--- without the switch never touches these tables.
+-- Models that run on an exam that is not wholly stored yet (model facts,
+-- input_requirements.partial_exam; service/partial_exam.go).
 --
--- ingestion_partial_exam_runs: one row per run that was started on a partial
--- exam, whatever started it.
---   origin: 'early' (the model's minimum was met), 'timeout' (no new series
---           for the time the facts give), 'viewer' (a user asked).
---   state:  'claimed'  about to be sent; one that stays so past the claim
---                      lifetime was never sent (the process stopped);
---           'sent'     study-service has the job;
---           'deferred' study-service did not start the model (too few views);
---           'failed'   the run could not be sent.
---   complete_series of announced_series of the model's modality were wholly
---   stored, minimum_series is what the rule asked: counts only.
--- The dispatch itself is claimed in ingestion_dispatch_claims as any other.
+-- 1. exam_coverage on an execution: what the run was sent, written by
+--    api-pacs before the run is sent, with PARTIAL_EXAM_ENABLED on:
+--      {"kind": "whole" | "partial", "series_read": n, "series_announced": m,
+--       "reason": "..."}
+--    A result is final only if its execution says "whole". An execution
+--    created with the switch on is born {"kind": "partial", "reason":
+--    "unknown"} and takes its coverage once, when it is sent: one that never
+--    took it stays provisional. NULL: created with the switch off (and every
+--    execution of before): final, as it always was.
+-- 2. A run on a partial exam is a run of its own (id partial-exam-<id>, one
+--    model). Its exam may have its study-wide run open, so like a viewer run
+--    and the retry of a skipped study (migration 000030) it does not count as
+--    the exam's one open run.
+-- 3. ingestion_partial_exam_progress: since when the number of wholly stored
+--    series of a candidate's exam has not changed (the timeout of the rule
+--    is measured from it, on the database's clock).
+-- 4. ingestion_partial_exam_rules: the partial_exam block of a model's
+--    facts as last read from its container (no patient data), so that the
+--    rule is known while the container sleeps and after a restart.
 --
--- ingestion_partial_exam_progress: since when the number of wholly stored
--- series of a candidate's exam has not changed (the timeout of the rule is
--- measured from it, on the database's clock).
+-- With the switch off nothing writes the column or the tables and no run has
+-- such an id: every reader and the index behave as before.
 --
--- New tables only: no existing table changes.
---
--- Deploy: migrate, then start the new build:
+-- Deploy: as migration 000033 (an older build reads executions with
+-- SELECT * into a struct without the new column and fails on it):
+--   docker compose stop api-pacs
 --   cd api-pacs && make migrate-version          # expect 34
 --   STEPS=1 make migrate-up                      # 35
+--   docker compose up -d api-pacs                # the new build
+--
+-- Every step can be run again: a run that stopped half-way is retried from
+-- version 34 (make migrate-force STEPS=34, then migrate-up).
 BEGIN;
 SET LOCAL lock_timeout = '5s';
-CREATE TABLE IF NOT EXISTS ingestion_partial_exam_runs (
-    tenant_id          text        NOT NULL,
-    study_instance_uid text        NOT NULL,
-    processing_run_id  text        NOT NULL,
-    candidate_id       text        NOT NULL,
-    model_name         text        NOT NULL,
-    origin             text        NOT NULL CHECK (origin IN ('early', 'timeout', 'viewer')),
-    state              text        NOT NULL CHECK (state IN ('claimed', 'sent', 'deferred', 'failed')),
-    complete_series    integer     NOT NULL,
-    announced_series   integer     NOT NULL,
-    minimum_series     integer     NOT NULL,
-    created_at         timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (processing_run_id, candidate_id, model_name)
-);
-CREATE INDEX IF NOT EXISTS ingestion_partial_exam_runs_candidate
-    ON ingestion_partial_exam_runs (tenant_id, candidate_id, model_name);
-CREATE INDEX IF NOT EXISTS ingestion_partial_exam_runs_study
-    ON ingestion_partial_exam_runs (tenant_id, study_instance_uid);
+-- No default: PostgreSQL adds the column without rewriting the table.
+ALTER TABLE ingestion_processing_jobs
+    ADD COLUMN IF NOT EXISTS exam_coverage JSONB;
+ALTER TABLE ingestion_processing_jobs
+    DROP CONSTRAINT IF EXISTS ck_ingestion_processing_jobs_exam_coverage;
+-- Added without reading the table, validated on its own below.
+ALTER TABLE ingestion_processing_jobs
+    ADD CONSTRAINT ck_ingestion_processing_jobs_exam_coverage
+        CHECK (exam_coverage IS NULL
+               OR (jsonb_typeof(exam_coverage) = 'object'
+                   AND exam_coverage->>'kind' IN ('whole', 'partial')
+                   AND exam_coverage->>'reason' ~ '^[a-z][a-z_]{0,31}$')) NOT VALID;
+COMMIT;
+BEGIN;
+ALTER TABLE ingestion_processing_jobs
+    VALIDATE CONSTRAINT ck_ingestion_processing_jobs_exam_coverage;
+COMMIT;
+
+-- The one-open-run index, as migration 000030 builds it: writes to the runs
+-- wait for one scan of the table, never for more than 2 s. (This file runs
+-- as one statement, in which CONCURRENTLY is not allowed.)
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+DROP INDEX IF EXISTS uq_ingestion_processing_runs_active_study_new;
+COMMIT;
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE ingestion_processing_runs IN SHARE MODE;
+SET LOCAL statement_timeout = '2s';
+CREATE UNIQUE INDEX uq_ingestion_processing_runs_active_study_new
+    ON ingestion_processing_runs (tenant_id, study_instance_uid)
+    WHERE phase <> 'TERMINAL' AND run_trigger <> 'VIEWER_REQUEST'
+      AND id NOT LIKE 'skip-retry-%' AND id NOT LIKE 'partial-exam-%';
+COMMIT;
+-- The swap blocks reads too, for two changes of the catalog.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+LOCK TABLE ingestion_processing_runs IN ACCESS EXCLUSIVE MODE;
+DROP INDEX IF EXISTS uq_inference_ingestion_processing_runs_active_study;
+ALTER INDEX uq_ingestion_processing_runs_active_study_new
+    RENAME TO uq_inference_ingestion_processing_runs_active_study;
+COMMIT;
+
+BEGIN;
+SET LOCAL lock_timeout = '5s';
 CREATE TABLE IF NOT EXISTS ingestion_partial_exam_progress (
     tenant_id       text        NOT NULL,
     candidate_id    text        NOT NULL,
@@ -52,5 +87,14 @@ CREATE TABLE IF NOT EXISTS ingestion_partial_exam_progress (
     complete_series integer     NOT NULL,
     changed_at      timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (candidate_id, model_name)
+);
+-- The clocks of candidates closed long ago are removed by age, a few at a time.
+CREATE INDEX IF NOT EXISTS ingestion_partial_exam_progress_changed_at
+    ON ingestion_partial_exam_progress (changed_at);
+CREATE TABLE IF NOT EXISTS ingestion_partial_exam_rules (
+    container_id  text        NOT NULL PRIMARY KEY,
+    model_version text        NOT NULL,
+    rule          jsonb       NOT NULL,
+    read_at       timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 COMMIT;

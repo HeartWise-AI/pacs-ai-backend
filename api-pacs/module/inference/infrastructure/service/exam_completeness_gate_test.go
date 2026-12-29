@@ -1412,9 +1412,6 @@ func gatedViewerRunFixture(t *testing.T, facts orthancAPITypes.StudyStoredFacts)
 // itself first (which may wake its container).
 func TestAViewerRunRefusedForItsExamDoesNotAskTheModel(t *testing.T) {
 	fixture, _ := gatedViewerRunFixture(t, partExam)
-	// With the switch of runs on a partial exam on, the model is asked for
-	// its rule when the exam is stored in part (partial_exam_test.go).
-	t.Setenv("PARTIAL_EXAM_ENABLED", "false")
 	fixture.service.DockerInferenceAPIInterface.(*viewerModelInfoAPI).err = errors.New(apiError.InferenceModelUnavailable)
 
 	_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())

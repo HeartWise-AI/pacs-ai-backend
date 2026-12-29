@@ -26,25 +26,25 @@ var renderReportClient = &http.Client{
 // adds to a stored result (cardio-agent study-service/src/services/input_qc.py).
 const inputQCSchemaPrefix = "pacs-ai-input-qc-"
 
-// partialExamSchemaPrefix starts the "schema" of the mark study-service adds
-// to the stored result of a run on a partial exam (cardio-agent
+// examCoverageSchemaPrefix starts the "schema" of what study-service adds
+// to a stored result to say what the run was sent of its exam (cardio-agent
 // study-service/src/services/study_inference_pipeline.py).
-const partialExamSchemaPrefix = "pacs-ai-partial-exam-"
+const examCoverageSchemaPrefix = "pacs-ai-exam-coverage-"
 
 // platformKeySchemas are the top-level keys study-service adds to a stored
 // result that no model wrote, each with the start of its "schema".
 var platformKeySchemas = map[string]string{
-	"qc":          inputQCSchemaPrefix,
-	"partialExam": partialExamSchemaPrefix,
+	"qc":           inputQCSchemaPrefix,
+	"examCoverage": examCoverageSchemaPrefix,
 }
 
-// withoutInputQC returns the stored result as the model wrote it. study-service
-// adds a top-level "qc" summary to the result of every model with a QC policy,
-// and a top-level "partialExam" mark to the result of a run on a partial exam;
-// models accept only their own keys and refuse the report otherwise. A key of
-// these names of any other kind belongs to the model and stays. The stored
-// result is unchanged.
-func withoutInputQC(result json.RawMessage) json.RawMessage {
+// withoutPlatformKeys returns the stored result as the model wrote it.
+// study-service adds a top-level "qc" summary to the result of every model
+// with a QC policy, and a top-level "examCoverage" to the result of a run
+// that was told what it was sent of its exam; models accept only their own
+// keys and refuse the report otherwise. A key of these names of any other
+// kind belongs to the model and stays. The stored result is unchanged.
+func withoutPlatformKeys(result json.RawMessage) json.RawMessage {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(result, &fields) != nil {
 		return result
@@ -82,7 +82,7 @@ func reportLanguage(tag string) string {
 }
 
 // RenderReport posts a stored JSON-mode result to POST /api/inference/render-report,
-// without the input QC summary study-service added to it, and asks for the report
+// without the keys study-service added to it (withoutPlatformKeys), and asks for the report
 // in request.Language when it is one of reportLanguage.
 // Only Content-Type is sent: no Authorization or cookie from the user request.
 func (d *DockerInferenceAPI) RenderReport(
@@ -101,7 +101,7 @@ func (d *DockerInferenceAPI) RenderReport(
 	if language := reportLanguage(request.Language); language != "" {
 		url += "?language=" + language
 	}
-	request.Result = withoutInputQC(request.Result)
+	request.Result = withoutPlatformKeys(request.Result)
 	body, err := json.Marshal(request)
 	if err != nil {
 		return types.RenderReportResponse{}, err

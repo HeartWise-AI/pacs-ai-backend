@@ -337,29 +337,34 @@ func (repository *InferenceQueryRepository) ListWorklistStudyStatuses(data types
 		args["results_viewer"] = data.PrivateFrom.UserID
 	}
 
-	// A run on a partial exam that study-service did not start (too few
-	// eligible views) is not the status of an exam that has another run:
-	// the model was not run, and what the exam showed before still holds.
-	// Read only with the partial-exam switch on (migration 000035).
-	deferredPartialRuns := ""
-	if data.WithoutDeferredPartialRuns {
-		deferredPartialRuns = `
-		AND NOT (
-			EXISTS (
-				SELECT 1 FROM ingestion_partial_exam_runs partial
-				JOIN ingestion_processing_jobs partial_jobs
-				  ON partial_jobs.processing_run_id = partial.processing_run_id
-				 AND partial_jobs.candidate_id = partial.candidate_id
-				 AND partial_jobs.model_name = partial.model_name
-				WHERE partial.processing_run_id = selected_run.id
-				  AND partial.origin <> 'viewer'
-				  AND partial_jobs.status = 'skipped'
-				  AND partial_jobs.skip_reason_code = 'PREREQUISITE_NOT_MET')
-			AND EXISTS (
-				SELECT 1 FROM ingestion_processing_runs other_run
-				WHERE other_run.tenant_id = selected_run.tenant_id
-				  AND other_run.study_instance_uid = selected_run.study_instance_uid
-				  AND other_run.id <> selected_run.id))`
+	// The run shown is chosen by one rule (the SQL form of
+	// service.resultToShow): a run of a model on a part of the exam
+	// (partial_exam.go; the automatic one, or one a user asked from the
+	// viewer) is shown only for an exam that has no other run;
+	// among such runs one that is open comes first, then one that gave a
+	// result (a run study-service did not start replaces no result), then
+	// the newest. The row then says what the result it shows was made on.
+	// Only while runs on a partial exam are enabled: it reads migration
+	// 000035, and no run is of that kind otherwise.
+	coverageColumn, partialRunsLast, partialRunsOrder := "", "", ""
+	if data.WithExamCoverage {
+		coverageColumn = `
+	(SELECT shown.exam_coverage FROM ingestion_processing_jobs shown
+	 WHERE shown.processing_run_id = runs.id AND shown.tenant_id = :tenant_id
+	   AND shown.status = 'completed' AND shown.exam_coverage IS NOT NULL
+	 ORDER BY (shown.exam_coverage->>'kind' IS DISTINCT FROM 'whole') DESC, shown.created_at, shown.id
+	 LIMIT 1) AS exam_coverage,`
+		const onAPart = `(selected_run.id LIKE 'partial-exam-%' OR EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs part
+			WHERE part.processing_run_id = selected_run.id AND part.tenant_id = :tenant_id
+			  AND part.exam_coverage->>'kind' = 'partial' AND part.exam_coverage->>'reason' <> 'unknown'))`
+		partialRunsLast = onAPart + ` ASC,
+		`
+		partialRunsOrder = `
+		(` + onAPart + ` AND EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs gave
+			WHERE gave.processing_run_id = selected_run.id AND gave.tenant_id = :tenant_id
+			  AND gave.status = 'completed')) DESC,`
 	}
 
 	stmt := fmt.Sprintf(`
@@ -398,7 +403,7 @@ SELECT
 	COALESCE(counts.active_models, 0) AS active_models,
 	runs.version,
 	runs.started_at,
-	runs.completed_at,
+	runs.completed_at,%s
 	GREATEST(candidates.updated_at, COALESCE(runs.updated_at, candidates.updated_at)) AS updated_at
 FROM latest_candidates candidates
 LEFT JOIN LATERAL (
@@ -409,8 +414,8 @@ LEFT JOIN LATERAL (
 		AND NOT EXISTS (
 			SELECT 1 FROM ingestion_processing_jobs phase_jobs
 			WHERE phase_jobs.processing_run_id = selected_run.id
-				AND phase_jobs.procedure_phase <> 'diagnostic')%s
-	ORDER BY (selected_run.phase <> 'TERMINAL') DESC,
+				AND phase_jobs.procedure_phase <> 'diagnostic')
+	ORDER BY %s(selected_run.phase <> 'TERMINAL') DESC,%s
 		selected_run.run_number DESC,
 		selected_run.created_at DESC,
 		selected_run.id DESC
@@ -431,7 +436,7 @@ LEFT JOIN LATERAL (
 	WHERE jobs.processing_run_id = runs.id
 ) counts ON runs.id IS NOT NULL
 ORDER BY updated_at DESC, candidates.study_instance_uid ASC
-LIMIT :limit OFFSET :offset`, studyFilter, deferredPartialRuns)
+LIMIT :limit OFFSET :offset`, studyFilter, coverageColumn, partialRunsLast, partialRunsOrder)
 
 	if err := repository.PostgresSQLDBHandlerInterface.Query(stmt, args, &statuses); err != nil {
 		log.Println(err)

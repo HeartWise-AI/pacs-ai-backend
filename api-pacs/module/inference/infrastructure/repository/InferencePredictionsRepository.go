@@ -338,17 +338,27 @@ func (repository *InferencePredictionsRepository) ListPredictionExecutions(_ con
 	where := `
 	WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = ANY(:study_instance_uids)` + filters
 
+	// While runs on a partial exam are enabled each execution says what it
+	// was sent of its exam, and the newest execution of a model is never
+	// one on a part of the exam when one that is not exists (the rule of
+	// service.resultToShow).
+	columns, wholeFirst := predictionExecutionColumns, ""
+	if data.WithExamCoverage {
+		columns += `, j.exam_coverage`
+		wholeFirst = ` (r.id LIKE 'partial-exam-%' OR (j.exam_coverage->>'kind' = 'partial'
+				AND j.exam_coverage->>'reason' <> 'unknown')) ASC,`
+	}
 	var query string
 	if data.LatestOnly {
 		query = `SELECT * FROM (
-			SELECT DISTINCT ON (r.study_instance_uid, j.model_name)` + predictionExecutionColumns + `,
+			SELECT DISTINCT ON (r.study_instance_uid, j.model_name)` + columns + `,
 				(COUNT(*) OVER (PARTITION BY r.study_instance_uid, j.model_name) - 1) AS earlier_runs` +
 			predictionExecutionJoins + where + `
-			ORDER BY r.study_instance_uid, j.model_name, r.run_number DESC, j.created_at DESC, j.id DESC
+			ORDER BY r.study_instance_uid, j.model_name,` + wholeFirst + ` r.run_number DESC, j.created_at DESC, j.id DESC
 		) latest
 		ORDER BY latest.study_instance_uid, latest.model_name`
 	} else {
-		query = `SELECT` + predictionExecutionColumns + `, 0 AS earlier_runs` + predictionExecutionJoins + where + `
+		query = `SELECT` + columns + `, 0 AS earlier_runs` + predictionExecutionJoins + where + `
 		ORDER BY r.study_instance_uid, r.run_number DESC, j.created_at ASC, j.id ASC`
 	}
 	if err := repository.PostgresSQLDBHandlerInterface.Query(query, args, &rows); err != nil {
@@ -365,7 +375,11 @@ func (repository *InferencePredictionsRepository) ListPredictionModelHistory(_ c
 		return nil, errors.New(apiError.InvalidPayload)
 	}
 	rows := make([]types.PredictionExecutionRow, 0)
-	err := repository.PostgresSQLDBHandlerInterface.Query(`SELECT`+predictionExecutionColumns+`, 0 AS earlier_runs`+predictionExecutionJoins+`
+	columns := predictionExecutionColumns
+	if data.WithExamCoverage {
+		columns += `, j.exam_coverage`
+	}
+	err := repository.PostgresSQLDBHandlerInterface.Query(`SELECT`+columns+`, 0 AS earlier_runs`+predictionExecutionJoins+`
 		WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = :study_instance_uid AND j.model_name = :model_name
 		ORDER BY r.run_number DESC, j.created_at DESC, j.id DESC
 		LIMIT :limit OFFSET :offset`, map[string]interface{}{

@@ -934,7 +934,6 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
 		RunPhaseSuggestions:               studyResults,
-		PartialExamMarks:                  processingRunRepository,
 		TenantStudies:                     orthancVisibleStudyRepository(),
 		RunLabelProvider:                  studyResults,
 		MedLogRuns:                        medLogRuns(),

@@ -33,12 +33,12 @@ const (
 // StudyLatestModelResult joins one study-service latest result with the
 // tenant's model registrations and processing runs.
 type StudyLatestModelResult struct {
-	// PartialExam: the result is that of a run on an exam that was not
-	// wholly stored, and no result of the model on the whole exam exists
-	// yet. Counts only.
-	PartialExam  *PartialExamResult `json:"partialExam,omitempty"`
-	ModelName    string             `json:"modelName"`
-	ModelVersion *string            `json:"modelVersion"`
+	// ExamCoverage is what the run was sent of its exam (entity.ExamCoverage),
+	// on the result and on every listed run: a result is final only if it
+	// says "whole". Absent: made while runs on a partial exam were off.
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
+	ModelName    string               `json:"modelName"`
+	ModelVersion *string              `json:"modelVersion"`
 	// Modality is study-service's stored value (e.g. "angiogram"), unchanged.
 	Modality string `json:"modality"`
 	// ModelID is the tenant's Firestore model registration ID when one matches.
@@ -138,6 +138,10 @@ type StudyJobResult struct {
 	// no other (also a job of a study-service that predates phases). Not
 	// sent: the route's response is the one of before phases.
 	Diagnostic bool `json:"-"`
+	// ExamCoverage is what study-service says the job was run on
+	// (entity.ExamCoverage): the result is final only if it says "whole",
+	// or says nothing (a job of before runs on a partial exam).
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
 }
 
 // ModelReport is a re-rendered HTML report.

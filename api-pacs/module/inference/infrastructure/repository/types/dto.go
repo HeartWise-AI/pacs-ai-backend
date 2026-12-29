@@ -78,6 +78,9 @@ type CreateInferenceIngestionProcessingExecution struct {
 	// ProcedurePhase is the phase the user declared for a viewer run on
 	// chosen series; empty is the diagnostic phase.
 	ProcedurePhase string
+	// ExamCoverage is what the execution is born with while runs on a
+	// partial exam are enabled; nil stores none (entity.ExamCoverage).
+	ExamCoverage *entity.ExamCoverage
 }
 
 // ExecutionProcedurePhase is the phase an execution is stored with.
@@ -97,51 +100,16 @@ type ClaimExecutionForDispatch struct {
 	Token string
 }
 
-// The origins and states of a run on a partial exam (migration 000035).
-const (
-	PartialExamOriginEarly   = "early"
-	PartialExamOriginTimeout = "timeout"
-	PartialExamOriginViewer  = "viewer"
-
-	PartialExamStateClaimed  = "claimed"
-	PartialExamStateSent     = "sent"
-	PartialExamStateDeferred = "deferred"
-	PartialExamStateFailed   = "failed"
-)
-
-// PartialExamRun is the record of a run started on an exam that was not
-// wholly stored: counts only.
-type PartialExamRun struct {
-	TenantID         string `db:"tenant_id"`
-	StudyInstanceUID string `db:"study_instance_uid"`
-	ProcessingRunID  string `db:"processing_run_id"`
-	CandidateID      string `db:"candidate_id"`
-	ModelName        string `db:"model_name"`
-	Origin           string `db:"origin"`
-	State            string `db:"state"`
-	// CompleteSeries of AnnouncedSeries of the model's modality were wholly
-	// stored; MinimumSeries is what the rule asked for.
-	CompleteSeries  int `db:"complete_series"`
-	AnnouncedSeries int `db:"announced_series"`
-	MinimumSeries   int `db:"minimum_series"`
-	// Read only. Abandoned: claimed and never sent. ExecutionStatus and
-	// SkipReasonCode: of the run's execution, empty when it has none.
-	Abandoned       bool   `db:"abandoned"`
-	ExecutionStatus string `db:"execution_status"`
-	SkipReasonCode  string `db:"skip_reason_code"`
-}
-
-// PartialExamMark names a run whose result is based on a partial exam and
-// still stands as the model's result.
-type PartialExamMark struct {
-	StudyInstanceUID string `db:"study_instance_uid"`
-	ProcessingRunID  string `db:"processing_run_id"`
-	CandidateID      string `db:"candidate_id"`
-	ModelName        string `db:"model_name"`
-	Origin           string `db:"origin"`
-	CompleteSeries   int    `db:"complete_series"`
-	AnnouncedSeries  int    `db:"announced_series"`
-	MinimumSeries    int    `db:"minimum_series"`
+// PartialExamExecution is an execution of a model in a run on an exam that
+// was not wholly stored, with what became of it.
+type PartialExamExecution struct {
+	ExecutionID     string               `db:"execution_id"`
+	ProcessingRunID string               `db:"processing_run_id"`
+	ExamCoverage    *entity.ExamCoverage `db:"exam_coverage"`
+	Status          string               `db:"status"`
+	SkipReasonCode  string               `db:"skip_reason_code"`
+	// Sent: study-service has a job for it.
+	Sent bool `db:"sent"`
 }
 
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.
@@ -419,10 +387,11 @@ type ListWorklistStudyStatuses struct {
 	PrivateFrom *ResultsViewer
 	Limit       int
 	Offset      int
-	// WithoutDeferredPartialRuns leaves out, for an exam that has another
-	// run, the run on a partial exam that study-service did not start. Set
-	// only with the partial-exam switch on: it reads migration 000035.
-	WithoutDeferredPartialRuns bool
+	// WithExamCoverage shows a run on a part of an exam only for an exam
+	// that has no other run, and reads what the result shown was made on.
+	// Set while runs on a partial exam are enabled: it reads migration
+	// 000035.
+	WithExamCoverage bool
 }
 
 // WorklistStudyStatus is the repository projection for one logical study and
@@ -452,6 +421,8 @@ type WorklistStudyStatus struct {
 	StartedAt         *time.Time                                             `db:"started_at"`
 	CompletedAt       *time.Time                                             `db:"completed_at"`
 	UpdatedAt         time.Time                                              `db:"updated_at"`
+	// ExamCoverage is read only WithExamCoverage.
+	ExamCoverage *entity.ExamCoverage `db:"exam_coverage"`
 }
 
 // WorklistStudyStatusPage carries limit+1 pagination information without a

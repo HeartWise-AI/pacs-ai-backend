@@ -124,6 +124,8 @@ type PredictionExecutionRow struct {
 	// EarlierRuns counts the older executions of the same model on the exam;
 	// it is filled by the latest-per-model query only.
 	EarlierRuns int `db:"earlier_runs"`
+	// ExamCoverage is read only WithExamCoverage.
+	ExamCoverage *entity.ExamCoverage `db:"exam_coverage"`
 }
 
 // ListPredictionExecutions selects executions of a set of exams.
@@ -141,6 +143,11 @@ type ListPredictionExecutions struct {
 	// RunsCreatedBefore optionally keeps the runs created at or before this
 	// time (export of a frozen research cohort).
 	RunsCreatedBefore *time.Time
+	// WithExamCoverage reads what each execution was sent of its exam, and
+	// never takes for the newest execution of a model one on a part of the
+	// exam when one that is not exists. Set while runs on a partial exam
+	// are enabled: it reads migration 000035.
+	WithExamCoverage bool
 }
 
 // ListPredictionModelHistory pages the executions of one model on one exam, newest first.
@@ -150,6 +157,8 @@ type ListPredictionModelHistory struct {
 	ModelName        string
 	Limit            int
 	Offset           int
+	// WithExamCoverage: see ListPredictionExecutions.
+	WithExamCoverage bool
 }
 
 // PredictionLauncherRow counts the runs of one exam by trigger and requester.

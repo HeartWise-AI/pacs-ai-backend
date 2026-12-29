@@ -265,7 +265,9 @@ func exportResultFields(raw json.RawMessage) (json.RawMessage, bool) {
 func exportJobMatches(job types.StudyServiceJob, tenantID, jobID string, row *repositoryTypes.PredictionExecutionRow) bool {
 	// A run of another procedure phase (post-PCI) is not the model's
 	// diagnostic reading: its predictions are never exported as such.
+	// Nor is a reading made on a part of the exam (a provisional result).
 	return job.Diagnostic() &&
+		!row.ExamCoverage.IsProvisional() && !entity.ShownExamCoverage(nil, job.ExamCoverage).IsProvisional() &&
 		strings.TrimSpace(job.JobID) == jobID &&
 		trimmedPointerValue(job.TenantID) == tenantID &&
 		strings.TrimSpace(job.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) &&
@@ -470,7 +472,8 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 		byUID[exam.StudyInstanceUID] = exam
 	}
 	rows, err := service.Repository.ListPredictionExecutions(ctx, repositoryTypes.ListPredictionExecutions{
-		TenantID: tenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName,
+		WithExamCoverage: partialExamEnabled(),
+		TenantID:         tenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName,
 		LaunchedBy: query.lineScope, RequestedByUserID: query.lineUserID, RunsCreatedBefore: query.runsCreatedBefore,
 	})
 	if err != nil {

@@ -99,7 +99,9 @@ func (state *realtimeWorklistE2EState) SelectLatestStudyWideProcessingRun(contex
 
 func (state *realtimeWorklistE2EState) SelectActiveProcessingRun(_ context.Context, tenantID, studyUID string) (entity.InferenceIngestionProcessingRun, error) {
 	for _, run := range state.runs {
-		if run.TenantID == tenantID && run.StudyInstanceUID == studyUID && run.Phase != entity.InferenceIngestionProcessingRunPhaseTerminal {
+		// A run on a partial exam is not the exam's study-wide run, as in
+		// the repository (migration 000035).
+		if run.TenantID == tenantID && run.StudyInstanceUID == studyUID && run.Phase != entity.InferenceIngestionProcessingRunPhaseTerminal && !run.IsPartialExam() {
 			return run, nil
 		}
 	}
@@ -128,7 +130,7 @@ func (state *realtimeWorklistE2EState) CreateProcessingRunPlan(_ context.Context
 			ID: expected.ID, ProcessingRunID: &runID, CandidateID: expected.CandidateID,
 			TenantID: run.TenantID, ModelName: expected.ModelName, ModelVersion: expected.ModelVersion,
 			Modality: expected.Modality, Status: entity.InferenceIngestionProcessingJobStatusPending,
-			CreatedAt: now, UpdatedAt: now,
+			CreatedAt: now, UpdatedAt: now, ExamCoverage: expected.ExamCoverage,
 		}
 		state.executions[execution.ID] = execution
 		executions = append(executions, execution)

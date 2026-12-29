@@ -124,7 +124,7 @@ func TestTheSharedKeysDescribeThisFilter(t *testing.T) {
 		}
 	}
 	if want := platformKeySchemas; !reflect.DeepEqual(removed, want) {
-		t.Fatalf("the shared file says api-pacs removes %v, withoutInputQC removes %v", removed, want)
+		t.Fatalf("the shared file says api-pacs removes %v, withoutPlatformKeys removes %v", removed, want)
 	}
 }
 

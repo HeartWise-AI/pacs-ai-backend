@@ -207,6 +207,22 @@ func (service *InferenceCommandService) redispatchOrphanedExecution(
 		// again nor one to close: closing it would make that dispatch find
 		// the execution skipped and drop the work.
 		return orphanedExecutionRecoveryResult{Reason: "a dispatch is under way"}
+	case run.IsPartialExam():
+		// The run of a model on a part of its exam (partial_exam.go) is
+		// sent by the pass that planned it, with the series it counted,
+		// which are not kept. One that was never sent (that process
+		// stopped) is not sent again, least of all as a run on the whole
+		// exam: once no dispatch can still hold it, it is closed, and the
+		// next pass plans a new one on the exam as it is then.
+		pendingSince := processingExecutionStateChangedAt(execution, run)
+		if pendingSince.IsZero() || now.Before(pendingSince.Add(max(config.PendingStaleAfter, partialRunNeverSentAfter))) {
+			return orphanedExecutionRecoveryResult{Reason: "the run on a partial exam may still be sent by the pass that planned it"}
+		}
+		return orphanedExecutionRecoveryResult{
+			ShouldClose: true,
+			SkipReason:  entity.InferenceIngestionProcessingJobSkipReasonExpiredNeverRan,
+			Reason:      "the run on a partial exam was never sent",
+		}
 	case candidate.Status == entity.InferenceIngestionCandidateStatusDisappeared ||
 		candidate.Status == entity.InferenceIngestionCandidateStatusFailed:
 		return orphanedExecutionRecoveryResult{

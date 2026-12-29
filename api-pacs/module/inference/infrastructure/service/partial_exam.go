@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -59,10 +60,16 @@ import (
 //     model's pass only).
 //
 // Each of the first two is sent only with more complete series than the
-// attempt before it, and none after one that could not be sent. They are
-// diagnostic runs. What they were is kept in ingestion_partial_exam_runs
-// (migration 000035); a result of theirs is marked as based on a partial
-// exam until a result of the model on the whole exam exists.
+// attempt before it, and none after one that could not be sent. Each is a
+// run of its own with the one model (entity.NewPartialExamRunID): it is
+// never part of the exam's study-wide run, which never waits for it.
+//
+// What a run was sent of its exam is written on its execution before it is
+// sent, and never changed (entity.ExamCoverage, migration 000035). A result
+// is final only if its execution says "whole"; an execution created while
+// the switch is on is born provisional and says "whole" only once it was
+// sent on the whole exam. No reader decides it from another record, and the
+// state of the runs above is read from the executions themselves.
 //
 // Switch: PARTIAL_EXAM_ENABLED (off by default), with the gate on.
 
@@ -174,42 +181,63 @@ func factInteger(value interface{}) (int, bool) {
 	return 0, false
 }
 
+// cachedPartialExamRule is the rule of a model as its facts gave it. good:
+// the facts were read (a model without a rule has a nil one).
 type cachedPartialExamRule struct {
 	rule *partialExamRule
 	at   time.Time
+	good bool
 }
 
 var (
 	partialExamRules sync.Map // container and model version to cachedPartialExamRule
-	// The model versions whose block was reported as one that cannot be followed.
+	// partialExamRuleProblems: the facts that cannot be followed, said once.
 	partialExamRuleProblems sync.Map
-	// A rule is read again after this long; a failed read sooner.
+	// The facts are read again after partialExamRuleLifetime; facts that
+	// could not be read are asked again after partialExamRuleFailureLifetime.
 	partialExamRuleLifetime        = 10 * time.Minute
 	partialExamRuleFailureLifetime = time.Minute
 )
 
-// partialExamRuleOf returns the rule of a job's model, nil without one. The
-// facts are the model container's own (the facts the models list shows),
-// read through the same provider call and kept for a while.
+func partialExamRuleKey(containerID, modelVersion string) string {
+	return strings.TrimSpace(containerID) + "\x00" + strings.TrimSpace(modelVersion)
+}
+
+// partialExamBlock is the partial_exam block of a model's facts as JSON
+// ("null" for a model without one): what is kept of the facts.
+func partialExamBlock(facts map[string]interface{}) []byte {
+	requirements, _ := facts["input_requirements"].(map[string]interface{})
+	encoded, err := json.Marshal(requirements["partial_exam"])
+	if err != nil {
+		return []byte("null")
+	}
+	return encoded
+}
+
+// partialExamRuleOf returns the rule of the job's model, nil when it has
+// none, when the switch is off, or when its facts were never read.
+//
+// The facts are those of the model's container. A container that sleeps
+// between exams answers nothing: the rule read last from that container and
+// version is then used, from memory or, after a restart, from the record
+// kept of it (migration 000035). Facts of a container and version do not
+// change: a new image is a new version.
 func (service *InferenceCommandService) partialExamRuleOf(ctx context.Context, job entity.InferenceIngestionJob) *partialExamRule {
 	if !partialExamEnabled() || service.PartialExamRuns == nil {
 		return nil
 	}
-	// The container the model runs in now: the one the job was created
-	// with may be gone after an upgrade or a move to another GPU. This is
-	// the check a dispatch makes; a registration it cannot follow (another
-	// version, none) has no rule here, and its dispatch would be refused.
 	current, resolveErr := service.resolveCurrentIngestionModel(ctx, job)
 	if resolveErr != nil {
 		log.Printf("[Partial exam] the model's current container cannot be found; the model waits for the whole exam model=%s err=%v", job.ModelName, resolveErr)
 		return nil
 	}
 	job = current
-	key := strings.TrimSpace(job.ContainerID) + "\x00" + strings.TrimSpace(job.ModelVersion)
+	key := partialExamRuleKey(job.ContainerID, job.ModelVersion)
+	var known cachedPartialExamRule
 	if cached, ok := partialExamRules.Load(key); ok {
-		entry := cached.(cachedPartialExamRule)
-		if time.Since(entry.at) < partialExamRuleLifetime {
-			return entry.rule
+		known = cached.(cachedPartialExamRule)
+		if time.Since(known.at) < partialExamRuleLifetime {
+			return known.rule
 		}
 	}
 	facts, err := service.modelFacts(ctx, job)
@@ -217,22 +245,90 @@ func (service *InferenceCommandService) partialExamRuleOf(ctx context.Context, j
 		return nil // the caller left: nothing is known, and nothing is kept
 	}
 	if err != nil {
-		log.Printf("[Partial exam] model facts cannot be read; the model waits for the whole exam model=%s err=%v", job.ModelName, err)
-		partialExamRules.Store(key, cachedPartialExamRule{at: time.Now().Add(partialExamRuleFailureLifetime - partialExamRuleLifetime)})
+		// Asked again in a moment; until then the rule read last stands.
+		retryAt := time.Now().Add(partialExamRuleFailureLifetime - partialExamRuleLifetime)
+		if known.good {
+			partialExamRules.Store(key, cachedPartialExamRule{rule: known.rule, good: true, at: retryAt})
+			return known.rule
+		}
+		if rule, kept := service.keptPartialExamRule(ctx, job); kept {
+			partialExamRules.Store(key, cachedPartialExamRule{rule: rule, good: true, at: retryAt})
+			return rule
+		}
+		log.Printf("[Partial exam] model facts cannot be read and none were kept; the model waits for the whole exam model=%s err=%v", job.ModelName, err)
+		partialExamRules.Store(key, cachedPartialExamRule{at: retryAt})
 		return nil
 	}
 	rule, problem := readPartialExamRule(facts)
 	if problem != "" {
-		// Said once for a model version: the facts do not change while it runs.
 		if _, said := partialExamRuleProblems.LoadOrStore(key, problem); !said {
 			log.Printf("[Partial exam] the model's partial_exam facts cannot be followed; it waits for the whole exam model=%s version=%s: %s",
 				job.ModelName, job.ModelVersion, problem)
 		}
 	}
-	partialExamRules.Store(key, cachedPartialExamRule{rule: rule, at: time.Now()})
+	partialExamRules.Store(key, cachedPartialExamRule{rule: rule, good: facts != nil, at: time.Now()})
+	if facts != nil && strings.TrimSpace(job.ContainerID) != "" {
+		if saveErr := service.PartialExamRuns.SavePartialExamRule(ctx, strings.TrimSpace(job.ContainerID), strings.TrimSpace(job.ModelVersion), partialExamBlock(facts)); saveErr != nil {
+			log.Printf("[Partial exam] cannot keep the model's rule for when its container sleeps model=%s err=%v", job.ModelName, saveErr)
+		}
+	}
 	return rule
 }
 
+// keptPartialExamRule reads the rule kept of the job's container, when it
+// is of the job's version.
+func (service *InferenceCommandService) keptPartialExamRule(ctx context.Context, job entity.InferenceIngestionJob) (*partialExamRule, bool) {
+	containerID := strings.TrimSpace(job.ContainerID)
+	if containerID == "" {
+		return nil, false
+	}
+	version, block, found, err := service.PartialExamRuns.LoadPartialExamRule(ctx, containerID)
+	if err != nil || !found || strings.TrimSpace(version) != strings.TrimSpace(job.ModelVersion) {
+		return nil, false
+	}
+	return ruleOfPartialExamBlock(block)
+}
+
+// ruleOfPartialExamBlock reads a kept block; false when it cannot be read.
+func ruleOfPartialExamBlock(block []byte) (*partialExamRule, bool) {
+	var value interface{}
+	if err := json.Unmarshal(block, &value); err != nil {
+		return nil, false
+	}
+	rule, _ := readPartialExamRule(map[string]interface{}{
+		"input_requirements": map[string]interface{}{"partial_exam": value},
+	})
+	return rule, true
+}
+
+// modelMayRunOnAPartialExam tells, without asking the model's container
+// (which would wake one that sleeps), whether the model is known to have a
+// rule: from the rules read in this process, or from the one kept of the
+// container. A model that was never asked is not known to have one.
+func (service *InferenceCommandService) modelMayRunOnAPartialExam(ctx context.Context, containerID string) bool {
+	containerID = strings.TrimSpace(containerID)
+	if !partialExamEnabled() || service.PartialExamRuns == nil || containerID == "" {
+		return false
+	}
+	known, has := false, false
+	partialExamRules.Range(func(key, value interface{}) bool {
+		if cached := value.(cachedPartialExamRule); cached.good && strings.HasPrefix(key.(string), containerID+"\x00") {
+			known, has = true, has || cached.rule != nil
+		}
+		return true
+	})
+	if known {
+		return has
+	}
+	_, block, found, err := service.PartialExamRuns.LoadPartialExamRule(ctx, containerID)
+	if err != nil || !found {
+		return false
+	}
+	rule, _ := ruleOfPartialExamBlock(block)
+	return rule != nil
+}
+
+// modelFacts reads the facts of the job's model from its container.
 func (service *InferenceCommandService) modelFacts(ctx context.Context, job entity.InferenceIngestionJob) (map[string]interface{}, error) {
 	if service.ModelFacts != nil {
 		return service.ModelFacts(ctx, job)
@@ -262,17 +358,26 @@ type modelSeries struct {
 	Moving bool
 }
 
-func modelSeriesOf(facts orthancAPITypes.StudyStoredFacts, job entity.InferenceIngestionJob) modelSeries {
+// modelSeriesOf counts the series of the modalities given. A series that is
+// not wholly stored and whose modality the PACS did not say (some leave it
+// out of their answers) is counted as announced, and as moving when a move
+// works on it: it may be one of the model's, and an exam is never said to
+// be nearer to complete than it is. Such a series is never read: a wholly
+// stored series has the modality of its stored images.
+func modelSeriesOf(facts orthancAPITypes.StudyStoredFacts, modalities []string) modelSeries {
 	var series modelSeries
 	for _, stored := range facts.SeriesFacts {
-		if len(job.Modalities) > 0 && !slices.ContainsFunc(job.Modalities, func(modality string) bool {
-			return strings.EqualFold(strings.TrimSpace(modality), strings.TrimSpace(stored.Modality))
+		modality := strings.TrimSpace(stored.Modality)
+		whollyStored := stored.Complete && !stored.Moving
+		unsaid := modality == "" && !whollyStored
+		if len(modalities) > 0 && !unsaid && !slices.ContainsFunc(modalities, func(wanted string) bool {
+			return strings.EqualFold(strings.TrimSpace(wanted), modality)
 		}) {
 			continue
 		}
 		series.Announced++
 		series.Moving = series.Moving || stored.Moving
-		if stored.Complete && !stored.Moving {
+		if whollyStored {
 			series.Complete = append(series.Complete, stored.SeriesInstanceUID)
 		}
 	}
@@ -280,21 +385,131 @@ func modelSeriesOf(facts orthancAPITypes.StudyStoredFacts, job entity.InferenceI
 	return series
 }
 
-// PartialExamRunStore keeps the runs started on a partial exam (migration
-// 000035). Nil on the service: no model runs on a partial exam.
+// partialRunModalities is the one DICOM modality an automatic run of the
+// job on the candidate's exam is for: the job's, or for a job of several
+// the first of the exam's that the job takes (as the dispatch resolves it).
+// False: there is no one modality to count, and no run on a partial exam.
+func partialRunModalities(job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) ([]string, bool) {
+	wanted := normalizeDispatchModalities([]string(job.Modalities))
+	if len(wanted) <= 1 {
+		return wanted, true
+	}
+	for _, modality := range parseCandidateModalities(candidate.ModalitiesInStudy) {
+		if slices.Contains(wanted, modality) {
+			return []string{modality}, true
+		}
+	}
+	return nil, false
+}
+
+// PartialExamRunStore is what the runs on a partial exam keep in the
+// database (migration 000035). Nil on the service: no model runs on a
+// partial exam, and no execution is given a coverage.
 type PartialExamRunStore interface {
-	RecordPartialExamRun(ctx context.Context, run repositoryTypes.PartialExamRun) error
-	SetPartialExamRunState(ctx context.Context, tenantID, processingRunID, candidateID, modelName, state string) error
-	ListPartialExamRuns(ctx context.Context, tenantID, candidateID, modelName string) ([]repositoryTypes.PartialExamRun, error)
+	TakeExecutionExamCoverage(ctx context.Context, tenantID, processingRunID, candidateID, modelName string, proposed entity.ExamCoverage, fillEmpty bool) (*entity.ExamCoverage, error)
+	ListPartialExamExecutions(ctx context.Context, tenantID, candidateID, modelName string) ([]repositoryTypes.PartialExamExecution, error)
+	WholeExamExecutionExists(ctx context.Context, tenantID, studyInstanceUID, modelName string) (bool, error)
+	PartialExamJobIDs(ctx context.Context, tenantID, studyInstanceUID, modelName string) ([]string, error)
 	NotePartialExamProgress(ctx context.Context, tenantID, candidateID, modelName string, completeSeries int) (time.Duration, error)
+	SavePartialExamRule(ctx context.Context, containerID, modelVersion string, block []byte) error
+	LoadPartialExamRule(ctx context.Context, containerID string) (modelVersion string, block []byte, found bool, err error)
 }
 
 // partialExamEnabled: the rule has its own switch, off by default, and
-// needs the gate. Off: every model waits for the whole exam, and nothing
-// here reads or writes anything.
+// needs the gate. Off: every model waits for the whole exam, no execution
+// is given a coverage, and nothing here reads or writes anything.
 func partialExamEnabled() bool {
 	enabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("PARTIAL_EXAM_ENABLED")))
 	return enabled && examCompleteGateEnabled()
+}
+
+// examCoverageAtBirth is what an execution api-pacs will send is created
+// with: the unknown coverage while runs on a partial exam are enabled (it
+// takes its own when it is sent), none otherwise.
+func examCoverageAtBirth() *entity.ExamCoverage {
+	if !partialExamEnabled() {
+		return nil
+	}
+	return entity.UnknownExamCoverage()
+}
+
+func examCoverageWire(coverage *entity.ExamCoverage) *entity.ExamCoverageWire {
+	if coverage == nil {
+		return nil
+	}
+	wire := coverage.Wire()
+	return &wire
+}
+
+var (
+	errExamCoverageMismatch    = errors.New("the execution was planned on another part of the exam than it is being sent on")
+	errExamCoverageCorrelation = errors.New("study-service answered with a job that is not the one of this run")
+)
+
+// examCoverageForDispatch gives the execution that is about to be sent its
+// coverage and returns it: the one it already has, or, for an execution on
+// the whole exam, the one decided here. Nil: runs on a partial exam are
+// off. With them on, nothing is sent without it.
+//
+// partialJobIDs are, for a run on the whole exam, the study-service jobs of
+// the model's runs on a part of this exam: the job that answers may be none
+// of them.
+func (service *InferenceCommandService) examCoverageForDispatch(
+	ctx context.Context, candidate entity.InferenceIngestionCandidate, job entity.InferenceIngestionJob, processingRunID string, selection dispatchSelection,
+) (coverage *entity.ExamCoverage, partialJobIDs []string, err error) {
+	processingRunID = strings.TrimSpace(processingRunID)
+	// Off: nothing is read or written, as on a build without the rule. An
+	// execution that was born while it was on and is sent after it was
+	// turned off keeps the unknown coverage: it stays provisional.
+	if !partialExamEnabled() || service.PartialExamRuns == nil || processingRunID == "" {
+		if selection.PartialExam != nil {
+			return nil, nil, errExamCoverageMismatch
+		}
+		return nil, nil, nil
+	}
+	proposed := entity.ExamCoverage{Kind: entity.ExamCoverageWhole, Reason: entity.ExamCoverageReasonCompleteExam}
+	if picked := len(selection.SeriesInstanceUIDs); picked > 0 {
+		proposed.Reason, proposed.SeriesRead = entity.ExamCoverageReasonPickedSeries, &picked
+	}
+	// An execution made before the rule was turned on has no coverage: it
+	// takes the one it is sent with.
+	stored, err := service.PartialExamRuns.TakeExecutionExamCoverage(
+		ctx, strings.TrimSpace(candidate.TenantID), processingRunID, strings.TrimSpace(candidate.ID), strings.TrimSpace(job.ModelName), proposed, true)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot record what the run is sent of its exam: %w", err)
+	}
+	if stored == nil {
+		return nil, nil, errExamCoverageMismatch // never: it was given one above
+	}
+	// A run on a part of the exam is sent with the series it was planned
+	// on, and no other run is.
+	if (stored.Kind == entity.ExamCoveragePartial) != (selection.PartialExam != nil) || stored.IsUnknown() {
+		return nil, nil, errExamCoverageMismatch
+	}
+	if stored.Kind == entity.ExamCoverageWhole {
+		partialJobIDs, err = service.PartialExamRuns.PartialExamJobIDs(ctx, strings.TrimSpace(candidate.TenantID), strings.TrimSpace(candidate.StudyInstanceUID), strings.TrimSpace(job.ModelName))
+		if err != nil {
+			return nil, nil, fmt.Errorf("cannot read the runs on a part of the exam: %w", err)
+		}
+	}
+	return stored, partialJobIDs, nil
+}
+
+// validateExamCoverageResponse checks that the job study-service answered
+// with is the one of this run: of the kind that was sent, and, for a run on
+// the whole exam, not the job of a run on a part of it. Nothing was sent
+// about the exam: nothing is checked.
+func validateExamCoverageResponse(request types.DispatchStudyRequest, response types.DispatchStudyResponse, partialJobIDs []string) error {
+	if request.ExamCoverage == nil {
+		return nil
+	}
+	if response.ExamCoverage == nil || response.ExamCoverage.Kind != request.ExamCoverage.Kind {
+		return errExamCoverageCorrelation
+	}
+	if request.ExamCoverage.Kind == entity.ExamCoverageWhole && slices.Contains(partialJobIDs, strings.TrimSpace(response.JobID)) {
+		return errExamCoverageCorrelation
+	}
+	return nil
 }
 
 // partialExamState is what the runs of a model on an exam were so far.
@@ -306,8 +521,8 @@ type partialExamState struct {
 	// DeferredEarly, DeferredTimeout: the complete series of the last
 	// attempt of each kind that study-service did not start.
 	DeferredEarly, DeferredTimeout int
-	// Failed: a run on the partial exam could not be sent. No other is
-	// tried: the model waits for the whole exam.
+	// Failed: a run on the partial exam failed or could not be sent. No
+	// other is tried: the model waits for the whole exam.
 	Failed bool
 	// Unchanged: for how long the number of complete series has not changed.
 	Unchanged time.Duration
@@ -323,7 +538,7 @@ type partialExamState struct {
 // decidePartialRun says whether a run on the exam as it is may be sent, and
 // of which kind. complete of announced series of the model's modality are
 // wholly stored.
-func decidePartialRun(rule partialExamRule, complete, announced int, state partialExamState) (origin string, minimum int, ok bool) {
+func decidePartialRun(rule partialExamRule, complete, announced int, state partialExamState) (reason string, minimum int, ok bool) {
 	if complete >= announced {
 		// Nothing the model can take is missing: the exam is about to be
 		// complete, and the run on the complete exam follows.
@@ -333,69 +548,92 @@ func decidePartialRun(rule partialExamRule, complete, announced int, state parti
 		return "", 0, false
 	}
 	if complete >= rule.MinimumSeries && complete > max(state.DeferredEarly, state.TimeoutSeries) {
-		return repositoryTypes.PartialExamOriginEarly, rule.MinimumSeries, true
+		return entity.ExamCoverageReasonEarly, rule.MinimumSeries, true
 	}
 	if rule.Timeout > 0 && !state.Timeout && (state.Closing || (state.Quiet && state.Unchanged >= rule.Timeout)) &&
 		complete >= rule.MinimumAfterTimeout && complete > state.DeferredTimeout {
-		return repositoryTypes.PartialExamOriginTimeout, rule.MinimumAfterTimeout, true
+		if state.Closing {
+			return entity.ExamCoverageReasonClosing, rule.MinimumAfterTimeout, true
+		}
+		return entity.ExamCoverageReasonTimeout, rule.MinimumAfterTimeout, true
 	}
 	return "", 0, false
 }
 
-// partialExamStateOf reads the state from the stored records. A run that
-// study-service did not start for want of views is recorded as deferred
-// here, the first time it is seen. A record that was claimed and never sent
-// (the process stopped) counts for nothing: the run is tried again.
-func (service *InferenceCommandService) partialExamStateOf(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) (partialExamState, []repositoryTypes.PartialExamRun, error) {
+// partialExecutionDeferred: study-service did not start the model, for want
+// of views among the series it was sent.
+func partialExecutionDeferred(execution repositoryTypes.PartialExamExecution) bool {
+	return execution.Status == string(entity.InferenceIngestionProcessingJobStatusSkipped) &&
+		execution.SkipReasonCode == string(entity.InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet)
+}
+
+// partialExamStateOf reads the state from the executions of the model's
+// runs on a part of the exam: there is no record beside them. One that was
+// never sent and was closed (the process that planned it stopped) counts
+// for nothing: the run is planned again.
+func (service *InferenceCommandService) partialExamStateOf(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) (partialExamState, error) {
 	var state partialExamState
-	runs, err := service.PartialExamRuns.ListPartialExamRuns(ctx, candidate.TenantID, candidate.ID, job.ModelName)
+	executions, err := service.PartialExamRuns.ListPartialExamExecutions(ctx, candidate.TenantID, candidate.ID, job.ModelName)
 	if err != nil && err.Error() != apiError.MissingRecord {
-		return state, nil, err
+		return state, err
 	}
 	deferred := 0
-	for index, run := range runs {
-		if run.Origin == repositoryTypes.PartialExamOriginViewer || run.Abandoned {
+	for _, execution := range executions {
+		coverage := execution.ExamCoverage
+		if coverage == nil || coverage.Kind != entity.ExamCoveragePartial || coverage.IsUnknown() {
 			continue
 		}
-		if run.State == repositoryTypes.PartialExamStateSent && run.ExecutionStatus == string(entity.InferenceIngestionProcessingJobStatusSkipped) &&
-			run.SkipReasonCode == string(entity.InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet) {
-			if err = service.PartialExamRuns.SetPartialExamRunState(ctx, candidate.TenantID, run.ProcessingRunID, candidate.ID, job.ModelName,
-				repositoryTypes.PartialExamStateDeferred); err != nil {
-				return state, nil, err
-			}
-			run.State = repositoryTypes.PartialExamStateDeferred
-			runs[index].State = run.State
+		read := 0
+		if coverage.SeriesRead != nil {
+			read = *coverage.SeriesRead
 		}
-		switch run.State {
-		case repositoryTypes.PartialExamStateFailed:
-			state.Failed = true
-		case repositoryTypes.PartialExamStateDeferred:
-			// Each attempt is a run the work list shows: after a few that
-			// study-service did not start, the model waits for the whole exam.
-			if deferred++; deferred >= partialExamMaxDeferrals {
+		early := coverage.Reason == entity.ExamCoverageReasonEarly
+		switch entity.InferenceIngestionProcessingJobStatus(execution.Status) {
+		case entity.InferenceIngestionProcessingJobStatusSkipped, entity.InferenceIngestionProcessingJobStatusCancelled:
+			switch {
+			case partialExecutionDeferred(execution):
+				// Each attempt is a run the history shows: after a few that
+				// study-service did not start, the model waits for the whole exam.
+				if deferred++; deferred >= partialExamMaxDeferrals {
+					state.Failed = true
+				}
+				if early {
+					state.DeferredEarly = max(state.DeferredEarly, read)
+				} else {
+					state.DeferredTimeout = max(state.DeferredTimeout, read)
+				}
+			case execution.Sent:
 				state.Failed = true
 			}
-			if run.Origin == repositoryTypes.PartialExamOriginEarly {
-				state.DeferredEarly = max(state.DeferredEarly, run.CompleteSeries)
-			} else {
-				state.DeferredTimeout = max(state.DeferredTimeout, run.CompleteSeries)
-			}
-		default: // claimed (being sent) or sent
-			if run.Origin == repositoryTypes.PartialExamOriginEarly {
+		case entity.InferenceIngestionProcessingJobStatusFailed:
+			state.Failed = true
+		default: // waiting, running or completed
+			if early {
 				state.Early = true
 			} else {
-				state.Timeout, state.TimeoutSeries = true, max(state.TimeoutSeries, run.CompleteSeries, 1)
+				state.Timeout, state.TimeoutSeries = true, max(state.TimeoutSeries, read, 1)
 			}
 		}
 	}
-	return state, runs, nil
+	return state, nil
 }
+
+// partialRunNeverSentAfter: a run on a partial exam that is still waiting to
+// be sent after this long never was (longer than a dispatch claim lives,
+// repository.DispatchClaimLifetime): the reconciliation closes it.
+const partialRunNeverSentAfter = 15 * time.Minute
+
+// partialExamRunOrigin is the origin of a run on a partial exam in the AI
+// usage log and wherever the origin of a run is shown.
+const partialExamRunOrigin = "partial-exam"
 
 // startPartialRun sends a model on the complete series of an exam that is
 // not complete yet, when its facts allow it and the rule above is met. The
-// candidate stays queued: the run on the complete exam always follows.
-// Nothing here fails the candidate; an error is looked at again on the next
-// pass.
+// run is one of its own (entity.NewPartialExamRunID), with the one model: it
+// takes no place in the exam's study-wide run, which never waits for it and
+// is always made, on the complete exam, as a new job. The candidate stays
+// queued. Nothing here fails the candidate; an error is looked at again on
+// the next pass.
 //
 // closing: the candidate is about to be closed as failed (its retrieval
 // failed, or it waited the longest time allowed): no run on the complete
@@ -415,38 +653,79 @@ func (service *InferenceCommandService) startPartialRun(ctx context.Context, job
 	if decision.Reason == examUploadUnderWay || decision.Reason == examCannotVerify || len(facts.SeriesFacts) == 0 {
 		return false, nil
 	}
-	series := modelSeriesOf(facts, job)
+	modalities, oneModality := partialRunModalities(job, candidate)
+	if !oneModality {
+		return false, nil
+	}
+	series := modelSeriesOf(facts, modalities)
 	unchanged, err := service.PartialExamRuns.NotePartialExamProgress(ctx, candidate.TenantID, candidate.ID, job.ModelName, len(series.Complete))
 	if err != nil {
 		return false, err
 	}
-	state, _, err := service.partialExamStateOf(ctx, job, candidate)
+	state, err := service.partialExamStateOf(ctx, job, candidate)
 	if err != nil {
 		return false, err
 	}
 	state.Unchanged, state.Quiet = unchanged, facts.Stable && !facts.MovesActive && !series.Moving
 	state.Closing = closing
-	origin, minimum, ok := decidePartialRun(*rule, len(series.Complete), series.Announced, state)
+	reason, minimum, ok := decidePartialRun(*rule, len(series.Complete), series.Announced, state)
 	if !ok {
 		return false, nil
 	}
 	if busy, busyErr := service.viewerRunsModel(ctx, candidate, job.ModelName); busyErr != nil || busy {
 		return false, busyErr
 	}
-	plan, err := service.CreateAutomaticStudyProcessingRun(ctx, types.CreateStudyProcessingRun{
-		TenantID: candidate.TenantID, StudyInstanceUID: candidate.StudyInstanceUID, OnlyCandidateID: candidate.ID,
-	})
-	if errors.Is(err, errAutomaticProcessingSuppressedByCancellation) {
+	// A result of the model on the whole exam, or a run that will give one,
+	// is there: a run on a part of the exam adds nothing.
+	if whole, wholeErr := service.PartialExamRuns.WholeExamExecutionExists(ctx, candidate.TenantID, candidate.StudyInstanceUID, job.ModelName); wholeErr != nil || whole {
+		return false, wholeErr
+	}
+	// A user cancellation is respected, as by the study-wide run.
+	latest, latestErr := service.InferenceProcessingRunRepositoryInterface.SelectLatestStudyWideProcessingRun(ctx, candidate.TenantID, candidate.StudyInstanceUID)
+	if latestErr == nil && latest.IsUserCancelled() {
 		return false, nil
 	}
+	if latestErr != nil && latestErr.Error() != apiError.MissingRecord {
+		return false, latestErr
+	}
+	plannedModality := canonicalStudyServiceModality(job.DICOMModality)
+	if strings.EqualFold(strings.TrimSpace(job.DICOMModality), "PACS_QUERY") {
+		if plannedModality, err = resolveDispatchModality(job, candidate); err != nil {
+			return false, nil
+		}
+	}
+	runID, err := entity.NewPartialExamRunID()
 	if err != nil {
 		return false, err
 	}
-	execution, pending := pendingExecutionOf(plan, candidate, job)
-	if !pending {
-		// Another run of the exam is active and has no place for this one.
-		return false, nil
+	read, announced := len(series.Complete), series.Announced
+	// Written with the execution, in the transaction that creates it: a run
+	// on a part of the exam never exists without saying so.
+	coverage := entity.ExamCoverage{Kind: entity.ExamCoveragePartial, SeriesRead: &read, SeriesAnnounced: &announced, Reason: reason}
+	plan, err := service.InferenceProcessingRunRepositoryInterface.CreateProcessingRunPlan(ctx, repositoryTypes.CreateInferenceIngestionProcessingRunPlan{
+		Run: repositoryTypes.CreateInferenceIngestionProcessingRun{
+			ID: runID, TenantID: candidate.TenantID, StudyInstanceUID: candidate.StudyInstanceUID,
+			RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto,
+			Phase:      entity.InferenceIngestionProcessingRunPhaseQueued,
+			RunOrigin:  partialExamRunOrigin,
+		},
+		Executions: []repositoryTypes.CreateInferenceIngestionProcessingExecution{{
+			ID: generateID(), CandidateID: candidate.ID, ModelName: strings.TrimSpace(job.ModelName),
+			ModelVersion: nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
+			Modality:     nonEmptyStringPointer(plannedModality),
+			ExamCoverage: &coverage,
+		}},
+	})
+	if err != nil {
+		if code := err.Error(); code == apiError.DuplicateRecord || code == apiError.RunAlreadyActive {
+			return false, nil // the model is running on the exam
+		}
+		return false, err
 	}
+	if !plan.Created || len(plan.Executions) != 1 || plan.Run.ID != runID {
+		return false, errors.New(apiError.DatabaseError)
+	}
+	execution := plan.Executions[0]
 	claim := repositoryTypes.ClaimExecutionForDispatch{
 		TenantID: candidate.TenantID, StudyInstanceUID: candidate.StudyInstanceUID,
 		ProcessingRunID: plan.Run.ID, CandidateID: candidate.ID, ModelName: job.ModelName,
@@ -461,146 +740,71 @@ func (service *InferenceCommandService) startPartialRun(ctx context.Context, job
 	}()
 	if err = service.claimExecutionForDispatch(ctx, claim); err != nil {
 		if code := err.Error(); code == apiError.RunAlreadyActive || code == apiError.DuplicateRecord || code == apiError.DispatchUnderWay {
-			return false, nil // the viewer runs the model, or another pass is sending this run
+			return false, nil // the viewer runs the model: the execution is closed by the reconciliation
 		}
 		return false, err
 	}
-	record := repositoryTypes.PartialExamRun{
-		TenantID: candidate.TenantID, StudyInstanceUID: candidate.StudyInstanceUID, ProcessingRunID: plan.Run.ID,
-		CandidateID: candidate.ID, ModelName: job.ModelName, Origin: origin, State: repositoryTypes.PartialExamStateClaimed,
-		CompleteSeries: len(series.Complete), AnnouncedSeries: series.Announced, MinimumSeries: minimum,
-	}
-	if err = service.PartialExamRuns.RecordPartialExamRun(ctx, record); err != nil {
-		service.finishDispatchClaim(key, false)
-		return false, err
-	}
 	log.Printf("[Partial exam] %s run on an exam that is not complete candidate_id=%s study=%s model=%s complete_series=%d announced_series=%d minimum=%d processing_run_id=%s",
-		origin, candidate.ID, logredact.UID(candidate.StudyInstanceUID), job.ModelName, len(series.Complete), series.Announced, minimum, plan.Run.ID)
+		reason, candidate.ID, logredact.UID(candidate.StudyInstanceUID), job.ModelName, read, announced, minimum, plan.Run.ID)
 	selection := dispatchSelection{PartialExam: &types.PartialExamDispatch{
 		SeriesInstanceUIDs: series.Complete, MinimumEligibleViews: minimum, EligibleViews: rule.EligibleViews,
 	}}
 	handedOver = true
 	go func() {
 		defer liveStudyServiceDispatches.end(key)
-		sent, dispatchErr := service.runStudyServiceDispatch(job, candidate, plan.Run.ID, execution.ID, execution.ID, types.DispatchStudyIntentManualReprocess, selection)
+		// Sent as the run of its own execution: study-service answers with
+		// that job or with none. What became of the run is on its
+		// execution: nothing else is kept of it.
+		sent, _ := service.runStudyServiceDispatch(job, candidate, plan.Run.ID, execution.ID, execution.ID, types.DispatchStudyIntentManualReprocess, selection)
 		service.finishDispatchClaim(key, sent)
-		// Sent: the record stands. Not sent with an error: kept as failed,
-		// so that the same run is not tried at every pass. Not sent because
-		// the execution was no longer waiting (cancelled): no record.
-		next := repositoryTypes.PartialExamStateSent
-		switch {
-		case sent:
-		case dispatchErr != nil:
-			next = repositoryTypes.PartialExamStateFailed
-		default:
-			next = ""
-		}
-		stateCtx, cancel := context.WithTimeout(context.Background(), dispatchClaimTimeout)
-		defer cancel()
-		if stateErr := service.PartialExamRuns.SetPartialExamRunState(stateCtx, candidate.TenantID, plan.Run.ID, candidate.ID, job.ModelName, next); stateErr != nil {
-			log.Printf("[Partial exam] cannot record what became of the run processing_run_id=%s state=%q err=%v", plan.Run.ID, next, stateErr)
-		}
 	}()
 	return true, nil
 }
 
-// executionOf finds the execution of a candidate's model in a plan.
-func executionOf(plan types.CreateStudyProcessingRunResult, candidate entity.InferenceIngestionCandidate, job entity.InferenceIngestionJob) (entity.InferenceIngestionProcessingJob, bool) {
-	for _, execution := range plan.Executions {
-		if strings.TrimSpace(execution.CandidateID) == strings.TrimSpace(candidate.ID) &&
-			strings.TrimSpace(execution.ModelName) == strings.TrimSpace(job.ModelName) {
-			return execution, true
-		}
-	}
-	return entity.InferenceIngestionProcessingJob{}, false
-}
-
-// pendingExecutionOf is executionOf for an execution that was not sent.
-func pendingExecutionOf(plan types.CreateStudyProcessingRunResult, candidate entity.InferenceIngestionCandidate, job entity.InferenceIngestionJob) (entity.InferenceIngestionProcessingJob, bool) {
-	execution, planned := executionOf(plan, candidate, job)
-	return execution, planned && execution.Status == entity.InferenceIngestionProcessingJobStatusPending && !execution.HasStudyServiceJob()
-}
-
-// partialRunHoldsTheExam tells, for a candidate whose exam is now complete,
-// whether its run on the complete exam must wait: a run on the partial exam
-// is still in the active run of the exam, which has one place for the
-// model. The run on the complete exam is always made, whatever the partial
-// runs were (sent, failed, deferred, cancelled, on the same series or not):
-// it alone reads every series, counted or not, and plans the procedure
-// phases.
-//
-// A run on the partial exam that was claimed and never sent (the process
-// stopped) holds nothing: its record is removed, and the execution it left
-// waiting is sent as the run on the complete exam.
-func (service *InferenceCommandService) partialRunHoldsTheExam(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) (bool, error) {
-	if !partialExamEnabled() || service.PartialExamRuns == nil {
-		return false, nil
-	}
-	runs, err := service.PartialExamRuns.ListPartialExamRuns(ctx, candidate.TenantID, candidate.ID, job.ModelName)
-	if err != nil && err.Error() != apiError.MissingRecord {
-		return false, err
-	}
-	if len(runs) == 0 {
-		return false, nil
-	}
-	active, err := service.InferenceProcessingRunRepositoryInterface.SelectActiveProcessingRun(ctx, candidate.TenantID, candidate.StudyInstanceUID)
-	if err != nil {
-		if err.Error() == apiError.MissingRecord {
-			return false, nil
-		}
-		return false, err
-	}
-	for _, run := range runs {
-		if run.ProcessingRunID != active.ID {
-			continue
-		}
-		pending := run.ExecutionStatus == string(entity.InferenceIngestionProcessingJobStatusPending)
-		if pending && (run.Abandoned || run.State == repositoryTypes.PartialExamStateFailed) {
-			return false, service.PartialExamRuns.SetPartialExamRunState(ctx, candidate.TenantID, run.ProcessingRunID, candidate.ID, job.ModelName, "")
-		}
-		return true, nil
-	}
-	return false, nil
-}
-
 // partialResultNote is added to the error of a candidate that is closed
-// because its exam never became complete, when a run on the partial exam
-// gave a result: the work list then shows a result next to a failed
-// retrieval, and this says how the two go together.
+// because its exam never became complete, when the model ran, or is
+// running, on the part of the exam that is stored: the work list then shows
+// a result next to a failed retrieval, and this says how the two go
+// together. It says that a result exists only of a run that gave one.
 func (service *InferenceCommandService) partialResultNote(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) string {
 	if !partialExamEnabled() || service.PartialExamRuns == nil {
 		return ""
 	}
-	runs, err := service.PartialExamRuns.ListPartialExamRuns(ctx, candidate.TenantID, candidate.ID, job.ModelName)
+	executions, err := service.PartialExamRuns.ListPartialExamExecutions(ctx, candidate.TenantID, candidate.ID, job.ModelName)
 	if err != nil {
 		return ""
 	}
-	note := ""
-	for _, run := range runs {
-		if run.State != repositoryTypes.PartialExamStateSent && (run.State != repositoryTypes.PartialExamStateClaimed || run.Abandoned) {
+	completed, started := "", ""
+	for _, execution := range executions {
+		coverage := execution.ExamCoverage
+		if coverage == nil || coverage.Kind != entity.ExamCoveragePartial || coverage.SeriesRead == nil || coverage.SeriesAnnounced == nil {
 			continue
 		}
-		switch entity.InferenceIngestionProcessingJobStatus(run.ExecutionStatus) {
-		case entity.InferenceIngestionProcessingJobStatusFailed, entity.InferenceIngestionProcessingJobStatusSkipped,
-			entity.InferenceIngestionProcessingJobStatusCancelled:
-			continue
+		switch entity.InferenceIngestionProcessingJobStatus(execution.Status) {
+		case entity.InferenceIngestionProcessingJobStatusCompleted:
+			completed = fmt.Sprintf(" %s ran on the part of the exam that is stored (%d of %d series): its result is provisional.",
+				job.ModelName, *coverage.SeriesRead, *coverage.SeriesAnnounced)
+		case entity.InferenceIngestionProcessingJobStatusPending, entity.InferenceIngestionProcessingJobStatusQueued,
+			entity.InferenceIngestionProcessingJobStatusRunning:
+			started = fmt.Sprintf(" A run of %s on the part of the exam that is stored (%d of %d series) was started: its result, if it gives one, is provisional.",
+				job.ModelName, *coverage.SeriesRead, *coverage.SeriesAnnounced)
 		}
-		note = fmt.Sprintf(" %s ran on the part of the exam that is stored (%d of %d series): its result is based on a partial exam.",
-			job.ModelName, run.CompleteSeries, run.AnnouncedSeries)
 	}
-	return note
+	// Both are said when both are so: a result exists, and another run was started.
+	return completed + started
 }
 
 // viewerPartialExam decides a viewer run without picked series on an exam
 // that was found not complete. nowComplete: the exam became complete since
-// (the last image landed between the two looks): the run goes on as a run
-// on the whole exam. Otherwise nil and no error: the model has no rule, or
-// the exam is not one a partial run reads (an upload under way, an exam
-// that cannot be compared with its PACS): the run is refused as for any
-// model. With a rule: the series to send, or a refusal that says how many
-// wholly stored series the model needs and how many there are. job names
-// the one modality the run is for. The timeout does not apply to a run a
-// user asks.
+// (the last image landed between the two looks), or every series of the
+// run's modality is wholly stored and what is missing is of another one:
+// the run goes on as a run on the whole exam. Otherwise nil and no error:
+// the model has no rule, or the exam is not one a partial run reads (an
+// upload under way, an exam that cannot be compared with its PACS): the run
+// is refused as for any model. With a rule: the series to send, or a
+// refusal that says how many wholly stored series the model needs and how
+// many there are. job names the one modality the run is for. The timeout
+// does not apply to a run a user asks.
 func (service *InferenceCommandService) viewerPartialExam(ctx context.Context, tenantID, studyInstanceUID string, job entity.InferenceIngestionJob) (partial *types.PartialExamDispatch, counts modelSeries, nowComplete bool, err error) {
 	rule := service.partialExamRuleOf(ctx, job)
 	if rule == nil {
@@ -620,7 +824,10 @@ func (service *InferenceCommandService) viewerPartialExam(ctx context.Context, t
 	if decision.Reason == examUploadUnderWay || decision.Reason == examCannotVerify || len(facts.SeriesFacts) == 0 {
 		return nil, counts, false, nil
 	}
-	counts = modelSeriesOf(facts, job)
+	counts = modelSeriesOf(facts, []string(job.Modalities))
+	if len(counts.Complete) > 0 && len(counts.Complete) >= counts.Announced && !counts.Moving {
+		return nil, counts, true, nil
+	}
 	if len(counts.Complete) < rule.MinimumSeries {
 		log.Printf("[Partial exam] viewer run refused: %d wholly stored series of the %d the model needs study=%s model=%s",
 			len(counts.Complete), rule.MinimumSeries, logredact.UID(studyInstanceUID), job.ModelName)
@@ -631,23 +838,46 @@ func (service *InferenceCommandService) viewerPartialExam(ctx context.Context, t
 	}, counts, false, nil
 }
 
-// deferredPartialRun tells whether a transition is that of an automatic run
-// on a partial exam that study-service did not start for want of views.
-func (service *InferenceCommandService) deferredPartialRun(ctx context.Context, transition repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult) bool {
+// worklistExamCoverage is what the live work list event says of the result
+// its row then shows: the coverage of the execution of a run on a part of
+// the exam, and of any execution that has completed. An execution that has
+// no result yet says nothing of one.
+func worklistExamCoverage(run entity.InferenceIngestionProcessingRun, execution entity.InferenceIngestionProcessingJob) *entity.ExamCoverage {
+	if run.IsPartialExam() || execution.Status == entity.InferenceIngestionProcessingJobStatusCompleted {
+		return execution.ExamCoverage
+	}
+	return nil
+}
+
+// partialRunIsAnnounced tells what the work list hears of a transition of
+// a run on a part of an exam. publish: the event goes out. It does not when
+// the exam has its study-wide run: the row of the exam is that run's, and a
+// result on the whole exam, or the run that will give it, is never replaced
+// by one on a part of it. Nor does a run that study-service did not start
+// replace an earlier result on a part of the exam. notify: people are told
+// (bell, toast): not of a run that study-service did not start.
+func (service *InferenceCommandService) partialRunIsAnnounced(ctx context.Context, transition repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult) (publish, notify bool) {
+	_, err := service.InferenceProcessingRunRepositoryInterface.SelectLatestStudyWideProcessingRun(ctx, transition.Run.TenantID, transition.Run.StudyInstanceUID)
+	if err == nil || err.Error() != apiError.MissingRecord {
+		return false, false // the exam has its study-wide run, or that cannot be known
+	}
 	execution := transition.Execution
-	if !partialExamEnabled() || service.PartialExamRuns == nil || !types.IsAutomaticWorklistTrigger(transition.Run.RunTrigger) ||
-		execution.Status != entity.InferenceIngestionProcessingJobStatusSkipped || execution.SkipReasonCode == nil ||
-		*execution.SkipReasonCode != entity.InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet {
-		return false
+	deferred := execution.Status == entity.InferenceIngestionProcessingJobStatusSkipped && execution.SkipReasonCode != nil &&
+		*execution.SkipReasonCode == entity.InferenceIngestionProcessingJobSkipReasonPrerequisiteNotMet
+	if !deferred {
+		return true, true
 	}
-	runs, err := service.PartialExamRuns.ListPartialExamRuns(ctx, transition.Run.TenantID, strings.TrimSpace(execution.CandidateID), execution.ModelName)
+	if service.PartialExamRuns == nil {
+		return true, false
+	}
+	others, err := service.PartialExamRuns.ListPartialExamExecutions(ctx, transition.Run.TenantID, strings.TrimSpace(execution.CandidateID), execution.ModelName)
 	if err != nil {
-		return false
+		return false, false
 	}
-	for _, run := range runs {
-		if run.ProcessingRunID == transition.Run.ID {
-			return true
+	for _, other := range others {
+		if other.ExecutionID != execution.ID && other.Status == string(entity.InferenceIngestionProcessingJobStatusCompleted) {
+			return false, false
 		}
 	}
-	return false
+	return true, false
 }

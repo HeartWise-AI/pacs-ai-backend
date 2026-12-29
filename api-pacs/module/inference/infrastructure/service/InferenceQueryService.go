@@ -35,11 +35,6 @@ type InferenceQueryService struct {
 	application.ProcessingResultProviderInterface
 	// StudyResultsProvider reads study-service latest results for the viewer.
 	StudyResultsProvider application.StudyResultsProviderInterface
-	// PartialExamMarks reads which results are based on a partial exam
-	// (partial_exam.go). Nil shows no mark.
-	PartialExamMarks interface {
-		ListPartialExamMarks(ctx context.Context, tenantID string, studyInstanceUIDs []string) ([]repositoryTypes.PartialExamMark, error)
-	}
 	// RunPhaseSuggestions lists the phases a model's run can be declared with
 	// (series picker). Nil answers that route with unavailable.
 	RunPhaseSuggestions application.RunPhaseSuggestionProviderInterface
@@ -656,22 +651,13 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Conte
 		PrivateFrom:       privateFrom(ctx, service.ResultVisibility),
 		Limit:             limit,
 		Offset:            data.Offset,
-		// Only with the switch on: it reads the tables of migration 000035.
-		WithoutDeferredPartialRuns: service.PartialExamMarks != nil && partialExamEnabled(),
+		// Only while runs on a partial exam are enabled: it reads migration 000035.
+		WithExamCoverage: partialExamEnabled(),
 	})
 	if err != nil {
 		return types.WorklistStudyStatusPage{}, err
 	}
 
-	// The exams that show a result based on a partial exam (partial_exam.go).
-	listed := make([]string, 0, len(repositoryPage.Studies))
-	for _, status := range repositoryPage.Studies {
-		listed = append(listed, status.StudyInstanceUID)
-	}
-	partial := map[string]bool{}
-	for _, mark := range service.partialExamMarks(ctx, strings.TrimSpace(data.TenantID), listed) {
-		partial[mark.StudyInstanceUID] = true
-	}
 	studies := make([]types.WorklistStudyStatus, 0, len(repositoryPage.Studies))
 	for _, status := range repositoryPage.Studies {
 		attentionReasons := status.AttentionReasons
@@ -680,7 +666,7 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Conte
 		}
 
 		studies = append(studies, types.WorklistStudyStatus{
-			PartialExam:       partial[status.StudyInstanceUID],
+			ExamCoverage:      status.ExamCoverage,
 			StudyInstanceUID:  status.StudyInstanceUID,
 			IngestionStatus:   status.IngestionStatus,
 			RetrievalState:    status.RetrievalState,
@@ -787,12 +773,9 @@ func (service *InferenceQueryService) GetStudyProcessingRunHistory(ctx context.C
 		executionsByRunID[*execution.ProcessingRunID] = append(executionsByRunID[*execution.ProcessingRunID], execution)
 	}
 
-	partial := service.partialExamResults(ctx, tenantID, studyInstanceUID)
 	runs := make([]types.ProcessingRunDetail, 0, len(repositoryPage.Runs))
 	for _, run := range repositoryPage.Runs {
-		detail := buildProcessingRunDetail(run, executionsByRunID[run.ID])
-		detail.PartialExam = partial[run.ID]
-		runs = append(runs, detail)
+		runs = append(runs, buildProcessingRunDetail(run, executionsByRunID[run.ID]))
 	}
 
 	return types.StudyProcessingRunHistoryPage{
@@ -826,39 +809,8 @@ func (service *InferenceQueryService) GetProcessingRunDetail(ctx context.Context
 	}
 
 	detail := buildProcessingRunDetail(run, executions)
-	detail.PartialExam = service.partialExamResults(ctx, tenantID, run.StudyInstanceUID)[run.ID]
 	service.describeStudyGrowingWait(run, executions, &detail)
 	return detail, nil
-}
-
-// partialExamResults returns, by run, the models whose result is based on
-// a partial exam (partial_exam.go). Read only with the exam gate on; a
-// failure to read it hides the mark, it does not fail the page.
-func (service *InferenceQueryService) partialExamResults(ctx context.Context, tenantID, studyInstanceUID string) map[string][]types.PartialExamResult {
-	results := map[string][]types.PartialExamResult{}
-	for _, mark := range service.partialExamMarks(ctx, tenantID, []string{studyInstanceUID}) {
-		results[mark.ProcessingRunID] = append(results[mark.ProcessingRunID], types.PartialExamResult{
-			ModelName: mark.ModelName, Stage: mark.Origin, CompleteSeries: mark.CompleteSeries,
-			AnnouncedSeries: mark.AnnouncedSeries, MinimumSeries: mark.MinimumSeries,
-		})
-	}
-	return results
-}
-
-// partialExamMarks reads the marks of some studies; none with the switch
-// off, and none when they cannot be read (logged).
-func (service *InferenceQueryService) partialExamMarks(ctx context.Context, tenantID string, studyInstanceUIDs []string) []repositoryTypes.PartialExamMark {
-	if service.PartialExamMarks == nil || !partialExamEnabled() || len(studyInstanceUIDs) == 0 {
-		return nil
-	}
-	marks, err := service.PartialExamMarks.ListPartialExamMarks(ctx, tenantID, studyInstanceUIDs)
-	if err != nil {
-		if err.Error() != apiError.MissingRecord {
-			log.Printf("[Partial exam] cannot read which results are based on a partial exam studies=%d err=%v", len(studyInstanceUIDs), err)
-		}
-		return nil
-	}
-	return marks
 }
 
 // GetProcessingRunExecutionResult returns an opaque result only after local
@@ -936,6 +888,7 @@ func (service *InferenceQueryService) processingRunExecutionResult(ctx context.C
 		Result:           append(json.RawMessage(nil), job.ResultJSON...),
 		SelectedViews:    normalizeSelectedViews(job.SelectedViews),
 		RunPhase:         resultRunPhase(execution, job.StudyServiceJob),
+		ExamCoverage:     entity.ShownExamCoverage(execution.ExamCoverage, job.ExamCoverage),
 	}, currentName, nil
 }
 
@@ -1006,6 +959,9 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			StartedAt:    execution.StartedAt,
 			CompletedAt:  execution.CompletedAt,
 			UpdatedAt:    execution.UpdatedAt,
+			// As stored on the execution before it was sent: no other
+			// record says whether its result is final.
+			ExamCoverage: execution.ExamCoverage,
 		})
 	}
 

@@ -120,6 +120,7 @@ func (service *StudyServiceDispatcher) BuildDispatchStudyRequest(ctx context.Con
 		SeriesInstanceUIDs:    append([]string(nil), data.SeriesInstanceUIDs...),
 		DeclaredRunPhase:      serviceTypes.DeclaredRunPhase{RunPhase: strings.TrimSpace(data.RunPhase)},
 		PartialExam:           data.PartialExam,
+		ExamCoverage:          examCoverageWire(data.ExamCoverage),
 	}, nil
 }
 

@@ -2,94 +2,128 @@ package repository
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 
-	"github.com/lib/pq"
-
+	apiError "api-pacs/internal/errors"
+	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/repository/types"
 )
 
 // The runs of a model on an exam that is not wholly stored yet
-// (service/partial_exam.go; migration 000035). These tables are read and
-// written only with the partial-exam switch on.
+// (service/partial_exam.go; migration 000035). What such a run was sent is
+// kept on its execution (exam_coverage), written before it is sent and
+// never changed: nothing here is a record beside the execution.
 
-// RecordPartialExamRun stores, or replaces, the record of a run that is
-// about to be sent on a partial exam.
-func (repository *InferenceProcessingRunRepository) RecordPartialExamRun(ctx context.Context, run types.PartialExamRun) error {
-	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
-	if err != nil {
-		return processingRunError(err)
-	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `
-		INSERT INTO ingestion_partial_exam_runs (
-			tenant_id, study_instance_uid, processing_run_id, candidate_id, model_name,
-			origin, state, complete_series, announced_series, minimum_series, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, CURRENT_TIMESTAMP)
-		ON CONFLICT (processing_run_id, candidate_id, model_name) DO UPDATE
-		SET origin = EXCLUDED.origin, state = EXCLUDED.state, complete_series = EXCLUDED.complete_series,
-		    announced_series = EXCLUDED.announced_series, minimum_series = EXCLUDED.minimum_series,
-		    created_at = CURRENT_TIMESTAMP
-	`, run.TenantID, run.StudyInstanceUID, run.ProcessingRunID, run.CandidateID, run.ModelName,
-		run.Origin, run.State, run.CompleteSeries, run.AnnouncedSeries, run.MinimumSeries); err != nil {
-		return processingRunError(err)
-	}
-	return processingRunError(tx.Commit())
-}
-
-// SetPartialExamRunState moves the record of a run to a state; an empty
-// state removes the record (the run is no longer one on a partial exam).
-func (repository *InferenceProcessingRunRepository) SetPartialExamRunState(ctx context.Context, tenantID, processingRunID, candidateID, modelName, state string) error {
-	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
-	if err != nil {
-		return processingRunError(err)
-	}
-	defer tx.Rollback()
-	if state == "" {
-		_, err = tx.ExecContext(ctx, `
-			DELETE FROM ingestion_partial_exam_runs
-			WHERE tenant_id = $1 AND processing_run_id = $2 AND candidate_id = $3 AND model_name = $4
-		`, tenantID, processingRunID, candidateID, modelName)
-	} else {
-		_, err = tx.ExecContext(ctx, `
-			UPDATE ingestion_partial_exam_runs SET state = $5
-			WHERE tenant_id = $1 AND processing_run_id = $2 AND candidate_id = $3 AND model_name = $4
-		`, tenantID, processingRunID, candidateID, modelName, state)
-	}
-	if err != nil {
-		return processingRunError(err)
-	}
-	return processingRunError(tx.Commit())
-}
-
-// ListPartialExamRuns returns the records of a candidate's model, oldest
-// first, each with the status of its execution. Abandoned: the record was
-// never moved on from 'claimed' within the claim lifetime (the process
-// stopped before the run was sent).
-func (repository *InferenceProcessingRunRepository) ListPartialExamRuns(ctx context.Context, tenantID, candidateID, modelName string) ([]types.PartialExamRun, error) {
+// TakeExecutionExamCoverage gives an execution that is about to be sent its
+// coverage, once: the proposed one replaces the unknown coverage the
+// execution was born with (and no coverage at all, when fillEmpty: the
+// execution was created before runs on a partial exam were enabled). A
+// coverage that was already taken stays, and is the one returned: what a
+// run was sent is said once. Nil: the execution has none and none was
+// given (created and sent with the feature off).
+func (repository *InferenceProcessingRunRepository) TakeExecutionExamCoverage(
+	ctx context.Context, tenantID, processingRunID, candidateID, modelName string, proposed entity.ExamCoverage, fillEmpty bool,
+) (*entity.ExamCoverage, error) {
 	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
 	if err != nil {
 		return nil, processingRunError(err)
 	}
 	defer tx.Rollback()
-	runs := []types.PartialExamRun{}
-	err = tx.SelectContext(ctx, &runs, `
-		SELECT partial.tenant_id, partial.study_instance_uid, partial.processing_run_id, partial.candidate_id,
-		       partial.model_name, partial.origin, partial.state, partial.complete_series,
-		       partial.announced_series, partial.minimum_series,
-		       (partial.state = 'claimed' AND partial.created_at < CURRENT_TIMESTAMP - make_interval(secs => $4)) AS abandoned,
-		       COALESCE(CAST(jobs.status AS text), '') AS execution_status,
-		       COALESCE(jobs.skip_reason_code, '') AS skip_reason_code
-		FROM ingestion_partial_exam_runs partial
-		LEFT JOIN ingestion_processing_jobs jobs
-		  ON jobs.processing_run_id = partial.processing_run_id AND jobs.candidate_id = partial.candidate_id
-		 AND jobs.model_name = partial.model_name AND jobs.tenant_id = partial.tenant_id
-		 AND jobs.procedure_phase = 'diagnostic'
-		WHERE partial.tenant_id = $1 AND partial.candidate_id = $2 AND partial.model_name = $3
-		ORDER BY partial.created_at, partial.processing_run_id
-	`, tenantID, candidateID, modelName, dispatchClaimLifetimeSeconds)
-	return runs, processingRunError(err)
+	var stored struct {
+		ExamCoverage *entity.ExamCoverage `db:"exam_coverage"`
+	}
+	err = tx.GetContext(ctx, &stored, `
+		UPDATE ingestion_processing_jobs
+		SET exam_coverage = CASE
+			WHEN exam_coverage->>'reason' = 'unknown' OR (exam_coverage IS NULL AND $6)
+			THEN CAST($5 AS jsonb) ELSE exam_coverage END
+		WHERE tenant_id = $1 AND processing_run_id = $2 AND candidate_id = $3 AND model_name = $4
+		RETURNING exam_coverage
+	`, tenantID, processingRunID, candidateID, modelName, proposed, fillEmpty)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errors.New(apiError.MissingRecord)
+	}
+	if err != nil {
+		return nil, processingRunError(err)
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, processingRunError(err)
+	}
+	return stored.ExamCoverage, nil
 }
+
+// ListPartialExamExecutions returns the executions of a candidate's model
+// in runs on a partial exam, oldest first: what was tried on the exam before
+// it was complete, and what became of each try.
+func (repository *InferenceProcessingRunRepository) ListPartialExamExecutions(ctx context.Context, tenantID, candidateID, modelName string) ([]types.PartialExamExecution, error) {
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return nil, processingRunError(err)
+	}
+	defer tx.Rollback()
+	executions := []types.PartialExamExecution{}
+	err = tx.SelectContext(ctx, &executions, `
+		SELECT jobs.id AS execution_id, jobs.processing_run_id, jobs.exam_coverage,
+		       CAST(jobs.status AS text) AS status,
+		       COALESCE(jobs.skip_reason_code, '') AS skip_reason_code,
+		       (jobs.study_service_job_id IS NOT NULL) AS sent
+		FROM ingestion_processing_jobs jobs
+		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id AND runs.tenant_id = jobs.tenant_id
+		WHERE jobs.tenant_id = $1 AND jobs.candidate_id = $2 AND jobs.model_name = $3
+		  AND runs.id LIKE 'partial-exam-%'
+		ORDER BY runs.run_number, jobs.created_at, jobs.id
+	`, tenantID, candidateID, modelName)
+	return executions, processingRunError(err)
+}
+
+// WholeExamExecutionExists reports whether the model has, on the exam, an
+// execution that is not one on a part of it and is waiting, running or
+// completed (one that waits has not taken its coverage yet): a run on a
+// part of the exam then adds nothing.
+func (repository *InferenceProcessingRunRepository) WholeExamExecutionExists(ctx context.Context, tenantID, studyInstanceUID, modelName string) (bool, error) {
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return false, processingRunError(err)
+	}
+	defer tx.Rollback()
+	var found int
+	err = tx.GetContext(ctx, &found, `
+		SELECT COUNT(*) FROM ingestion_processing_jobs jobs
+		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id AND runs.tenant_id = jobs.tenant_id
+		WHERE jobs.tenant_id = $1 AND runs.study_instance_uid = $2 AND jobs.model_name = $3
+		  AND jobs.procedure_phase = 'diagnostic'
+		  AND runs.id NOT LIKE 'partial-exam-%'
+		  AND (jobs.exam_coverage IS NULL OR jobs.exam_coverage->>'kind' = 'whole'
+		       OR jobs.exam_coverage->>'reason' = 'unknown')
+		  AND CAST(jobs.status AS text) IN ('pending', 'queued', 'running', 'completed')
+	`, tenantID, studyInstanceUID, modelName)
+	return found > 0, processingRunError(err)
+}
+
+// PartialExamJobIDs returns the study-service jobs of the model's runs on a
+// part of the exam: the run on the whole exam is never one of them.
+func (repository *InferenceProcessingRunRepository) PartialExamJobIDs(ctx context.Context, tenantID, studyInstanceUID, modelName string) ([]string, error) {
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return nil, processingRunError(err)
+	}
+	defer tx.Rollback()
+	jobIDs := []string{}
+	err = tx.SelectContext(ctx, &jobIDs, `
+		SELECT jobs.study_service_job_id FROM ingestion_processing_jobs jobs
+		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id AND runs.tenant_id = jobs.tenant_id
+		WHERE jobs.tenant_id = $1 AND runs.study_instance_uid = $2 AND jobs.model_name = $3
+		  AND jobs.study_service_job_id IS NOT NULL
+		  AND jobs.exam_coverage IS NOT NULL AND jobs.exam_coverage->>'kind' IS DISTINCT FROM 'whole'
+	`, tenantID, studyInstanceUID, modelName)
+	return jobIDs, processingRunError(err)
+}
+
+// partialExamProgressRetentionDays is how long the clock of a candidate is
+// kept after it last moved: well past the time a retrieval may stay open.
+const partialExamProgressRetentionDays = 60
 
 // NotePartialExamProgress records how many series of a candidate's exam are
 // wholly stored and returns for how long that number has not changed, on
@@ -112,13 +146,17 @@ func (repository *InferenceProcessingRunRepository) NotePartialExamProgress(ctx 
 	`, tenantID, candidateID, modelName, completeSeries); err != nil {
 		return 0, processingRunError(err)
 	}
-	// The clock of a candidate that was closed long ago is of no use. The
-	// records of the runs are kept: they say which results are based on a
-	// partial exam.
+	// The clock of a candidate that was closed long ago is of no use:
+	// removed here by age (indexed), a few at a time, as the dispatch
+	// claims are.
 	if _, err = tx.ExecContext(ctx, `
 		DELETE FROM ingestion_partial_exam_progress
-		WHERE changed_at < CURRENT_TIMESTAMP - make_interval(days => $1)
-	`, dispatchClaimRetentionDays); err != nil {
+		WHERE (candidate_id, model_name) IN (
+			SELECT candidate_id, model_name FROM ingestion_partial_exam_progress
+			WHERE changed_at < CURRENT_TIMESTAMP - make_interval(days => $1)
+			LIMIT 200
+			FOR UPDATE SKIP LOCKED)
+	`, partialExamProgressRetentionDays); err != nil {
 		return 0, processingRunError(err)
 	}
 	if err = tx.Commit(); err != nil {
@@ -127,48 +165,46 @@ func (repository *InferenceProcessingRunRepository) NotePartialExamProgress(ctx 
 	return time.Duration(unchangedSeconds * float64(time.Second)), nil
 }
 
-// ListPartialExamMarks returns, for the studies given, the runs whose
-// result is based on a partial exam and still stands as the model's result:
-// the run was sent, its execution completed, and no later run of the exam
-// that was not itself on a partial exam has a completed execution of the
-// model. A run on the whole exam that is waiting, running, failed or
-// cancelled changes nothing: the mark goes when a whole-exam result exists.
-// A run a user asked from the viewer may be on series they picked: it is
-// not taken for the whole exam (the automatic run on it always follows).
-func (repository *InferenceProcessingRunRepository) ListPartialExamMarks(ctx context.Context, tenantID string, studyInstanceUIDs []string) ([]types.PartialExamMark, error) {
+// SavePartialExamRule keeps the partial_exam block of a model's facts, as
+// read from its container: the rule is then known while the container
+// sleeps, and after a restart of api-pacs. One row per container.
+func (repository *InferenceProcessingRunRepository) SavePartialExamRule(ctx context.Context, containerID, modelVersion string, block []byte) error {
 	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
 	if err != nil {
-		return nil, processingRunError(err)
+		return processingRunError(err)
 	}
 	defer tx.Rollback()
-	marks := []types.PartialExamMark{}
-	err = tx.SelectContext(ctx, &marks, `
-		SELECT partial.study_instance_uid, partial.processing_run_id, partial.candidate_id, partial.model_name,
-		       partial.origin, partial.complete_series, partial.announced_series, partial.minimum_series
-		FROM ingestion_partial_exam_runs partial
-		JOIN ingestion_processing_runs runs
-		  ON runs.id = partial.processing_run_id AND runs.tenant_id = partial.tenant_id
-		JOIN ingestion_processing_jobs jobs
-		  ON jobs.processing_run_id = partial.processing_run_id AND jobs.candidate_id = partial.candidate_id
-		 AND jobs.model_name = partial.model_name AND jobs.tenant_id = partial.tenant_id
-		 AND jobs.procedure_phase = 'diagnostic'
-		WHERE partial.tenant_id = $1 AND partial.study_instance_uid = ANY($2)
-		  AND partial.state = 'sent' AND jobs.status = 'completed'
-		  AND NOT EXISTS (
-			SELECT 1 FROM ingestion_processing_jobs whole
-			JOIN ingestion_processing_runs later ON later.id = whole.processing_run_id
-			WHERE whole.tenant_id = partial.tenant_id AND later.tenant_id = partial.tenant_id
-			  AND later.study_instance_uid = partial.study_instance_uid
-			  AND later.run_number > runs.run_number
-			  AND later.run_trigger <> 'VIEWER_REQUEST'
-			  AND whole.model_name = partial.model_name
-			  AND whole.procedure_phase = 'diagnostic'
-			  AND whole.status = 'completed'
-			  AND NOT EXISTS (
-				SELECT 1 FROM ingestion_partial_exam_runs other
-				WHERE other.processing_run_id = whole.processing_run_id
-				  AND other.candidate_id = whole.candidate_id AND other.model_name = whole.model_name))
-		ORDER BY runs.run_number
-	`, tenantID, pq.Array(studyInstanceUIDs))
-	return marks, processingRunError(err)
+	if _, err = tx.ExecContext(ctx, `
+		INSERT INTO ingestion_partial_exam_rules (container_id, model_version, rule, read_at)
+		VALUES ($1, $2, CAST($3 AS jsonb), CURRENT_TIMESTAMP)
+		ON CONFLICT (container_id) DO UPDATE
+		SET model_version = EXCLUDED.model_version, rule = EXCLUDED.rule, read_at = CURRENT_TIMESTAMP
+	`, containerID, modelVersion, string(block)); err != nil {
+		return processingRunError(err)
+	}
+	return processingRunError(tx.Commit())
+}
+
+// LoadPartialExamRule returns the block kept of a container and the model
+// version it was read from; found is false when none was kept.
+func (repository *InferenceProcessingRunRepository) LoadPartialExamRule(ctx context.Context, containerID string) (modelVersion string, block []byte, found bool, err error) {
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return "", nil, false, processingRunError(err)
+	}
+	defer tx.Rollback()
+	var kept struct {
+		ModelVersion string `db:"model_version"`
+		Rule         string `db:"rule"`
+	}
+	err = tx.GetContext(ctx, &kept, `
+		SELECT model_version, CAST(rule AS text) AS rule FROM ingestion_partial_exam_rules WHERE container_id = $1
+	`, containerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil, false, nil
+	}
+	if err != nil {
+		return "", nil, false, processingRunError(err)
+	}
+	return kept.ModelVersion, []byte(kept.Rule), true, nil
 }

@@ -378,6 +378,14 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 				sameModelName(entry.info.ModelName, item.ModelName)
 		}
 
+		// What the run was sent of its exam: its execution here is the
+		// record, and what study-service says of the job is heard too.
+		_, coverageExecution := stored(result)
+		var executionCoverage *entity.ExamCoverage
+		if coverageExecution != nil {
+			executionCoverage = coverageExecution.ExamCoverage
+		}
+		item.ExamCoverage = entity.ShownExamCoverage(executionCoverage, result.SaidExamCoverage())
 		if run, execution := stored(result); run != nil {
 			item.RunID = &run.ID
 			trigger := run.RunTrigger
@@ -418,6 +426,21 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		// it lists without a phase.
 		said, _ := runPhaseOf(result)
 		result.RunPhase = phase
+		// The result to show among the model's completed runs of the phase
+		// (resultToShow): never one made on a part of the exam when one
+		// made on the whole of it is listed.
+		reportedModel, reportedModality := result.ModelName, result.Modality
+		result = shownAmongListedRuns(result, func(listed types.StudyServiceLatestResult) *entity.ExamCoverage {
+			listed.ModelName, listed.Modality = reportedModel, reportedModality
+			return join(listed).ExamCoverage
+		}, func(listed types.StudyServiceLatestResult) bool {
+			listed.ModelName, listed.Modality = reportedModel, reportedModality
+			if strings.TrimSpace(listed.RunPhase) == "" && types.PhasePlanPhase(listed.PhasePlan) == "" {
+				listed.RunPhase = said
+			}
+			listedPhase, listedConsistent := phaseOf(listed)
+			return listedPhase == phase && (allPhases || listedConsistent)
+		})
 		item := join(result)
 		// The runs of a result are those of its phase: one of another phase
 		// is left out before the list is cut, so it takes no run's place.
@@ -442,16 +465,6 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 			item.Runs = append(item.Runs, run)
 		}
 		response.Results = append(response.Results, item)
-	}
-	// A result of a run on a partial exam says so (partial_exam.go): such a
-	// run has one model, so the run names the result.
-	if marks := service.partialExamResults(ctx, tenantID, studyInstanceUID); len(marks) > 0 {
-		for index := range response.Results {
-			if runID := trimmedPointerValue(response.Results[index].RunID); runID != "" && len(marks[runID]) > 0 {
-				mark := marks[runID][0]
-				response.Results[index].PartialExam = &mark
-			}
-		}
 	}
 	return response, nil
 }
@@ -664,6 +677,7 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 		CompletedAt:       job.CompletedAt,
 		Result:            append(json.RawMessage(nil), job.ResultJSON...),
 		Diagnostic:        job.Diagnostic(),
+		ExamCoverage:      entity.ShownExamCoverage(nil, job.ExamCoverage),
 	}, nil
 }
 
