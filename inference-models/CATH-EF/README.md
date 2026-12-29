@@ -1,8 +1,12 @@
 > **Deprecated since 2026-12-29: use [CathEF-CLIP](../CathEF-CLIP/README.md).**
-> CathEF (this folder, `CATH-EF`) is kept so that results already stored stay readable and reproducible. Do not deploy
-> it on a new site, do not link it to an ingestion job and do not publish a new image: `scripts/release-model.py`
-> refuses it unless `--allow-deprecated` is given. The owner confirmed on 2026-12-29 that 1.6.0 to 1.6.4 are
-> equivalent. `data/model_info.json` carries the `deprecated` entry.
+> CathEF (this folder, `CATH-EF`) is kept so that results already stored stay readable. Do not deploy it on a new
+> site, do not link it to an ingestion job and do not publish a new image. `scripts/deploy-model.sh` refuses it unless
+> `--allow-deprecated` is given, and `--all` skips it. `scripts/release-model.py` and the "Publish inference model
+> image" workflow do not publish it at all: it is deprecated and it has no `provenance`. CathEF-CLIP is another model
+> (other architecture, one LVEF for the study): its numbers are not those of CathEF. `data/model_info.json` carries the
+> `deprecated` entry.
+
+The commands below are kept for the record of how the legacy image was built. They are not to be used for a new image.
 
 To build the docker image and push it to the docker hub, run the following command:
 

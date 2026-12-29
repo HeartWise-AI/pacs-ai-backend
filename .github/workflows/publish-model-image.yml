@@ -65,7 +65,7 @@ jobs:
             echo "RELEASE_EVIDENCE=$RUNNER_TEMP/model-release-evidence.json"
           } >> "$GITHUB_ENV"
 
-      - name: Refuse local-only models
+      - name: Refuse local-only and deprecated models
         shell: bash
         run: |
           set -euo pipefail
@@ -87,6 +87,12 @@ jobs:
           if manifest.get("releaseChannel") == "local":
               print(
                   'Local-only model (releaseChannel="local") cannot be published',
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          if "deprecated" in manifest:
+              print(
+                  "Deprecated model (data/model_info.json has \"deprecated\") is not published or registered by this workflow",
                   file=sys.stderr,
               )
               raise SystemExit(1)

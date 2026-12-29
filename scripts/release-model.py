@@ -258,19 +258,65 @@ def refuse_local_only_manifest(manifest: Mapping[str, Any]) -> None:
         raise ReleaseError('releaseChannel must be "local" when set')
 
 
+DEPRECATED_FIELD = "deprecated"
+DEPRECATED_KEYS = ("since", "replacedBy", "reason")
+_DEPRECATED_SINCE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def misspelled_deprecation_keys(manifest: Mapping[str, Any]) -> list[str]:
+    """Top-level manifest keys that look like ``deprecated`` and are not it: read as "current" otherwise."""
+    return sorted(
+        str(key) for key in manifest
+        if key != DEPRECATED_FIELD and isinstance(key, str) and "deprecat" in key.lower()
+    )
+
+
+def deprecation_entry(manifest: Mapping[str, Any]) -> dict[str, str] | None:
+    """The ``deprecated`` entry of a manifest, checked: {since: YYYY-MM-DD, replacedBy, reason}. None when the key is
+    absent (a current model). A key that is present is never "current": null, true or a malformed entry is an error."""
+    misspelled = misspelled_deprecation_keys(manifest)
+    if misspelled:
+        raise ReleaseError(f"{', '.join(misspelled)}: not a manifest key; the key is {DEPRECATED_FIELD}")
+    if DEPRECATED_FIELD not in manifest:
+        return None
+    entry = manifest[DEPRECATED_FIELD]
+    if not isinstance(entry, dict):
+        raise ReleaseError(
+            f"{DEPRECATED_FIELD} must be an object with {', '.join(DEPRECATED_KEYS)}; leave it out (not null) for a current model"
+        )
+    unknown = sorted(str(key) for key in set(entry) - set(DEPRECATED_KEYS))
+    if unknown:
+        raise ReleaseError(f"{DEPRECATED_FIELD} has unknown keys: {', '.join(unknown)}")
+    for key in DEPRECATED_KEYS:
+        value = entry.get(key)
+        if not isinstance(value, str) or not value or value.strip() != value:
+            raise ReleaseError(f"{DEPRECATED_FIELD}.{key} must be a non-empty text")
+    since = entry["since"]
+    try:
+        valid = bool(_DEPRECATED_SINCE.fullmatch(since)) and bool(datetime.strptime(since, "%Y-%m-%d"))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ReleaseError(f"{DEPRECATED_FIELD}.since must be a date written YYYY-MM-DD, got {since!r}")
+    if entry["replacedBy"] in (manifest.get("modelName"), manifest.get("modelId")):
+        raise ReleaseError(f"{DEPRECATED_FIELD}.replacedBy names the model itself")
+    return dict(entry)
+
+
 def refuse_deprecated_model(model_dir: Path, allow_deprecated: bool = False) -> str | None:
     """A model with ``deprecated`` in its manifest is not built or published, unless forced (a security rebuild of a
-    model a site still runs). Returns the notice to log when forced, None for a current model."""
+    model a site still runs). The entry is validated either way: forcing does not publish a malformed one. Returns the
+    notice to log when forced, None for a current model."""
     try:
         manifest = json.loads((model_dir / "data" / "model_info.json").read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None  # load_release_metadata reports an unreadable manifest
-    entry = manifest.get("deprecated") if isinstance(manifest, dict) else None
+    if not isinstance(manifest, dict):
+        return None
+    entry = deprecation_entry(manifest)
     if entry is None:
         return None
-    replaced_by = entry.get("replacedBy") if isinstance(entry, dict) else None
-    since = entry.get("since") if isinstance(entry, dict) else None
-    words = f"{manifest.get('modelId')} is deprecated since {since}, replaced by {replaced_by}"
+    words = f"{manifest.get('modelId')} is deprecated since {entry['since']}, replaced by {entry['replacedBy']}"
     if not allow_deprecated:
         raise ReleaseError(f"{words}: release-model.py does not build or publish it. Give --allow-deprecated to force it")
     return f"{words}: released anyway (--allow-deprecated)"

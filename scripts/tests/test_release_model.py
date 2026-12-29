@@ -336,6 +336,38 @@ class ReleaseModelTests(unittest.TestCase):
         clean.assert_not_called()
         run.assert_not_called()
 
+    def test_a_null_or_malformed_deprecation_is_never_a_current_model(self):
+        """Not without the flag, and not with it: forcing a release does not publish a malformed entry."""
+        good = {"since": "2026-12-29", "replacedBy": "Other", "reason": "Replaced."}
+        for entry in (None, True, False, "yes", [], {}, {**good, "since": None}, {**good, "since": "2026-02-30"},
+                      {**good, "replacedBy": ""}, {**good, "replacedBy": "Example"}, {**good, "replacedBy": "Example Model"},
+                      {**good, "reason": 3}, {**good, "extra": 1}):
+            for allow in (False, True):
+                with self.subTest(entry=entry, allow=allow):
+                    self.manifest["deprecated"] = entry
+                    self.write_manifest()
+                    with self.assertRaises(RELEASE.ReleaseError) as raised:
+                        RELEASE.refuse_deprecated_model(self.model_dir, allow_deprecated=allow)
+                    self.assertNotIn("released anyway", str(raised.exception))
+                    self.assertNotIn("--allow-deprecated", str(raised.exception))
+        del self.manifest["deprecated"]
+        self.manifest["Deprecated"] = good
+        self.write_manifest()
+        for allow in (False, True):
+            with self.assertRaisesRegex(RELEASE.ReleaseError, "not a manifest key"):
+                RELEASE.refuse_deprecated_model(self.model_dir, allow_deprecated=allow)
+        del self.manifest["Deprecated"]
+        self.manifest["deprecated"] = None
+        self.write_manifest()
+        arguments = RELEASE.parse_args([str(self.model_dir), "--allow-deprecated"])
+        with mock.patch.object(RELEASE, "REPOSITORY_ROOT", self.root), \
+                mock.patch.object(RELEASE, "require_clean_worktree") as clean, \
+                mock.patch.object(RELEASE, "run_command") as run:
+            with self.assertRaisesRegex(RELEASE.ReleaseError, "leave it out"):
+                RELEASE.release(arguments)
+        clean.assert_not_called()
+        run.assert_not_called()
+
     def test_the_legacy_cathef_is_deprecated_and_cathef_clip_is_not(self):
         models = RELEASE.REPOSITORY_ROOT / "inference-models"
         with self.assertRaisesRegex(RELEASE.ReleaseError, "CathEF is deprecated since 2026-12-29, replaced by CathEF-CLIP"):
@@ -840,6 +872,11 @@ class ReleaseModelTests(unittest.TestCase):
 
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("catalog_recovery_run_id:", workflow)
+        # A deprecated model is refused before the registry login, on the recovery path too, and nothing forces it.
+        self.assertNotIn("allow-deprecated", workflow)
+        self.assertIn('if "deprecated" in manifest:', workflow)
+        self.assertLess(workflow.index('if "deprecated" in manifest:'), workflow.index("docker login"))
+        self.assertLess(workflow.index('if "deprecated" in manifest:'), workflow.index("Validate existing release evidence"))
         self.assertIn("catalog_recovery_run_attempt:", workflow)
         self.assertIn("actions: read", workflow)
         self.assertIn("group: pacs-model-release-approved", workflow)

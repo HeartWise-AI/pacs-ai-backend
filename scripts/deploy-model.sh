@@ -29,6 +29,9 @@
 #   --register-only  Run phase 3 only (assumes image already pushed)
 #   --publish-latest Also tag and push latest for legacy builds. The versioned
 #                    image remains the deployment identity.
+#   --allow-deprecated
+#                    Deploy a model whose data/model_info.json has "deprecated"
+#                    (refused otherwise; --all skips such models)
 #
 # Provenance-aware images must be built and published with release-model.py.
 # This script may register an already published provenance-aware image with
@@ -65,6 +68,7 @@ BUILD_ONLY=false
 PUSH_ONLY=false
 REGISTER_ONLY=false
 PUBLISH_LATEST=false
+ALLOW_DEPRECATED=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -76,6 +80,7 @@ while [[ $# -gt 0 ]]; do
     --push-only)     PUSH_ONLY=true; shift ;;
     --register-only) REGISTER_ONLY=true; shift ;;
     --publish-latest) PUBLISH_LATEST=true; shift ;;
+    --allow-deprecated) ALLOW_DEPRECATED=true; shift ;;
     -h|--help)       awk 'NR>1 && !/^#/{exit} NR>1{sub(/^# ?/,""); print}' "$0"; exit 0 ;;
     -*)              die "Unknown option: $1" ;;
     *)
@@ -189,6 +194,16 @@ deploy_model() {
   [[ -f "$model_dir/Dockerfile" ]] || die "No Dockerfile in $model_dir"
   local model_info="$model_dir/data/model_info.json"
   [[ -f "$model_info" ]] || die "No data/model_info.json in $model_dir (needed for model name/version)"
+
+  # A deprecated model (any "deprecated" key, null included) is not built, pushed or registered unless forced.
+  if [[ "$(jq -r 'if type == "object" then has("deprecated") else false end' "$model_info")" == "true" ]]; then
+    local replaced_by
+    replaced_by="$(jq -r '(.deprecated | objects | .replacedBy) // "another model"' "$model_info")"
+    if ! $ALLOW_DEPRECATED; then
+      die "$(basename "$model_dir") is deprecated (replaced by $replaced_by): not built, pushed or registered. Give --allow-deprecated to force it"
+    fi
+    warn "$(basename "$model_dir") is deprecated (replaced by $replaced_by): deployed anyway (--allow-deprecated)."
+  fi
 
   local model_name version image_repo image
   model_name="${MODEL_NAME_OVERRIDE:-$(jq -r '.modelName' "$model_info")}"
@@ -382,6 +397,12 @@ for dir in "$MODELS_ROOT"/*/; do
 
   if [[ ! -f "$dir/Dockerfile" || ! -f "$dir/data/model_info.json" ]]; then
     warn "Skipping $name (no Dockerfile and/or data/model_info.json)."
+    SKIPPED+=("$name")
+    continue
+  fi
+
+  if ! $ALLOW_DEPRECATED && [[ "$(jq -r 'if type == "object" then has("deprecated") else false end' "$dir/data/model_info.json" 2>/dev/null)" == "true" ]]; then
+    warn "Skipping $name (deprecated; --allow-deprecated deploys it)."
     SKIPPED+=("$name")
     continue
   fi

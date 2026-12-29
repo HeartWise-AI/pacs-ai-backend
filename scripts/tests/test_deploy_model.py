@@ -164,7 +164,7 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         self.assertIn("API_BASE_URL must use HTTPS", result.stderr)
         self.assertEqual([], calls)
 
-    def run_build_script(self, *, model_path=LEGACY_MODEL_PATH, publish_latest=False):
+    def run_build_script(self, *, model_path=LEGACY_MODEL_PATH, publish_latest=False, extra=(), extra_environment=None):
         temp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(temp_dir.cleanup)
         root = Path(temp_dir.name)
@@ -213,6 +213,8 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         ]
         if publish_latest:
             arguments.append("--publish-latest")
+        arguments.extend(extra)
+        environment.update(extra_environment or {})
         result = subprocess.run(
             arguments,
             cwd=REPO_ROOT,
@@ -253,6 +255,72 @@ class DeployModelAuthenticationTests(unittest.TestCase):
         self.assertNotEqual(0, result.returncode)
         self.assertIn("scripts/release-model.py", result.stderr)
         self.assertIsNone(docker_args)
+
+    def deprecated_copy(self, entry) -> Path:
+        """A copy of the legacy model's Dockerfile and manifest, with a `deprecated` key."""
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        model = Path(temp_dir.name) / "models" / "Legacy"
+        (model / "data").mkdir(parents=True)
+        (model / "Dockerfile").write_text((LEGACY_MODEL_PATH / "Dockerfile").read_text(encoding="utf-8"), encoding="utf-8")
+        manifest = json.loads((LEGACY_MODEL_PATH / "data" / "model_info.json").read_text(encoding="utf-8"))
+        manifest["deprecated"] = entry
+        (model / "data" / "model_info.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return model
+
+    def test_a_deprecated_model_is_not_built_unless_forced(self):
+        entry = {"since": "2026-12-29", "replacedBy": "Newer", "reason": "Replaced by Newer."}
+        for value in (entry, None):  # a null entry is not "current"
+            with self.subTest(value):
+                model = self.deprecated_copy(value)
+                result, docker_args, _ = self.run_build_script(model_path=model)
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("is deprecated", result.stderr)
+                self.assertIn("--allow-deprecated", result.stderr)
+                self.assertIsNone(docker_args)
+        model = self.deprecated_copy(entry)
+        self.assertIn("replaced by Newer", self.run_build_script(model_path=model)[0].stderr)
+        result, docker_args, _ = self.run_build_script(model_path=model, extra=("--allow-deprecated",))
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("build", docker_args[0])
+        self.assertIn("deployed anyway", result.stderr)
+
+    def test_the_legacy_cathef_is_refused(self):
+        result, docker_args, _ = self.run_build_script(model_path=REPO_ROOT / "inference-models" / "CATH-EF")
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("CATH-EF is deprecated (replaced by CathEF-CLIP)", result.stderr)
+        self.assertIsNone(docker_args)
+
+    def test_all_skips_a_deprecated_model(self):
+        model = self.deprecated_copy({"since": "2026-12-29", "replacedBy": "Newer", "reason": "Replaced by Newer."})
+        environment = {"MODELS_ROOT": str(model.parent)}
+        result, docker_args, _ = self.run_all(environment)
+        self.assertIn("Skipping Legacy (deprecated", result.stderr)
+        self.assertIsNone(docker_args)
+
+    def run_all(self, extra_environment):
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        root = Path(temp_dir.name)
+        fake_bin = root / "bin"
+        fake_bin.mkdir()
+        docker_log = root / "docker.json"
+        fake_docker = fake_bin / "docker"
+        fake_docker.write_text(
+            "#!/usr/bin/env python3\nimport json, os, sys\nfrom pathlib import Path\n"
+            "Path(os.environ['FAKE_DOCKER_LOG']).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        fake_docker.chmod(0o755)
+        env_file = root / ".env.deploy"
+        env_file.write_text("DOCKERHUB_USER=heartwisehub\n", encoding="utf-8")
+        environment = os.environ.copy()
+        environment.update({"DEPLOY_ENV_FILE": str(env_file), "FAKE_DOCKER_LOG": str(docker_log),
+                            "PATH": f"{fake_bin}:{environment['PATH']}", **extra_environment})
+        result = subprocess.run([str(SCRIPT_PATH), "--all", "--build-only"], cwd=REPO_ROOT, env=environment,
+                                text=True, capture_output=True, check=False)
+        docker_args = json.loads(docker_log.read_text(encoding="utf-8")) if docker_log.exists() else None
+        return result, docker_args, None
 
 
 if __name__ == "__main__":

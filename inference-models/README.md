@@ -172,10 +172,14 @@ A model that another one replaced keeps its folder, so that stored results stay 
 ```
 
 `since` is a date (YYYY-MM-DD), `replacedBy` the `modelName` of another model of this repository that is not itself
-deprecated, `reason` one sentence. `scripts/verify-model.py source` validates the entry and reports it in the `manifest`
-check; `scripts/release-model.py` refuses to build or publish the model unless `--allow-deprecated` is given (for a
-security rebuild of a model that a site still runs). The container serves the entry in `/inference/model-info`. Add a
-banner at the top of the model's README.
+deprecated, `reason` one plain sentence ("Replaced by X; ..."), without a claim that the two models give the same numbers.
+Leave the key out for a current model: `null` is an error, not "current". `scripts/verify-model.py source` validates
+the entry and reports it in the `manifest` check. `scripts/release-model.py` and `scripts/deploy-model.sh` refuse the
+model unless `--allow-deprecated` is given (for a security rebuild of a model that a site still runs; the entry is
+validated either way), `deploy-model.sh --all` skips it, and the "Publish inference model image" workflow refuses it
+always, catalog recovery included. A container built from the folder serves the entry in `/inference/model-info`;
+api-pacs and study-service read that payload as plain JSON and ignore keys they do not know. Add a banner at the
+top of the model's README.
 
 | Deprecated | Since | Use instead |
 |---|---|---|

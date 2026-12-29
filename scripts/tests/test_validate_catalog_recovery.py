@@ -144,6 +144,14 @@ class ValidateCatalogRecoveryTests(unittest.TestCase):
     def test_validates_trusted_release_evidence(self):
         self.validate()
 
+    def test_a_model_deprecated_since_its_release_is_not_registered(self):
+        for entry in ({"since": "2026-12-29", "replacedBy": "Other", "reason": "Replaced."}, None):
+            with self.subTest(entry):
+                self.model_info["deprecated"] = entry
+                (self.model_directory / "data" / "model_info.json").write_text(json.dumps(self.model_info), encoding="utf-8")
+                with self.assertRaisesRegex(RECOVERY.CatalogRecoveryValidationError, "deprecated"):
+                    self.validate()
+
     def test_source_run_must_be_the_protected_master_workflow(self):
         invalid_values = {
             "path": ".github/workflows/untrusted.yml",

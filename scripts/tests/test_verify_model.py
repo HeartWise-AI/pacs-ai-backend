@@ -64,27 +64,81 @@ class VerifyModelTests(unittest.TestCase):
 
     def test_manifest_deprecation(self):
         """deprecated = {since, replacedBy, reason}: accepted and reported; absent means current."""
-        known = {"Test Model": False, "Newer": False, "Older": True}
+        old = {"entry": {"since": "2026-01-01", "replacedBy": "Newer", "reason": "Replaced."}}
+        known = {"Test Model": None, "Newer": None, "Older": old}
 
-        def check(entry):
+        def check(entry, known=known):
             return VERIFY.validate_deprecation({**self.valid_manifest(), "deprecated": entry}, known=known)
 
         self.assertEqual("", VERIFY.validate_deprecation(self.valid_manifest(), known=known))
         good = {"since": "2026-12-29", "replacedBy": "Newer", "reason": "Replaced by Newer."}
         self.assertEqual("DEPRECATED since 2026-12-29, replaced by Newer: not for new deployments", check(good))
         for bad in (None, True, "yes", [], {}, {**good, "until": "2027-01-01"}, {**good, "since": "29/12/2026"},
-                    {**good, "since": "2026-13-01"}, {**good, "since": 20261229}, {**good, "replacedBy": ""},
+                    {**good, "since": "2026-13-01"}, {**good, "since": 20261229},
+                    {**good, "since": "\u0662\u0660\u0662\u0666-\u0661\u0662-\u0662\u0669"},  # digits of another script
+                    {**good, "since": "2026-12-29 "}, {**good, "replacedBy": ""},
                     {**good, "replacedBy": "Unknown"}, {**good, "replacedBy": "Older"}, {**good, "replacedBy": "TestModel"},
                     {**good, "replacedBy": "Test Model"},
                     {**good, "reason": " "}, {"since": "2026-12-29", "replacedBy": "Newer"}):
             with self.subTest(bad), self.assertRaises(VERIFY.VerificationError):
                 check(bad)
+        # A misspelled key would read as "current".
+        for key in ("Deprecated", "deprecate", "isDeprecated", "deprecation"):
+            with self.subTest(key), self.assertRaisesRegex(VERIFY.VerificationError, "not a manifest key"):
+                VERIFY.validate_deprecation({**self.valid_manifest(), key: good}, known=known)
+        # A deprecated model must not be the replacement of another one: caught from this end too.
+        replaces = {**known, "Legacy": {"entry": {"since": "2026-01-01", "replacedBy": "Test Model", "reason": "Replaced."}}}
+        with self.assertRaisesRegex(VERIFY.VerificationError, "replaces Legacy"):
+            check(good, known=replaces)
+
+    def deprecation_repository(self, root: Path, **models) -> Path:
+        """An inference-models folder with one model per keyword: its manifest additions."""
+        for folder, changes in models.items():
+            data = root / "inference-models" / folder / "data"
+            data.mkdir(parents=True)
+            manifest = {**self.valid_manifest(), "modelId": folder, "modelName": folder, **changes}
+            (data / "model_info.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return root / "inference-models"
+
+    def test_validate_manifest_looks_the_replacement_up_in_the_repository(self):
+        entry = {"since": "2026-12-29", "replacedBy": "Newer", "reason": "Replaced by Newer."}
+        cases = (
+            ({"Old": {"deprecated": entry}, "Newer": {}}, None),
+            ({"Old": {"deprecated": entry}}, "not the modelName of a model"),
+            ({"Old": {"deprecated": entry}, "Newer": {"deprecated": {**entry, "replacedBy": "Third"}}, "Third": {}},
+             "itself deprecated"),
+            ({"Old": {"deprecated": entry}, "Newer": {"deprecated": None}}, "itself deprecated"),
+            ({"Old": {"deprecated": entry}, "Newer": {}, "Twin": {"modelName": "Newer"}}, "Two models are named"),
+            ({"Old": {"deprecated": None}, "Newer": {}}, "leave it out"),
+        )
+        for models, message in cases:
+            with self.subTest(models=models), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                models_root = self.deprecation_repository(root, **models)
+                with mock.patch.object(VERIFY, "REPOSITORY_ROOT", root):
+                    if message is None:
+                        self.assertIn("DEPRECATED since 2026-12-29, replaced by Newer", VERIFY.validate_manifest(models_root / "Old"))
+                        self.assertNotIn("DEPRECATED", VERIFY.validate_manifest(models_root / "Newer"))
+                    else:
+                        with self.assertRaisesRegex(VERIFY.VerificationError, message):
+                            VERIFY.validate_manifest(models_root / "Old")
+
+    def test_the_repository_lookup_follows_a_symlinked_root(self):
+        """The lookup is not skipped when the repository is reached through a link."""
+        entry = {"since": "2026-12-29", "replacedBy": "Missing", "reason": "Replaced."}
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "data").mkdir()
-            (root / "data" / "model_info.json").write_text(
-                json.dumps({**self.valid_manifest(), "deprecated": good}), encoding="utf-8")
-            self.assertIn("DEPRECATED since 2026-12-29, replaced by Newer", VERIFY.validate_manifest(root))
+            real = Path(directory).resolve() / "real"
+            real.mkdir()
+            models_root = self.deprecation_repository(real, Old={"deprecated": entry})
+            link = Path(directory).resolve() / "link"
+            link.symlink_to(real, target_is_directory=True)
+            with mock.patch.object(VERIFY, "REPOSITORY_ROOT", link):
+                for path in (models_root / "Old", link / "inference-models" / "Old"):
+                    with self.subTest(path), self.assertRaisesRegex(VERIFY.VerificationError, "not the modelName"):
+                        VERIFY.validate_manifest(path)
+            # Outside the repository there is nothing to look up: the form of the entry is still checked.
+            with mock.patch.object(VERIFY, "REPOSITORY_ROOT", Path(directory).resolve() / "elsewhere"):
+                self.assertIn("replaced by Missing", VERIFY.validate_manifest(models_root / "Old"))
 
     def test_the_deprecated_models_of_the_repository(self):
         """CathEF (CATH-EF) is deprecated in favour of CathEF-CLIP (owner, 2026-12-29); no other model is."""

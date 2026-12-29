@@ -139,6 +139,10 @@ def validate_evidence(
 ) -> None:
     evidence = load_json_object(evidence_path, "Release evidence")
     model_info = load_json_object(model_directory / "data" / "model_info.json", "Model info")
+    if "deprecated" in model_info:
+        raise CatalogRecoveryValidationError(
+            "The model is deprecated (data/model_info.json has \"deprecated\"): its release is not registered in the catalog"
+        )
     try:
         image_repository = resolve_image_repository(
             model_directory,

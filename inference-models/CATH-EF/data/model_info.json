@@ -5,7 +5,7 @@
   "deprecated": {
     "since": "2026-12-29",
     "replacedBy": "CathEF-CLIP",
-    "reason": "Replaced by CathEF-CLIP, which estimates the same LVEF from left coronary runs and is the model PACS-AI runs. No new deployment or image of CathEF; results already stored stay readable."
+    "reason": "Replaced by CathEF-CLIP; stored CathEF results remain readable."
   },
   "resources": {
     "gpuRequired": true,
