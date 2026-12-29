@@ -123,14 +123,20 @@ class VerifyModelTests(unittest.TestCase):
     def test_a_misspelled_or_misplaced_block_is_not_read_as_the_whole_exam(self):
         block = {"partial_exam": {"minimum_series": 2}}
         for key, value in (("inputRequirements", block), ("InputRequirements", block), ("input-requirements", block),
-                           ("inputrequirements", block), ("partial_exam", block["partial_exam"]),
-                           ("partialExam", block["partial_exam"]), ("minimum_series", 2), ("minimumSeries", 2),
+                           ("inputrequirements", block), ("input_requirement", block), ("input_requirments", block),
+                           ("input_requirements ", block), ("partial_exam", block["partial_exam"]),
+                           ("partial_exams", block["partial_exam"]), ("partialExam", block["partial_exam"]),
+                           ("minimum_series", 2), ("min_series", 2), ("minimumSeries", 2),
                            ("eligible_views", ["Left Coronary"]), ("timeout_seconds", 300),
-                           ("minimumSeriesAfterTimeout", 1)):
+                           ("minimumSeriesAfterTimeout", 1), ("requiredInferenceViewLabels", []), ("EN", {}), (1, {})):
             with self.subTest(key), self.assertRaisesRegex(VERIFY.VerificationError, "not a facts key"):
                 VERIFY.validate_partial_exam({"en": {}, key: value})
-        # The other top-level keys of the facts are not this check's business.
-        VERIFY.validate_partial_exam({"en": {}, "fr": {}, "automaticRunLabels": [], "qc": {}, "requiredInferenceViewLabels": []})
+        VERIFY.validate_partial_exam({"en": {}, "fr": {}, "es": {}, "automaticRunLabels": [], "qc": {}})
+
+    def test_every_model_uses_known_facts_keys_only(self):
+        for facts_path in sorted((REPOSITORY_ROOT / "inference-models").glob("**/data/model_facts.json")):
+            with self.subTest(facts_path.parent.parent.name):
+                self.assertEqual([], VERIFY._unknown_facts_keys(json.loads(facts_path.read_text(encoding="utf-8"))))
 
     def test_partial_exam_eligible_views_are_labels_of_one_view_classifier(self):
         def check(views):
@@ -184,12 +190,18 @@ class VerifyModelTests(unittest.TestCase):
         check({"minimum_series": 2, "eligible_views": left}, qc={"requiredViews": left, "maxSeries": 4})
         check({"minimum_series": 2, "eligible_views": left}, qc={"requiredViews": both})
         check({"minimum_series": 2, "eligible_views": ["A4C"]}, {"supportedDicomModalities": ["US"]})
+        check({"minimum_series": 3}, {"dicomUploadMin": 3, "dicomUploadMax": 6})
+        check({"minimum_series": 4, "timeout_seconds": 300, "minimum_series_after_timeout": 3}, {"dicomUploadMin": 3})
+        check({"minimum_series": 2}, {"dicomUploadMin": True})  # not a number: nothing to compare
         refused = (
             ({"minimum_series": 2, "eligible_views": ["A4C", "PLAX"]}, None, None, "no series of the model"),  # echo labels, XA model
             ({"minimum_series": 2, "eligible_views": left}, {"supportedDicomModalities": ["US"]}, None, "no series of the model"),
             ({"minimum_series": 2, "eligible_views": left}, {"supportedDicomModalities": ["ECG"]}, None, "no series of the model"),
             ({"minimum_series": 5}, None, None, "dicomUploadMax"),
             ({"minimum_series": 4, "eligible_views": left}, None, {"requiredViews": left, "maxSeries": 3}, "qc.maxSeries"),
+            ({"minimum_series": 2}, {"dicomUploadMin": 3, "dicomUploadMax": 6}, None, "dicomUploadMin"),
+            ({"minimum_series": 4, "timeout_seconds": 300, "minimum_series_after_timeout": 1},
+             {"dicomUploadMin": 3, "dicomUploadMax": 6}, None, "dicomUploadMin"),
             ({"minimum_series": 2}, None, {"requiredViews": left}, "qc.requiredViews"),               # views left out
             ({"minimum_series": 2, "eligible_views": both}, None, {"requiredViews": left}, "qc.requiredViews"),  # wider than the QC
             ({"minimum_series": 2, "eligible_views": ["Right Coronary"]}, None, {"requiredViews": left}, "qc.requiredViews"),
@@ -228,22 +240,33 @@ class VerifyModelTests(unittest.TestCase):
             check({"en": {}, "input_requirements": partial(4)}, {"supportedDicomModalities": ["XA"], "dicomUploadMax": 3})
 
     def test_the_models_with_a_partial_exam_give_one_version_everywhere(self):
-        """A facts-only release changes the version in every file that shows it."""
+        """A release that changes the facts only changes the version in every file that shows it. The version is read
+        from the manifest: a later bump that is consistent passes without touching this test."""
         root = REPOSITORY_ROOT / "inference-models"
-        for name, version in (("CATH-EF", "1.6.4"), ("CathEF-CLIP", "1.0.8")):
-            with self.subTest(name):
-                manifest = json.loads((root / name / "data" / "model_info.json").read_text(encoding="utf-8"))
-                facts = json.loads((root / name / "data" / "model_facts.json").read_text(encoding="utf-8"))
-                api = json.loads((root / name / "docs" / "openapi.json").read_text(encoding="utf-8"))
-                info = api["components"]["schemas"]["GetModelInfoResponse"]["properties"]
-                self.assertEqual(version, manifest["version"])
+        checked = []
+        for facts_path in sorted(root.glob("**/data/model_facts.json")):
+            facts = json.loads(facts_path.read_text(encoding="utf-8"))
+            if "input_requirements" not in facts:
+                continue
+            folder = facts_path.parent.parent
+            with self.subTest(folder.name):
+                version = json.loads((folder / "data" / "model_info.json").read_text(encoding="utf-8"))["version"]
+                manifest = json.loads((folder / "data" / "model_info.json").read_text(encoding="utf-8"))
+                schemas = json.loads((folder / "docs" / "openapi.json").read_text(encoding="utf-8"))["components"]["schemas"]
+                info = schemas["GetModelInfoResponse"]["properties"]
+                self.assertRegex(version, r"^\d+\.\d+\.\d+$")
                 self.assertEqual(version, facts["en"]["Summary"]["Version"].split()[0])
                 self.assertEqual(version, info["version"]["example"])
                 self.assertEqual(manifest["modelName"], info["modelName"]["example"])
-                local = root / name / "Dockerfile.local"
+                rendered = schemas.get("RenderReportResponse", {}).get("properties", {}).get("modelVersion")
+                if rendered is not None:
+                    self.assertEqual(version, rendered["example"])
+                local = folder / "Dockerfile.local"
                 if local.exists():
                     self.assertIn(f'ARG PACS_AI_MODEL_VERSION="{version}"', local.read_text(encoding="utf-8"))
-                self.assertIn(f"- {version}:", (root / name / "README.md").read_text(encoding="utf-8"))
+                self.assertIn(f"- {version}:", (folder / "README.md").read_text(encoding="utf-8"))
+                checked.append(folder.name)
+        self.assertLessEqual({"CATH-EF", "CathEF-CLIP"}, set(checked))
 
     def test_partial_exam_of_the_models(self):
         """The owner's values (2026-12-29): CathEF models start on 2 left coronary series. Every other model waits

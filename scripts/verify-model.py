@@ -411,16 +411,15 @@ def _whole_number(value: Any, low: int, high: int) -> bool:
 
 # Which view classifier labels the series of a DICOM modality.
 VIEW_CLASSIFIER_OF_MODALITY = {"XA": "angiogram", "US": "echocardiogram"}
-# Top-level facts keys that are a misspelling or a misplacement of the block: without this check they would mean
-# "the whole exam" and nobody would notice.
-_PARTIAL_EXAM_NAMES = {name.replace("_", "") for name in (INPUT_REQUIREMENTS_FACT, PARTIAL_EXAM_FACT, *PARTIAL_EXAM_KEYS)}
+# The top-level keys of data/model_facts.json: the card in each language (a two-letter code) and the facts the platform
+# reads. Any other key is refused: a misspelled input_requirements would mean "the whole exam" and nobody would notice.
+MODEL_FACTS_KEYS = (AUTOMATIC_RUN_LABELS_FACT, "qc", INPUT_REQUIREMENTS_FACT)
 
 
-def _misplaced_partial_exam_keys(facts: dict) -> list[str]:
+def _unknown_facts_keys(facts: dict) -> list[str]:
     return sorted(
-        key for key in facts
-        if isinstance(key, str) and key != INPUT_REQUIREMENTS_FACT
-        and key.replace("_", "").replace("-", "").lower() in _PARTIAL_EXAM_NAMES
+        str(key) for key in facts
+        if key not in MODEL_FACTS_KEYS and not (isinstance(key, str) and re.fullmatch(r"[a-z]{2}", key))
     )
 
 
@@ -438,13 +437,14 @@ def validate_partial_exam(facts: dict, manifest: dict | None = None) -> str:
 
     ``manifest`` (``data/model_info.json``), when given, is compared with the block: the views are those of the
     classifier of the model's modality and among ``qc.requiredViews`` when the model has them, and the minimum is
-    not above the number of series the model reads (``dicomUploadMax``, ``qc.maxSeries``).
+    not above the number of series the model reads (``dicomUploadMax``, ``qc.maxSeries``) and neither number is
+    below the fewest it accepts (``dicomUploadMin``).
     """
-    misplaced = _misplaced_partial_exam_keys(facts)
+    unknown = _unknown_facts_keys(facts)
     require(
-        not misplaced,
-        f"{', '.join(misplaced)}: not a facts key. The block is {INPUT_REQUIREMENTS_FACT}.{PARTIAL_EXAM_FACT}, "
-        "spelled exactly so, at the top level of the facts",
+        not unknown,
+        f"{', '.join(unknown)}: not a facts key. The top-level keys are a language code (en, fr), "
+        f"{', '.join(MODEL_FACTS_KEYS)}; the start rule is {INPUT_REQUIREMENTS_FACT}.{PARTIAL_EXAM_FACT}, spelled exactly so",
     )
     if INPUT_REQUIREMENTS_FACT not in facts:
         return "it waits for the whole exam"
@@ -534,6 +534,13 @@ def _check_partial_exam_against_the_model(
             f"{name}.eligible_views must be given and be among qc.requiredViews ({', '.join(map(str, required))}): "
             "a series the input QC refuses must not count towards the start",
         )
+    least = manifest.get("dicomUploadMin")
+    if type(least) is int:
+        for key in ("minimum_series", "minimum_series_after_timeout"):
+            require(
+                key not in rule or rule[key] >= least,
+                f"{name}.{key} ({rule.get(key)}) is below dicomUploadMin ({least}), the fewest series the model accepts",
+            )
     limits = {"dicomUploadMax": manifest.get("dicomUploadMax"), "qc.maxSeries": qc.get("maxSeries")}
     for label, limit in limits.items():
         if type(limit) is int:
