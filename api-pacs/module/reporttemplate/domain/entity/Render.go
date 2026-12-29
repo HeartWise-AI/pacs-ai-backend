@@ -119,10 +119,16 @@ type Sentence struct {
 	Predicted bool `json:"predicted,omitempty"`
 	// Untranslated is true when the user's own words are in the sentence: they
 	// are the same in both languages.
-	Untranslated bool     `json:"untranslated,omitempty"`
-	Source       Source   `json:"source"`
-	Sources      []Source `json:"sources"`
-	Cautions     []Text   `json:"cautions,omitempty"`
+	Untranslated bool `json:"untranslated,omitempty"`
+	// AIField is the id of the AI field whose text goes here (State ai_field): the
+	// viewer asks for it; Render never writes it.
+	AIField string `json:"aiField,omitempty"`
+	// AIBasis names what a text of that field is written from in this report (AIBasis):
+	// a text written from another basis is out of date.
+	AIBasis  string   `json:"aiBasis,omitempty"`
+	Source   Source   `json:"source"`
+	Sources  []Source `json:"sources"`
+	Cautions []Text   `json:"cautions,omitempty"`
 }
 
 // ReportSection is one section of a filled report.
@@ -385,6 +391,17 @@ func (r *renderer) section(section Section) ReportSection {
 				answered.missing = &Omitted{Element: question.ID, Label: question.Label.Filled(), Reason: notSpecified}
 			}
 			line = append(line, answered)
+		case ItemAI:
+			// Alone on its line. Off: not rendered at all.
+			flush()
+			if item.AI == nil || !AIFieldsEnabled() {
+				continue
+			}
+			label := item.AI.Label.Filled()
+			source := Source{Kind: SourceAI}
+			filled.Sentences = append(filled.Sentences, Sentence{
+				ID: section.ID + "." + strconv.Itoa(len(filled.Sentences)+1), Label: &label, State: SentenceAIField,
+				AIField: item.AI.ID, Source: source, Sources: []Source{source}})
 		case ItemElement:
 			value := r.element(section, item.Element)
 			if !value.predicted || value.missing != nil {
@@ -551,6 +568,12 @@ func (r *renderer) element(section Section, id string) part {
 	}
 	return part{label: &label, text: text, state: SentenceNotAssessed, source: source, predicted: fact.predicted(), missing: missing}
 }
+
+// MissingValue names an element nobody gave a value for, and why.
+func MissingValue(id string, fact Fact) (label, reason Text) { return missingValue(id, fact) }
+
+// FactSourceOf is the source of an element's value.
+func FactSourceOf(id string, fact Fact) Source { return factSource(id, fact) }
 
 func factSource(id string, fact Fact) Source {
 	source := Source{Kind: SourceModel, Element: id, DerivedFrom: fact.DerivedFrom}

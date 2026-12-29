@@ -23,6 +23,9 @@ const (
 	ItemQuestion = "question"
 	// ItemBreak starts a new line of the report.
 	ItemBreak = "break"
+	// ItemAI is a field written by the chat model from results of the exam, on its own
+	// line (AIField.go). Refused unless REPORT_TEMPLATE_AI_FIELDS_ENABLED is on.
+	ItemAI = "ai"
 )
 
 // What a section does with a value that no model or measurement gave.
@@ -92,10 +95,11 @@ func (text Text) empty() bool {
 
 // Item is one piece of a section: text, a report element, a question, or a break.
 type Item struct {
-	Type     string `json:"type"`
-	Text     *Text  `json:"text,omitempty"`
-	Element  string `json:"element,omitempty"`
-	Question string `json:"question,omitempty"`
+	Type     string   `json:"type"`
+	Text     *Text    `json:"text,omitempty"`
+	Element  string   `json:"element,omitempty"`
+	Question string   `json:"question,omitempty"`
+	AI       *AIField `json:"ai,omitempty"`
 }
 
 // Condition is met by an answer (Question, In: option ids) or by the state of an
@@ -313,7 +317,7 @@ func (content *Content) Validate() error {
 		}
 		options[question.ID] = known
 	}
-	sections := map[string]bool{}
+	sections, aiFields := map[string]bool{}, map[string]bool{}
 	for index := range content.Sections {
 		section := &content.Sections[index]
 		field := fmt.Sprintf("sections[%d]", index)
@@ -344,9 +348,38 @@ func (content *Content) Validate() error {
 			if err := checkItem(fmt.Sprintf("%s.content[%d]", field, place), item, options); err != nil {
 				return err
 			}
+			if item.AI != nil {
+				if aiFields[item.AI.ID] {
+					return invalid(fmt.Sprintf("%s.content[%d].ai.id", field, place), ReasonDuplicate)
+				}
+				aiFields[item.AI.ID] = true
+			}
 		}
 		if err := checkCondition(field+".showIf", section.ShowIf, options); err != nil {
 			return err
+		}
+	}
+	if err := checkCount("aiFields", len(aiFields), MaxAIFields); err != nil {
+		return err
+	}
+	// A field without inputs reads every element the visible sections write: the same
+	// limit as a field that names its inputs. Nothing is cut silently.
+	written := map[string]bool{}
+	for _, section := range content.Sections {
+		for _, item := range section.Content {
+			if item.Type == ItemElement && item.Element != "" && !section.Hidden {
+				written[item.Element] = true
+			}
+		}
+	}
+	for index, section := range content.Sections {
+		for place, item := range section.Content {
+			if item.AI == nil || len(item.AI.Inputs) > 0 || section.Hidden {
+				continue
+			}
+			if len(written) > MaxAIInputs {
+				return invalid(fmt.Sprintf("sections[%d].content[%d].ai.inputs", index, place), ReasonTooMany)
+			}
 		}
 	}
 	return checkCount("elements", len(content.ElementIDs()), MaxElements)
@@ -354,7 +387,7 @@ func (content *Content) Validate() error {
 
 func checkItem(field string, item Item, options map[string]map[string]bool) error {
 	set := 0
-	for _, present := range []bool{item.Text != nil, item.Element != "", item.Question != ""} {
+	for _, present := range []bool{item.Text != nil, item.Element != "", item.Question != "", item.AI != nil} {
 		if present {
 			set++
 		}
@@ -383,6 +416,14 @@ func checkItem(field string, item Item, options map[string]map[string]bool) erro
 			return invalid(field+".question", ReasonUnknown)
 		}
 		return nil
+	case ItemAI:
+		if !AIFieldsEnabled() {
+			return invalid(field+".type", ReasonFormat)
+		}
+		if item.AI == nil || set != 1 {
+			return invalid(field+".ai", ReasonFormat)
+		}
+		return item.AI.check(field + ".ai")
 	}
 	return invalid(field+".type", ReasonFormat)
 }
@@ -428,6 +469,12 @@ func (content Content) ElementIDs() []string {
 	for _, section := range content.Sections {
 		for _, item := range section.Content {
 			add(item.Element)
+			// The field of a hidden section does not exist: its inputs are not read.
+			if item.AI != nil && AIFieldsEnabled() && !section.Hidden {
+				for _, input := range item.AI.Inputs {
+					add(input)
+				}
+			}
 		}
 		if section.ShowIf != nil {
 			add(section.ShowIf.Element)
@@ -455,6 +502,9 @@ func Languages(content Content) []string {
 		for _, item := range section.Content {
 			if item.Text != nil {
 				see(*item.Text)
+			}
+			if item.AI != nil {
+				see(item.AI.Label)
 			}
 		}
 	}

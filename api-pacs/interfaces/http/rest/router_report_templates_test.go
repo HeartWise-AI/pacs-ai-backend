@@ -42,7 +42,7 @@ func reportTemplateRouter(role string) (*chi.Mux, *worklistPolicyQueryService, *
 	mountReportTemplateRoutes(router, middleware.TokenSessionAuthGuard, middleware.PolicyAcceptanceGuard,
 		middleware.RequirePermission(accessEntity.PermReportTemplatesUse), reportTemplateREST.Handlers{
 			List: respond, Get: respond, Create: respond, Duplicate: respond, Update: respond, Share: respond, Delete: respond,
-			Versions: respond, Render: respond, Library: respond, Resolve: respond})
+			Versions: respond, Render: respond, Library: respond, Resolve: respond, GenerateAIField: respond})
 	return router, policy, &calls
 }
 
@@ -83,4 +83,27 @@ func TestReportTemplateRoutesNeedASessionThePoliciesAndThePermission(t *testing.
 			require.Equal(t, len(reportTemplateRoutes), *calls)
 		}
 	}
+}
+
+func TestTheAIFieldRouteExistsOnlyWithItsOwnSwitch(t *testing.T) {
+	t.Setenv("REPORT_TEMPLATES_ENABLED", "true")
+	path := "/report-templates/builtin-coro/ai-fields/conclusion/generate"
+	for value, expected := range map[string]int{"": http.StatusNotFound, "false": http.StatusNotFound, "on?": http.StatusNotFound, "true": http.StatusNoContent} {
+		t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", value)
+		router, _, calls := reportTemplateRouter(iamEntity.UserRole)
+		require.Equal(t, expected, status(router, authenticatedWorklistRequest(http.MethodPost, path)), value)
+		require.Equal(t, expected == http.StatusNoContent, *calls == 1, value)
+		if expected == http.StatusNoContent {
+			require.Equal(t, http.StatusUnauthorized, status(router, httptest.NewRequest(http.MethodPost, path, nil)))
+			forbidden, _, refused := reportTemplateRouter("UNKNOWN")
+			require.Equal(t, http.StatusForbidden, status(forbidden, authenticatedWorklistRequest(http.MethodPost, path)))
+			require.Zero(t, *refused)
+		}
+	}
+	// The switch of the templates is above it.
+	t.Setenv("REPORT_TEMPLATES_ENABLED", "false")
+	t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", "true")
+	router, _, calls := reportTemplateRouter(iamEntity.OwnerRole)
+	require.Equal(t, http.StatusNotFound, status(router, authenticatedWorklistRequest(http.MethodPost, path)))
+	require.Zero(t, *calls)
 }

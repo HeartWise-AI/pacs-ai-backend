@@ -2,7 +2,7 @@
 
 A user types a dot phrase (`.coro`) in the viewer chat, answers a few questions, and gets a short report filled from
 the stored results. This is the server part: templates, access to the element registry of study-service, and filling.
-No language model takes part. Nothing is written to the exam.
+No language model takes part, except in an AI field (below, off by default). Nothing is written to the exam.
 
 ## Switches
 
@@ -10,6 +10,8 @@ No language model takes part. Nothing is written to the exam.
 |---|---|---|
 | `REPORT_TEMPLATES_ENABLED` | api-pacs | `false`: the routes answer 404 and the permissions are not in the catalog |
 | `REPORT_ELEMENTS_ENABLED` | study-service (cardio-agent) | `false`: api-pacs answers 503 `REPORT_ELEMENTS_UNAVAILABLE` |
+| `REPORT_TEMPLATE_AI_FIELDS_ENABLED` | api-pacs | `false`: a template with an AI field is refused, a stored one is not rendered, the generate route answers 404 |
+| `TEMPLATE_AI_FIELDS` | medical-agent (cardio-agent backend) | `false`: its route does not exist; api-pacs then answers the field as `unavailable` |
 
 `STUDY_SERVICE_BASE_URL` and `STUDY_SERVICE_OPERATOR_TOKEN` are those of the stored results. Migration 000032 must run
 before the switch is turned on.
@@ -74,3 +76,80 @@ sentence reads "(Voie d'abord : non précisé)".
 - `source.provenance` says how the model got the value. `source.newerRun` (`status` failed, running or not_finished) says
   that a later run of the model gave no result: the viewer must show it, since the value is of the run before.
 - Predicted FFR/iFR is always alone on its line, marked `predicted`.
+
+## AI fields
+
+An item of type `ai` is a line assembled from facts of the exam:
+`{"type": "ai", "ai": {"id": "conclusion", "label": {...}, "prompt": "...", "inputs": ["diseased_vessel_count", "syntax_band"]}}`.
+`prompt` is the author's request, at most 500 characters. The request and the label are refused when they hold a character that
+is not printed (control, zero-width, direction mark, line separator), a full date, a date with the name of its month, a health
+insurance or social insurance number, a long number, a number after the name of a record, an e-mail address, a telephone
+number, a postal code, or a name after a title or after "patient:". A name that stands alone is not detected. `inputs` are
+element ids of the registry, at most 40; without them the field reads every element the sections of the report write, with the
+same limit (a template that would read more is refused, nothing is cut). At most 5 fields in a template.
+
+A field belongs to the report, not to the template alone: a section that is hidden, or that its condition (`showIf`) leaves out
+of this report, is not read. Its field does not exist, its elements are not read by a field without inputs, and an input the
+template writes only there is listed in `missing` ("section not in this report").
+
+The request is stored with the template, so only the owner of a template sets it; nobody edits a built-in template, and none
+has an AI field. Changing an AI field (request, label or inputs) of a **shared** template needs `report_templates.share`, like
+sharing it, and is logged in MedLog as `ai_prompt_changed` beside `updated`.
+
+An AI field joins a template as a field of its own. The Conclusion of `.coro` stays computed (`diseased_vessel_count`,
+`syntax_band`, no model) and is the default; an author adds an AI field for what the computed fields do not give. It reads
+what the resolver reads: the diagnostic phase only. Templates have no post-PCI section; reading post-PCI results is a follow-up.
+
+### What the model can and cannot do
+
+A **fact** is the line a report element renders for this exam, whole: its label and its words, by the renderer of the report
+(`entity.AIFacts`). The chat model receives the author's request and the facts as numbered phrases in one language, nothing
+else: no value, no unit, no result text, no identifier. It answers a structure: sentences made of fact numbers and of text
+parts.
+
+- The model chooses **which facts**, **in which order**, **grouped into which sentences**.
+- The model writes **no clinical word**. A text part is one **opener** before the first fact of the field ("Conclusion:",
+  « Au total, »), or one **link** between two facts (a comma, a semicolon, "and", « ainsi que »). Three lists per language say
+  which: openers, links, negations. Words that state an association or a sequence ("with", "then") are not links.
+- A fact is put in **as it was sent**: not a letter of it changes, not even the first.
+- A fact whose line holds a negation ("no", "without", « pas », « aucun ») is **alone in its sentence**: no word and no other
+  fact can change what it denies.
+- A field that names its `inputs` **states each of them** that has a result (`required`): the model orders and groups them, it
+  cannot leave one out, so a count of vessels cannot be kept while a vessel is dropped. A field without inputs chooses among
+  what the report writes; what it read and left out is returned in `notIncluded` and shown to the user. The vessel count and
+  the SYNTAX band are computed elements (`diseased_vessel_count`, `syntax_band`): put them in the inputs instead of asking the
+  model to count.
+- A missing, a normal or an absent finding can be said only when a report element renders it as a fact. Advice and management
+  are outside what a field can say.
+
+**Two checks, one contract.** The chat backend checks the structure and answers it (`sentences`). api-pacs checks it again with
+its own copy of the three lists and of the rules (`entity.ComposeAIField`) and **writes the text itself** from the facts it
+sent; the text of the chat backend is only compared with it, and a difference shows nothing. The lists are the same in both
+repositories: each pins the same digest of them in its tests (`entity.AIContractDigest`, `compose.contract_digest`), so a word
+added on one side fails both.
+
+### One report, one text
+
+`render` never calls the model: it returns the line empty, with `state: "ai_field"`, `aiField` (the id) and `aiBasis`. The
+basis names what a text of that field is written from in this report: the version of the template, the field as stored, and
+for each element it reads the line in both languages and the run it comes from. The viewer calls
+`POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate` with `{studyInstanceUID, language, basis, answers}`: the basis of
+the sentence it shows and the answers of that report. api-pacs reads the exam again as `render` does; when the basis is no
+longer that of the exam (a new run, another result, another version of the template, another answer) the model is not asked
+and the state is `out_of_date`. The answer carries `basis` and `templateVersion`: the viewer shows a text only beside the
+sentence with the same basis. A client cannot send the request, the inputs or facts: an unknown field of the body is refused.
+
+| `state` | Meaning |
+|---|---|
+| `written` | `text` is the field; `sources` are the runs and rules of the facts in it; `cautions` and `predicted` are theirs and are shown with it; `notIncluded` are the facts read and left out |
+| `refused` | the model's answer broke a rule, or no fact answers the request; `reason` says which, in French and English |
+| `missing_inputs` | this exam has no result for any element the field reads; `missing` lists them |
+| `out_of_date` | the report the request was made from is not the report of the exam any more: render again, then ask |
+| `unavailable` | the model did not answer, the chat backend is not set up, its answer did not pass the check here, or the use cannot be logged (then the model is not asked) |
+| `limited` | too many requests of this user (2 in flight through api-pacs) or of this workspace (chat backend: rate, calls in flight, calls a day) |
+
+`text` is empty unless `state` is `written`. `missing` also lists the results a written field could not read.
+
+Each request that is not `out_of_date` is logged in MedLog (`report-template`, status `ai_field`): outcome, reason code, number of facts sent and used,
+language, rules version, model, token counts. Never the request, a fact or the text. The event is written also when the
+user's request ended while the model was writing; a use that cannot be logged returns no text.

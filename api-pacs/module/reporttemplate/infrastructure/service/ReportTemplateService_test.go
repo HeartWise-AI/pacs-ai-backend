@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ const (
 
 // studyService is study-service as the two routes of cardio-agent #1180 answer.
 type studyService struct {
+	mu       sync.Mutex
 	resolved []map[string]any
 	headers  []http.Header
 	status   int
@@ -42,6 +44,8 @@ func (stub *studyService) start(t *testing.T) *StudyServiceElements {
 	facts, err := os.ReadFile("../../domain/entity/testdata/three-vessels-left-main.json")
 	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
 		stub.headers = append(stub.headers, r.Header.Clone())
 		if stub.status != 0 {
 			w.WriteHeader(stub.status)
@@ -76,19 +80,27 @@ func (stub *studyService) start(t *testing.T) *StudyServiceElements {
 }
 
 type results struct {
+	// The workspaces the exam and the models were checked for.
+	askedFor  *[]string
 	hidden    bool
 	accessErr error
 	check     func(name, version string) error
 }
 
-func (stub results) RequireStudyVisible(context.Context, string, string) error {
+func (stub results) RequireStudyVisible(_ context.Context, tenantID, _ string) error {
+	if stub.askedFor != nil {
+		*stub.askedFor = append(*stub.askedFor, tenantID)
+	}
 	if stub.hidden {
 		return errors.New(apiError.MissingRecord)
 	}
 	return nil
 }
 
-func (stub results) RecordedModelAccess(_ context.Context, _ string, allow func(string) bool) (func(string, string) error, error) {
+func (stub results) RecordedModelAccess(_ context.Context, tenantID string, allow func(string) bool) (func(string, string) error, error) {
+	if stub.askedFor != nil {
+		*stub.askedFor = append(*stub.askedFor, tenantID)
+	}
 	if stub.check != nil || stub.accessErr != nil {
 		return stub.check, stub.accessErr
 	}
@@ -102,13 +114,20 @@ func (stub results) RecordedModelAccess(_ context.Context, _ string, allow func(
 
 // memory keeps rows; the SQL is tested against PostgreSQL in the repository.
 type memory struct {
+	mu sync.Mutex
+	// The workspace of each read: the SQL of the real repository filters on it.
+	readFor []string
+	// The workspace of each row: a row is read in its own workspace only, as in SQL.
+	tenants  map[string]string
 	rows     map[string]repository.Row
 	expected int
 	audits   int
 }
 
 func (store *memory) audited(ctx context.Context, audit repository.Audit, id string, version int) error {
+	store.mu.Lock()
 	store.audits++
+	store.mu.Unlock()
 	return audit(ctx, nil, id, version)
 }
 func (store *memory) List(_ context.Context, _, userID string) ([]repository.Row, error) {
@@ -120,33 +139,49 @@ func (store *memory) List(_ context.Context, _, userID string) ([]repository.Row
 	}
 	return rows, nil
 }
-func (store *memory) Get(_ context.Context, _, userID, id string) (repository.Row, error) {
+func (store *memory) Get(_ context.Context, tenantID, userID, id string) (repository.Row, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.readFor = append(store.readFor, tenantID)
 	row, ok := store.rows[id]
-	if !ok || (row.OwnerID != userID && !row.Shared) {
+	tenant := store.tenants[id]
+	if tenant == "" {
+		tenant = "t1" // a row a test put in place
+	}
+	if !ok || tenant != tenantID || (row.OwnerID != userID && !row.Shared) {
 		return repository.Row{}, errors.New(apiError.MissingRecord)
 	}
 	return row, nil
 }
-func (store *memory) Create(ctx context.Context, _ string, row repository.Row, audit repository.Audit) (repository.Row, error) {
+func (store *memory) Create(ctx context.Context, tenantID string, row repository.Row, audit repository.Audit) (repository.Row, error) {
 	row.ID, row.Version = storedID, 1
 	if err := store.audited(ctx, audit, row.ID, 1); err != nil {
 		return repository.Row{}, err
 	}
+	store.tenants[row.ID] = tenantID
 	store.rows[row.ID] = row
 	return row, nil
 }
 func (store *memory) Update(ctx context.Context, _ string, row repository.Row, expected int, audit repository.Audit) (repository.Row, error) {
+	store.mu.Lock()
 	store.expected = expected
 	row.Version = expected + 1
+	// A new version does not change who the template is shared with, as in SQL.
+	row.Shared = store.rows[row.ID].Shared
+	store.mu.Unlock()
 	if err := store.audited(ctx, audit, row.ID, row.Version); err != nil {
 		return repository.Row{}, err
 	}
+	store.mu.Lock()
 	store.rows[row.ID] = row
+	store.mu.Unlock()
 	return row, nil
 }
 func (store *memory) SetShared(ctx context.Context, _ string, row repository.Row, shared bool, audit repository.Audit) (repository.Row, error) {
 	row.Shared = shared
+	store.mu.Lock()
 	store.rows[row.ID] = row
+	store.mu.Unlock()
 	return row, store.audited(ctx, audit, row.ID, row.Version)
 }
 func (store *memory) Delete(ctx context.Context, _, _, id string, audit repository.Audit) error {
@@ -157,13 +192,25 @@ func (store *memory) Versions(context.Context, string, string, string) ([]reposi
 	return nil, nil
 }
 
-type auditLog struct {
-	events []medlog.ReportTemplateEvent
-	err    error
+func (store *memory) LogUse(ctx context.Context, id string, version int, audit repository.Audit) error {
+	return store.audited(ctx, audit, id, version)
 }
 
-func (log *auditLog) LogReportTemplateIn(_ context.Context, _ sqlx.ExecerContext, _ string, event medlog.ReportTemplateEvent, _ time.Time) error {
-	log.events = append(log.events, event)
+type auditLog struct {
+	mu      sync.Mutex
+	events  []medlog.ReportTemplateEvent
+	tenants []string
+	err     error
+}
+
+// A write with a context that has ended fails, as the database's does.
+func (log *auditLog) LogReportTemplateIn(ctx context.Context, _ sqlx.ExecerContext, tenantID string, event medlog.ReportTemplateEvent, _ time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	log.events, log.tenants = append(log.events, event), append(log.tenants, tenantID)
 	return log.err
 }
 
@@ -175,7 +222,7 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) fixture {
-	stub, store, log := &studyService{}, &memory{rows: map[string]repository.Row{}}, &auditLog{}
+	stub, store, log := &studyService{}, &memory{rows: map[string]repository.Row{}, tenants: map[string]string{}}, &auditLog{}
 	return fixture{&ReportTemplateService{Repository: store, Elements: stub.start(t), Results: results{}, Audit: log}, stub, store, log}
 }
 
