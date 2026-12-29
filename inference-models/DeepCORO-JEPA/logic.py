@@ -137,7 +137,7 @@ class CustomPredictionService(BasePredictionService):
         if CustomPredictionService.is_initialized:
             return
         from safetensors.torch import load_file
-        from integrated_multilayer import multilayer_model_from_payload
+        from integrated_multilayer import multilayer_model_from_payload, reduce_inference_memory
 
         with open(MODELS_DIR / "config.json") as fp:
             CustomPredictionService.model_config = json.load(fp)
@@ -166,6 +166,8 @@ class CustomPredictionService(BasePredictionService):
                 raise ValueError(f"model_config.json says heads.{head} = {heads[head]} but the weights say otherwise")
         if bool(structure.get("mask_decoder_views")) != (getattr(model, "mask_decoder_views", None) is not None):
             raise ValueError("model_config.json and the weights disagree on the second mask decoder (mask_decoder_views)")
+        if device == "cuda":  # bfloat16 autocast runs on the GPU only; a CPU run (development) stays in float32
+            reduce_inference_memory(model)
         CustomPredictionService.models["deepcoro_jepa"] = model
         CustomPredictionService.thresholds = thresholds
         CustomPredictionService.unsupported = unsupported

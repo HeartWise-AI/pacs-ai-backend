@@ -132,3 +132,29 @@ def test_the_ffr_ifr_block_quotes_the_auroc_of_the_result_model_in_both_language
         assert f"Test AUROC about {en}. " in english and f"AUROC test environ {fr_text}. " in french
         assert f"Test AUROC about {en}. " in both_languages
         assert not any(o in text for o in others for text in (english, french, both_languages)), model
+
+
+def test_the_lower_memory_model_gives_the_same_outputs_in_one_encoder_call_per_pass(tiny):
+    """reduce_inference_memory: same state dict keys, same number of encoder calls, outputs equal up to rounding. On the CPU,
+    without autocast, the bfloat16 step is undone here; its equality under GPU autocast is measured on real studies."""
+    import integrated_multilayer as im
+    one, load = tiny
+    state = with_views(dict(one.state_dict()), 0.5)
+    plain, low = load(state), load(state)
+    with pytest.raises(RuntimeError):
+        im.reduce_inference_memory(load(state).train())
+    im.reduce_inference_memory(low, clips_per_block=2)
+    assert low.enc.blocks[0].mlp.fc1.weight.dtype == torch.bfloat16 and low.enc.blocks[0].norm1.weight.dtype == torch.float32
+    assert {k: v.shape for k, v in low.state_dict().items()} == {k: v.shape for k, v in plain.state_dict().items()}
+    with pytest.raises(RuntimeError):
+        im.reduce_inference_memory(low)
+    low.float()
+    low.load_state_dict(state, strict=True)
+    calls = []
+    low.enc.register_forward_hook(lambda *_: calls.append(1))
+    clips = [torch.rand(16, 64, 64) for _ in range(5)]
+    with torch.inference_mode():
+        a, b = (m(clips, full_res=224, crop_res=224, max_full_views=12, crops_per_group=1) for m in (plain, low))
+    assert len(calls) == b["encoder_passes"] == a["encoder_passes"]
+    for key in ("severity", "binary_logits", "mask_logits", "mask_fractions"):
+        assert torch.allclose(a[key].float(), b[key].float(), atol=1e-3, rtol=1e-3), key

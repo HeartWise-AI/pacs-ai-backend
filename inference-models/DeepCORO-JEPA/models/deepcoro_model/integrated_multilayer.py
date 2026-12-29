@@ -264,6 +264,38 @@ class MultiLayerStudyModel(IntegratedStudyModel):
             self._study_active = False
 
 
+def reduce_inference_memory(model: MultiLayerStudyModel, clips_per_block: int = 16) -> MultiLayerStudyModel:
+    """Lower peak GPU memory of a served model (inference only, never for training). Weights file and passes unchanged.
+
+    - The encoder's Linear and Conv weights are stored in bfloat16, the type autocast converts them to at every call:
+      same outputs, no second copy. Norms and embeddings stay in float32.
+    - Each encoder block runs ``clips_per_block`` clips at a time and each mask decoder one run at a time. Every clip
+      still goes once through every block of the same encoder call. Sums may round differently (last digits).
+    """
+    if clips_per_block < 1:
+        raise ValueError("clips_per_block must be positive")
+    if model.training or getattr(model, "_inference_memory_reduced", False):
+        raise RuntimeError("reduce_inference_memory needs a model in eval mode and can be applied once")
+    for module in model.enc.modules():
+        if type(module) in (nn.Linear, nn.Conv2d, nn.Conv3d):
+            module.to(torch.bfloat16)
+    for block in model.enc.blocks:
+        def grouped(x, mask=None, *args, _inner=block.forward, **kwargs):
+            if mask is not None or len(x) <= clips_per_block:
+                return _inner(x, mask, *args, **kwargs)
+            return torch.cat([_inner(part, None, *args, **kwargs) for part in x.split(clips_per_block)])
+        block.forward = grouped
+    for decoder in (model.mask_decoder, model.mask_decoder_views):
+        if decoder is None:
+            continue
+        def per_run(tokens, frames, grid, intermediate, _inner=decoder.forward):
+            return torch.cat([_inner(tokens[i:i + 1], frames[i:i + 1], grid, intermediate=tuple(x[i:i + 1] for x in intermediate))
+                              for i in range(len(tokens))])
+        decoder.forward = per_run
+    model._inference_memory_reduced = True
+    return model
+
+
 def upgrade_v1_bundle(checkpoint: str | Path, device="cpu", train_blocks=0,
                       block_indices=DEFAULT_LAYERS):
     """Import all v1 weights into an exact-function, zero-gate v2 warm start."""
