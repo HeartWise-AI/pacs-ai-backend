@@ -329,7 +329,66 @@ def validate_manifest(directory: Path) -> str:
         isinstance(manifest.get("supportedAdditionalMetadata"), list),
         "supportedAdditionalMetadata must be a list",
     )
-    return f"Validated {manifest['modelId']} {manifest['version']}"
+    deprecated = validate_deprecation(manifest, directory)
+    return f"Validated {manifest['modelId']} {manifest['version']}" + (f"; {deprecated}" if deprecated else "")
+
+
+DEPRECATED_FIELD = "deprecated"
+DEPRECATED_KEYS = ("since", "replacedBy", "reason")
+
+
+def model_names(root: Path) -> dict[str, bool]:
+    """modelName (the name the platform registers and shows) of every model under ``root``, and whether it is
+    deprecated."""
+    found: dict[str, bool] = {}
+    for path in sorted(root.glob("**/data/model_info.json")):
+        try:
+            other = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(other, dict) and isinstance(other.get("modelName"), str):
+            found[other["modelName"]] = DEPRECATED_FIELD in other
+    return found
+
+
+def validate_deprecation(manifest: dict, directory: Path | None = None, known: dict[str, bool] | None = None) -> str:
+    """``deprecated`` in data/model_info.json: {since: YYYY-MM-DD, replacedBy: modelName of another model, reason}.
+    Absent: the model is current. Returns the words for the report, or "" when the model is not deprecated."""
+    if DEPRECATED_FIELD not in manifest:
+        return ""
+    entry = manifest[DEPRECATED_FIELD]
+    require(
+        isinstance(entry, dict),
+        f"{DEPRECATED_FIELD} must be an object with {', '.join(DEPRECATED_KEYS)}; leave it out for a current model",
+    )
+    unknown = sorted(str(key) for key in set(entry) - set(DEPRECATED_KEYS))
+    require(not unknown, f"{DEPRECATED_FIELD} has unknown keys: {', '.join(unknown)}")
+    for key in DEPRECATED_KEYS:
+        require(
+            isinstance(entry.get(key), str) and entry[key].strip() == entry[key] and bool(entry[key]),
+            f"{DEPRECATED_FIELD}.{key} must be a non-empty text",
+        )
+    since = entry["since"]
+    try:
+        valid_date = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", since)) and bool(datetime.strptime(since, "%Y-%m-%d"))
+    except ValueError:
+        valid_date = False
+    require(valid_date, f"{DEPRECATED_FIELD}.since must be a date written YYYY-MM-DD, got {since!r}")
+    replaced_by = entry["replacedBy"]
+    require(replaced_by not in (manifest.get("modelName"), manifest.get("modelId")), f"{DEPRECATED_FIELD}.replacedBy names the model itself")
+    if known is None and directory is not None:
+        try:
+            directory.resolve().relative_to(REPOSITORY_ROOT / "inference-models")
+            known = model_names(REPOSITORY_ROOT / "inference-models")
+        except ValueError:
+            known = None
+    if known is not None:
+        require(
+            replaced_by in known,
+            f"{DEPRECATED_FIELD}.replacedBy {replaced_by!r} is not the modelName of a model of this repository",
+        )
+        require(not known[replaced_by], f"{DEPRECATED_FIELD}.replacedBy {replaced_by!r} is itself deprecated")
+    return f"DEPRECATED since {since}, replaced by {replaced_by}: not for new deployments"
 
 
 def validate_repository_mapping(directory: Path) -> str:

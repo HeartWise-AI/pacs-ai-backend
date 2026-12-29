@@ -1,3 +1,9 @@
+> **Deprecated since 2026-12-29: use [CathEF-CLIP](../CathEF-CLIP/README.md).**
+> CathEF (this folder, `CATH-EF`) is kept so that results already stored stay readable and reproducible. Do not deploy
+> it on a new site, do not link it to an ingestion job and do not publish a new image: `scripts/release-model.py`
+> refuses it unless `--allow-deprecated` is given. The owner confirmed on 2026-12-29 that 1.6.0 to 1.6.4 are
+> equivalent. `data/model_info.json` carries the `deprecated` entry.
+
 To build the docker image and push it to the docker hub, run the following command:
 
 ```
@@ -22,6 +28,7 @@ docker run -it --network pacs-net --gpus all --entrypoint /bin/bash heartwisehub
 
 ## Changelog
 
+- Deprecated 2026-12-29 in favour of CathEF-CLIP (`deprecated` in `data/model_info.json`); the version stays 1.6.4 and no image of it is published.
 - 1.6.4: model facts and nginx timeout (owner's decision, 2026-12-29). `input_requirements.partial_exam`: on an exam
   that is still arriving, PACS-AI may start the model once 2 left coronary series are fully stored, instead of waiting
   for the whole exam (the model keeps left coronary runs only for the LVEF). nginx waits 300 seconds for a prediction,

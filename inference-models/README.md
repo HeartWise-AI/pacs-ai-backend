@@ -162,6 +162,25 @@ docker build --secret id=hf_token,src=./hf_token.txt -t heartwisehub/<model>:<v>
 ```
 Keep `hf_token.txt` gitignored. Gated repos return 401 anonymously.
 
+## Deprecated models
+
+A model that another one replaced keeps its folder, so that stored results stay readable, and says so in
+`data/model_info.json`:
+
+```json
+"deprecated": {"since": "2026-12-29", "replacedBy": "CathEF-CLIP", "reason": "..."}
+```
+
+`since` is a date (YYYY-MM-DD), `replacedBy` the `modelName` of another model of this repository that is not itself
+deprecated, `reason` one sentence. `scripts/verify-model.py source` validates the entry and reports it in the `manifest`
+check; `scripts/release-model.py` refuses to build or publish the model unless `--allow-deprecated` is given (for a
+security rebuild of a model that a site still runs). The container serves the entry in `/inference/model-info`. Add a
+banner at the top of the model's README.
+
+| Deprecated | Since | Use instead |
+|---|---|---|
+| CathEF (`CATH-EF`) | 2026-12-29 | CathEF-CLIP |
+
 ## Before you ship a model image
 
 The platform stores more than your container returns, and reads more than `/inference/predict`. Check, in this order:

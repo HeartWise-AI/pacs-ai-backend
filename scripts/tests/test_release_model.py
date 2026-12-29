@@ -315,6 +315,33 @@ class ReleaseModelTests(unittest.TestCase):
             self.assertIsNone(RELEASE.verify_same_outputs(self.model_dir, "image", "repository", self.metadata()))
         verify.assert_not_called()
 
+    def test_a_deprecated_model_is_not_released_unless_forced(self):
+        self.write_manifest()
+        self.assertIsNone(RELEASE.refuse_deprecated_model(self.model_dir))
+        self.manifest["deprecated"] = {"since": "2026-12-29", "replacedBy": "Other", "reason": "Replaced."}
+        self.write_manifest()
+        with self.assertRaisesRegex(RELEASE.ReleaseError, "deprecated since 2026-12-29, replaced by Other.*--allow-deprecated"):
+            RELEASE.refuse_deprecated_model(self.model_dir)
+        self.assertIn("released anyway", RELEASE.refuse_deprecated_model(self.model_dir, allow_deprecated=True))
+        self.metadata()  # verification still reads the manifest of a deprecated model
+        # release() refuses before it touches git or docker, and the flag exists.
+        arguments = RELEASE.parse_args([str(self.model_dir)])
+        self.assertFalse(arguments.allow_deprecated)
+        self.assertTrue(RELEASE.parse_args([str(self.model_dir), "--allow-deprecated"]).allow_deprecated)
+        with mock.patch.object(RELEASE, "REPOSITORY_ROOT", self.root), \
+                mock.patch.object(RELEASE, "require_clean_worktree") as clean, \
+                mock.patch.object(RELEASE, "run_command") as run:
+            with self.assertRaisesRegex(RELEASE.ReleaseError, "deprecated"):
+                RELEASE.release(arguments)
+        clean.assert_not_called()
+        run.assert_not_called()
+
+    def test_the_legacy_cathef_is_deprecated_and_cathef_clip_is_not(self):
+        models = RELEASE.REPOSITORY_ROOT / "inference-models"
+        with self.assertRaisesRegex(RELEASE.ReleaseError, "CathEF is deprecated since 2026-12-29, replaced by CathEF-CLIP"):
+            RELEASE.refuse_deprecated_model(models / "CATH-EF")
+        self.assertIsNone(RELEASE.refuse_deprecated_model(models / "CathEF-CLIP"))
+
     def test_local_only_manifest_is_refused_before_release(self):
         self.manifest["releaseChannel"] = "local"
         self.write_manifest()

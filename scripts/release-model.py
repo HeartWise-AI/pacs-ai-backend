@@ -258,6 +258,24 @@ def refuse_local_only_manifest(manifest: Mapping[str, Any]) -> None:
         raise ReleaseError('releaseChannel must be "local" when set')
 
 
+def refuse_deprecated_model(model_dir: Path, allow_deprecated: bool = False) -> str | None:
+    """A model with ``deprecated`` in its manifest is not built or published, unless forced (a security rebuild of a
+    model a site still runs). Returns the notice to log when forced, None for a current model."""
+    try:
+        manifest = json.loads((model_dir / "data" / "model_info.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None  # load_release_metadata reports an unreadable manifest
+    entry = manifest.get("deprecated") if isinstance(manifest, dict) else None
+    if entry is None:
+        return None
+    replaced_by = entry.get("replacedBy") if isinstance(entry, dict) else None
+    since = entry.get("since") if isinstance(entry, dict) else None
+    words = f"{manifest.get('modelId')} is deprecated since {since}, replaced by {replaced_by}"
+    if not allow_deprecated:
+        raise ReleaseError(f"{words}: release-model.py does not build or publish it. Give --allow-deprecated to force it")
+    return f"{words}: released anyway (--allow-deprecated)"
+
+
 def load_release_metadata(model_dir: Path, source_revision: str) -> ReleaseMetadata:
     manifest_path = model_dir / "data" / "model_info.json"
     try:
@@ -841,6 +859,9 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
     except ValueError as exc:
         raise ReleaseError("Model directory must be inside inference-models/") from exc
 
+    forced = refuse_deprecated_model(model_dir, getattr(args, "allow_deprecated", False))
+    if forced:
+        log(forced)
     require_clean_worktree()
     source_revision = resolve_source_revision()
     channel = getattr(args, "channel", RELEASE_CHANNEL)
@@ -1005,6 +1026,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--reuse-existing",
         action="store_true",
         help="Verify and reuse an identical existing immutable image instead of rebuilding it",
+    )
+    parser.add_argument(
+        "--allow-deprecated",
+        action="store_true",
+        help="Release a model whose manifest says deprecated (refused otherwise)",
     )
     parser.add_argument(
         "--evidence",

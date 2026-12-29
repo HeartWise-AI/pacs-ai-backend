@@ -62,6 +62,41 @@ class VerifyModelTests(unittest.TestCase):
             detail = VERIFY.validate_manifest(root)
         self.assertIn("TestModel 1.0.0", detail)
 
+    def test_manifest_deprecation(self):
+        """deprecated = {since, replacedBy, reason}: accepted and reported; absent means current."""
+        known = {"Test Model": False, "Newer": False, "Older": True}
+
+        def check(entry):
+            return VERIFY.validate_deprecation({**self.valid_manifest(), "deprecated": entry}, known=known)
+
+        self.assertEqual("", VERIFY.validate_deprecation(self.valid_manifest(), known=known))
+        good = {"since": "2026-12-29", "replacedBy": "Newer", "reason": "Replaced by Newer."}
+        self.assertEqual("DEPRECATED since 2026-12-29, replaced by Newer: not for new deployments", check(good))
+        for bad in (None, True, "yes", [], {}, {**good, "until": "2027-01-01"}, {**good, "since": "29/12/2026"},
+                    {**good, "since": "2026-13-01"}, {**good, "since": 20261229}, {**good, "replacedBy": ""},
+                    {**good, "replacedBy": "Unknown"}, {**good, "replacedBy": "Older"}, {**good, "replacedBy": "TestModel"},
+                    {**good, "replacedBy": "Test Model"},
+                    {**good, "reason": " "}, {"since": "2026-12-29", "replacedBy": "Newer"}):
+            with self.subTest(bad), self.assertRaises(VERIFY.VerificationError):
+                check(bad)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data").mkdir()
+            (root / "data" / "model_info.json").write_text(
+                json.dumps({**self.valid_manifest(), "deprecated": good}), encoding="utf-8")
+            self.assertIn("DEPRECATED since 2026-12-29, replaced by Newer", VERIFY.validate_manifest(root))
+
+    def test_the_deprecated_models_of_the_repository(self):
+        """CathEF (CATH-EF) is deprecated in favour of CathEF-CLIP (owner, 2026-12-29); no other model is."""
+        models = REPOSITORY_ROOT / "inference-models"
+        self.assertEqual(["CathEF"], [name for name, deprecated in VERIFY.model_names(models).items() if deprecated])
+        detail = VERIFY.validate_manifest(models / "CATH-EF")
+        self.assertIn("DEPRECATED since 2026-12-29, replaced by CathEF-CLIP", detail)
+        self.assertNotIn("DEPRECATED", VERIFY.validate_manifest(models / "CathEF-CLIP"))
+        readme = (models / "CATH-EF" / "README.md").read_text(encoding="utf-8")
+        self.assertTrue(readme.startswith("> **Deprecated since 2026-12-29: use [CathEF-CLIP]"))
+        self.assertIn("| CathEF (`CATH-EF`) | 2026-12-29 | CathEF-CLIP |", (models / "README.md").read_text(encoding="utf-8"))
+
     def test_manifest_contract_rejects_invalid_concurrency(self):
         manifest = self.valid_manifest()
         manifest["resources"]["maxConcurrentInferences"] = 2
