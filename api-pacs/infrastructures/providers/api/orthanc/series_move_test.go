@@ -200,6 +200,9 @@ func TestSuccessWithMissingImagesIsRetriedNotReportedComplete(t *testing.T) {
 }
 
 func TestSuccessWithMissingImagesAfterLastAttemptIsFailure(t *testing.T) {
+	// The rule before the gate: the count alone fails the move. With the
+	// gate, see short_series_test.go.
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
 	now := time.Unix(1000, 0)
 	withTracker(t, &now)
 	fake := &fakeOrthanc{states: []string{"Success"}, localImages: 1}

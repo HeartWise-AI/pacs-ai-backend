@@ -34,6 +34,9 @@ func backgroundMoveSlots() int {
 	return defaultBackgroundMoveSlots
 }
 
+// BackgroundMoveSlots is how many background moves Orthanc is given at once.
+func BackgroundMoveSlots() int { return backgroundMoveSlots() }
+
 // One dispatcher at a time, so two callers cannot both fill the last slot.
 var dispatchMu sync.Mutex
 

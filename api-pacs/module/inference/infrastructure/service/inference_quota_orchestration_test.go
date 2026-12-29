@@ -137,6 +137,7 @@ func manualQuotaPlannerService(t *testing.T, quotaManager *recordingInferenceQuo
 		InferenceProcessingRunRepositoryInterface: runRepository,
 		InferenceQuotaManagerInterface:            quotaManager,
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{local: true},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{local: true}),
 		ProcessingDispatcherInterface: &guardedProcessingDispatcher{
 			dispatchCall:          dispatchCalls,
 			response:              serviceTypes.DispatchStudyResponse{JobID: "study-service-job-a"},
@@ -246,6 +247,7 @@ func TestManualReprocessRefundsQuotaWhenPreDispatchRequestBuildFails(t *testing.
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            quotaManager,
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{local: true},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{local: true}),
 		ProcessingDispatcherInterface:             dispatcher,
 		StudyServiceDispatchSemaphore:             make(chan struct{}, 1),
 	}
@@ -305,6 +307,7 @@ func TestManualReprocessCorrelationFailureRefundsQuotaAndLeavesStudyRetryable(t 
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            quotaManager,
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{local: true},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{local: true}),
 		ProcessingDispatcherInterface:             dispatcher,
 		StudyServiceDispatchSemaphore:             make(chan struct{}, 1),
 	}
@@ -379,6 +382,7 @@ func TestManualReprocessAcceptedCorrelationFailureRemainsCharged(t *testing.T) {
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            quotaManager,
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{local: true},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{local: true}),
 		ProcessingDispatcherInterface:             dispatcher,
 		StudyServiceDispatchSemaphore:             make(chan struct{}, 1),
 	}

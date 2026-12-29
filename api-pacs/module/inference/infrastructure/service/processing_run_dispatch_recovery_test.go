@@ -149,6 +149,8 @@ func newRecoveryFixture(t *testing.T) *recoveryFixture {
 		response: serviceTypes.DispatchStudyResponse{JobID: "study-job-1"}, dispatchCall: fixture.dispatched, dispatchRelease: fixture.release,
 	}}
 	fixture.service = &InferenceCommandService{
+		// The candidates of these tests are retrieved exams, complete and at rest.
+		OrthancCommandServiceInterface:            completeExamGate(),
 		InferenceCommandRepositoryInterface:       &guardedDispatchCommandRepository{},
 		InferenceProcessingRunRepositoryInterface: runs,
 		InferenceQueryRepositoryInterface:         queries,

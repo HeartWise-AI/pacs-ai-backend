@@ -240,8 +240,9 @@ func predictService(store *predictDownloadStore, tags []string, minimum, maximum
 		DockerInferenceAPIInterface: &downloadBoundsModelAPI{
 			tags: tags, minimum: minimum, maximum: maximum,
 		},
-		OrthancAPIInterface: orthanc.Init(store.server.URL),
-		TenantStudies:       retrievedTenantStudies{"tenant-a": {downloadStudyUID}},
+		OrthancAPIInterface:            orthanc.Init(store.server.URL),
+		OrthancCommandServiceInterface: completeExamGate(),
+		TenantStudies:                  retrievedTenantStudies{"tenant-a": {downloadStudyUID}},
 	}
 }
 
@@ -369,4 +370,10 @@ func TestPredictMetadataDownloadStopsReadingOversizedBulkData(t *testing.T) {
 	require.LessOrEqual(t, store.bulkBytes.Load(), int64(requiredMaxInstanceBytes+downloadReadSlack))
 	require.Error(t, err)
 	require.Empty(t, request.SeriesInstanceMetadata)
+}
+
+// The tenant of this test has no ingestion job: the exam completeness gate
+// compares its exam with no modality.
+func (*downloadBoundsRepository) SelectInferenceIngestionJobs(*string) ([]entity.InferenceIngestionJob, error) {
+	return nil, nil
 }

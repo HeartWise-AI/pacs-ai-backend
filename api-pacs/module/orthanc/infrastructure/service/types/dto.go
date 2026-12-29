@@ -48,6 +48,20 @@ type RetrieveModalityStudyBySeries struct {
 	UserID           *string
 }
 
+// StudyStoredFactsQuery asks what is stored of a study, compared with the
+// tenant's modalities given.
+type StudyStoredFactsQuery struct {
+	TenantID         string
+	StudyInstanceUID string
+	// ModalityIDs are the modalities the study may have come from.
+	ModalityIDs []string
+	// SeriesInstanceUIDs, when given, limit the question to those series.
+	SeriesInstanceUIDs []string
+	// UploadStandsAlone: a finished upload of the tenant is taken as it is,
+	// without asking any modality (someone asked to run on what they uploaded).
+	UploadStandsAlone bool
+}
+
 // StoreStudyCustomSeries asks to C-STORE one registered model-run report.
 // Identity, study and PDF come from the report registered for ExecutionID,
 // never from the request.

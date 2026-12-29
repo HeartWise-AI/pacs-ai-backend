@@ -545,6 +545,7 @@ func TestARunOnPickedSeriesOfAModelWithPhasesMustDeclareOne(t *testing.T) {
 		for name, mutate := range map[string]func(*viewerRunFixture, *serviceTypes.CreateViewerModelRun) string{
 			"a study that is not stored locally": func(fixture *viewerRunFixture, _ *serviceTypes.CreateViewerModelRun) string {
 				fixture.service.OrthancAPIInterface = &manualReprocessOrthancAPI{local: false}
+				fixture.service.OrthancCommandServiceInterface = storedExamGate(fixture.service.OrthancAPIInterface)
 				return apiError.StudyNotAvailableLocally
 			},
 			"a study the caller cannot run on": func(fixture *viewerRunFixture, _ *serviceTypes.CreateViewerModelRun) string {

@@ -88,6 +88,15 @@ func ExecutionProcedurePhase(declared string) string {
 	return entity.DiagnosticProcedurePhase
 }
 
+// ClaimExecutionForDispatch names the execution of a study-wide run that is
+// about to be sent.
+type ClaimExecutionForDispatch struct {
+	TenantID, StudyInstanceUID, ProcessingRunID, CandidateID, ModelName string
+	// Token is the claimant's own mark, new for every claim: it is stored
+	// with the claim, and only the one who holds it ends the claim.
+	Token string
+}
+
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.
 type CreateInferenceIngestionProcessingRunPlan struct {
 	Run        CreateInferenceIngestionProcessingRun

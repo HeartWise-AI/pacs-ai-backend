@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +34,18 @@ type realtimeWorklistE2EState struct {
 	runs            map[string]entity.InferenceIngestionProcessingRun
 	executions      map[string]entity.InferenceIngestionProcessingJob
 	dispatchUpdates chan string
+	// viewerRunsModel: the models a viewer run is running on the exam.
+	viewerRunsModel map[string]bool
+	// viewerRunsModelBeforePlan: the viewer run is seen before the plan is
+	// made too, not only by the claim (it started earlier).
+	viewerRunsModelBeforePlan bool
+	claimed                   []string
+	claimMu                   sync.Mutex
+	claims                    map[string]repositoryTypes.ClaimExecutionForDispatch
+	// claimExpired: the claims whose lifetime passed (by the database's clock).
+	claimExpired      map[string]bool
+	sentClaims        []string
+	failMarkRetrieved error
 }
 
 func (state *realtimeWorklistE2EState) ListInferenceIngestionCandidates(data repositoryTypes.ListInferenceIngestionCandidates) ([]entity.InferenceIngestionCandidate, error) {
@@ -174,13 +188,81 @@ func (state *realtimeWorklistE2EState) UpdateCandidateDispatchState(repositoryTy
 	return nil
 }
 
+func (state *realtimeWorklistE2EState) UpdateCandidateRetrievalState(data repositoryTypes.UpdateCandidateRetrievalState) error {
+	candidate, exists := state.candidates[data.ID]
+	if !exists {
+		return errors.New(apiError.MissingRecord)
+	}
+	if data.LastRetrievalState != nil {
+		candidate.LastRetrievalState = data.LastRetrievalState
+	}
+	if data.LastRetrievalError != nil {
+		candidate.LastRetrievalError = data.LastRetrievalError
+	}
+	state.candidates[data.ID] = candidate
+	return nil
+}
+
+// ClaimExecutionForDispatch refuses while the viewer runs the model, and an
+// execution that is claimed already, as the repository does.
+func (state *realtimeWorklistE2EState) ClaimExecutionForDispatch(_ context.Context, data repositoryTypes.ClaimExecutionForDispatch) error {
+	state.claimMu.Lock()
+	defer state.claimMu.Unlock()
+	if state.viewerRunsModel[data.ModelName] {
+		return errors.New(apiError.RunAlreadyActive)
+	}
+	key := data.ProcessingRunID + "/" + data.CandidateID + "/" + data.ModelName
+	if state.claims == nil {
+		state.claims = map[string]repositoryTypes.ClaimExecutionForDispatch{}
+	}
+	if _, held := state.claims[key]; held {
+		if slices.Contains(state.sentClaims, key) {
+			return errors.New(apiError.DuplicateRecord)
+		}
+		// Not sent: taken over only after its lifetime.
+		if !state.claimExpired[key] {
+			return errors.New(apiError.DispatchUnderWay)
+		}
+		delete(state.claimExpired, key)
+	}
+	if data.Token == "" {
+		return errors.New(apiError.InvalidPayload)
+	}
+	state.claims[key] = data
+	state.claimed = append(state.claimed, data.ModelName)
+	return nil
+}
+
+func (state *realtimeWorklistE2EState) FinishExecutionDispatch(_ context.Context, data repositoryTypes.ClaimExecutionForDispatch, sent bool) error {
+	state.claimMu.Lock()
+	defer state.claimMu.Unlock()
+	key := data.ProcessingRunID + "/" + data.CandidateID + "/" + data.ModelName
+	if state.claims[key].Token != data.Token {
+		return errors.New(apiError.MissingRecord) // taken over: its new holder's
+	}
+	if sent {
+		state.sentClaims = append(state.sentClaims, key)
+	} else {
+		delete(state.claims, key)
+	}
+	return nil
+}
+
+func (state *realtimeWorklistE2EState) ViewerRunActiveForModel(_ context.Context, _, _, modelName string) (bool, error) {
+	state.claimMu.Lock()
+	defer state.claimMu.Unlock()
+	return state.viewerRunsModelBeforePlan && state.viewerRunsModel[modelName], nil
+}
+
 func (state *realtimeWorklistE2EState) MarkCandidateRetrievalQueued(id string) error {
 	candidate, exists := state.candidates[id]
 	if !exists {
 		return errors.New(apiError.MissingRecord)
 	}
 	queued := "queued"
+	queuedAt := time.Now()
 	candidate.Status = entity.InferenceIngestionCandidateStatusRetrievalQueued
+	candidate.RetrievalQueuedAt = &queuedAt // as the repository does
 	candidate.OrthancJobIDs = nil
 	candidate.LastRetrievalState = &queued
 	candidate.LastRetrievalError = nil
@@ -244,6 +326,9 @@ func (state *realtimeWorklistE2EState) UpsertRetrievedIngestionCandidates(ctx co
 }
 
 func (state *realtimeWorklistE2EState) MarkCandidateRetrievedWithContext(data repositoryTypes.UpdateCandidateRetrievalState) error {
+	if state.failMarkRetrieved != nil {
+		return state.failMarkRetrieved
+	}
 	candidate, exists := state.candidates[data.ID]
 	if !exists {
 		return errors.New(apiError.MissingRecord)
@@ -483,6 +568,7 @@ func TestRealtimeWorklistAutomaticMixedOutcomeAndManualHistoryEndToEnd(t *testin
 		WorklistNotificationPublisherInterface: broker,
 		InferenceQuotaManagerInterface:         &allowAllInferenceQuotaManager{},
 		OrthancAPIInterface:                    &manualReprocessOrthancAPI{local: true},
+		OrthancCommandServiceInterface:         storedExamGate(&manualReprocessOrthancAPI{local: true}),
 		StudyServiceDispatchSemaphore:          make(chan struct{}, 1),
 	}
 	configureReadyInferenceContainer(command)

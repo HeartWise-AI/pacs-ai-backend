@@ -995,3 +995,7 @@ func TestCancelProcessingRunAnswersForAModelThatJoinedOnTheSecondRead(t *testing
 	require.Equal(t, 1, detail.Active)
 	require.NotNil(t, detail.CancelledAt)
 }
+
+func (repository *cancelRunRepository) ViewerRunActiveForModel(context.Context, string, string, string) (bool, error) {
+	return false, nil
+}

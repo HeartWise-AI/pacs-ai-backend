@@ -73,6 +73,7 @@ func TestManualReprocessMissingFromOrthancQueuesFreshPACSRetrieval(t *testing.T)
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            quotaManager,
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{local: false},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{local: false}),
 		ProcessingDispatcherInterface:             dispatcher,
 	}
 	userID := "user-a"
@@ -101,6 +102,7 @@ func TestManualReprocessRetrievalFailureTerminatesRunWithActionableReason(t *tes
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            quotaManager,
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{local: false},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{local: false}),
 	}
 	userID := "user-a"
 	result, err := service.CreateManualStudyProcessingRun(context.Background(), serviceTypes.CreateStudyProcessingRun{
@@ -142,6 +144,7 @@ func TestSuccessfulReretrievalDispatchesCommittedManualExecution(t *testing.T) {
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            &recordingInferenceQuotaManager{},
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{local: false},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{local: false}),
 		ProcessingDispatcherInterface:             dispatcher,
 		StudyServiceDispatchSemaphore:             make(chan struct{}, 1),
 	}
@@ -173,13 +176,12 @@ func TestSuccessfulReretrievalDispatchesCommittedManualExecution(t *testing.T) {
 func TestFreshManualRetrievalTriggersCMoveAndConfirmsLocalStudy(t *testing.T) {
 	state, job, candidate := manualReprocessRetrievalFixture()
 	require.NoError(t, state.MarkCandidateRetrievalQueued(candidate.ID))
-	command := &manualRetrievalOrthancCommand{}
+	store := &manualReprocessOrthancAPI{localResponses: []bool{false, true}}
+	command := &manualRetrievalOrthancCommand{OrthancCommandServiceInterface: storedExamGate(store)}
 	service := &InferenceCommandService{
 		InferenceCommandRepositoryInterface: state,
-		OrthancAPIInterface: &manualReprocessOrthancAPI{
-			localResponses: []bool{false, true},
-		},
-		OrthancCommandServiceInterface: command,
+		OrthancAPIInterface:                 store,
+		OrthancCommandServiceInterface:      command,
 		OrthancQueryServiceInterface: &manualRetrievalOrthancQuery{jobs: []orthancAPITypes.GetJobResponse{{
 			ID: "new-cmove-job", State: string(orthancAPITypes.JobSuccess),
 		}}},
@@ -196,13 +198,14 @@ func TestFreshManualRetrievalTriggersCMoveAndConfirmsLocalStudy(t *testing.T) {
 
 func TestSuccessfulCMoveWithoutLocalStudyIsRetrievalFailure(t *testing.T) {
 	service := &InferenceCommandService{
-		OrthancAPIInterface: &manualReprocessOrthancAPI{local: false},
+		OrthancAPIInterface:            &manualReprocessOrthancAPI{local: false},
+		OrthancCommandServiceInterface: storedExamGate(&manualReprocessOrthancAPI{local: false}),
 		OrthancQueryServiceInterface: &manualRetrievalOrthancQuery{jobs: []orthancAPITypes.GetJobResponse{{
 			ID: "cmove-job-a", State: string(orthancAPITypes.JobSuccess),
 		}}},
 	}
 
-	result, err := service.waitForCandidateRetrieval(context.Background(), "1.2.3", []string{"cmove-job-a"})
+	result, err := service.waitForCandidateRetrieval(context.Background(), entity.InferenceIngestionJob{TenantID: "tenant-a", DICOMModality: "pacs"}, entity.InferenceIngestionCandidate{ID: "candidate-a", StudyInstanceUID: "1.2.3"}, []string{"cmove-job-a"})
 
 	require.NoError(t, err)
 	require.Equal(t, candidateRetrievalOutcomeFailure, result.Outcome)
@@ -216,15 +219,23 @@ func TestPartialLocalStudyDoesNotCompleteRetrievalWhileCMoveIsPending(t *testing
 		{ID: "cmove-job-b", State: string(orthancAPITypes.JobRunning)},
 	}}
 	service := &InferenceCommandService{
-		OrthancAPIInterface:          &manualReprocessOrthancAPI{local: true},
-		OrthancQueryServiceInterface: query,
+		OrthancAPIInterface:            &manualReprocessOrthancAPI{local: true},
+		OrthancCommandServiceInterface: storedExamGate(&manualReprocessOrthancAPI{local: true}),
+		OrthancQueryServiceInterface:   query,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := service.waitForCandidateRetrieval(ctx, "1.2.3", []string{"cmove-job-a", "cmove-job-b"})
+	result, err := service.waitForCandidateRetrieval(ctx, entity.InferenceIngestionJob{TenantID: "tenant-a", DICOMModality: "pacs"}, entity.InferenceIngestionCandidate{ID: "candidate-a", StudyInstanceUID: "1.2.3"}, []string{"cmove-job-a", "cmove-job-b"})
 
-	require.ErrorIs(t, err, context.Canceled)
+	if examCompleteGateEnabled() {
+		// The worker looks once and leaves the candidate queued with its moves.
+		require.NoError(t, err)
+		require.Equal(t, candidateRetrievalOutcomeWaiting, result.Outcome)
+		require.Equal(t, []string{"cmove-job-a", "cmove-job-b"}, result.OrthancJobIDs)
+	} else {
+		require.ErrorIs(t, err, context.Canceled)
+	}
 	require.Equal(t, 1, query.calls, "retrieval must inspect every C-MOVE job before accepting a locally visible study")
 }
 
@@ -237,6 +248,7 @@ func TestManualReprocessLocalCheckFailureDoesNotReserveQuotaOrCreateRun(t *testi
 		InferenceProcessingRunRepositoryInterface: state,
 		InferenceQuotaManagerInterface:            quotaManager,
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{err: errors.New("Orthanc unavailable")},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{err: errors.New("Orthanc unavailable")}),
 	}
 	userID := "user-a"
 

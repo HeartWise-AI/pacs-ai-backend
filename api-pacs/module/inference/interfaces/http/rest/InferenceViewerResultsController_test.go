@@ -119,6 +119,10 @@ func TestRunStudyModelMapsErrors(t *testing.T) {
 	for code, status := range map[string]int{
 		apiError.RunAlreadyActive:          http.StatusConflict,
 		apiError.StudyNotAvailableLocally:  http.StatusConflict,
+		apiError.StudyStillBeingRetrieved:  http.StatusConflict,
+		apiError.StudyStillBeingUploaded:   http.StatusConflict,
+		apiError.StudyNotCompleteLocally:   http.StatusConflict,
+		apiError.StudyCannotBeVerified:     http.StatusConflict,
 		apiError.MissingRecord:             http.StatusNotFound,
 		apiError.InvalidPayload:            http.StatusBadRequest,
 		apiError.InferenceModelUnavailable: http.StatusServiceUnavailable,
