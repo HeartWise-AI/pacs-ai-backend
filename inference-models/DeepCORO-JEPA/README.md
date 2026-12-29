@@ -28,8 +28,8 @@ The encoder runs **at most twice per study**:
 
 | Container version | Model | Hugging Face revision | Training run (Weights & Biases, `mhi_ai/deepcoro-segmentation`) |
 |---|---|---|---|
-| **2.2.13** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
-| 2.2.4 to 2.2.12 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| **2.2.14** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| 2.2.4 to 2.2.13 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.3 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.2 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.1 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
@@ -47,6 +47,33 @@ The encoder runs **at most twice per study**:
 
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
+
+**What 2.2.14 changes against 2.2.13:** words only (owner's decision, 2026-12-28). A lesion the model flags but shows below 70% (left
+main 45%) reads like any other lesion, by the word of its % and its %. The words that followed it are gone (final reading rules fr9):
+
+| Place | 2.2.13 | 2.2.14 |
+|---|---|---|
+| Final reading | mid LCx mild to moderate ~40% (flagged by the model, to verify) · Cx moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier) | mid LCx mild to moderate ~40% · Cx moyenne légère à modérée ~40 % |
+| Schema legend | Flagged by the model, to verify: shown below 70% (left main 45%) · Signalée par le modèle, à vérifier : … | Dashed outline: stenosis flagged but shown below 70% (left main 45%) · Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %) |
+| Hover text of a schema label | shown 47%, mild to moderate (flagged by the model, to verify); … (flagged, shown below 70%; chance ≥70%: 22%) | shown 47% (Mild to moderate); … (stenosis flagged, shown below 70%; chance ≥70%: 22%) · … (sténose signalée, affichée sous 70 % ; probabilité ≥70 % : 22 %) |
+| Hover text of a table row; "Flagged" · "Signalée" chip | starts with the word and the flag; chip | starts with the model estimate, like the other rows; no chip |
+| Segment detail | Mild to moderate (flagged by the model, to verify) · chance ≥70%: 22% | Mild to moderate · chance ≥70%: 22% |
+| Method details | keeps the word of its % and reads "flagged by the model, to verify" | keeps the word of its % · garde le mot de son % |
+| Diagnosis | Flagged by the model, to verify (shown below 70%, left main 45%): Mid LCx (mild to moderate, 47%, …) | Stenosis flagged but shown below 70% (left main 45%): Mid LCx (mild to moderate, 47%, …) |
+
+- **Kept:** the stored fields (`significant`, `prob_significant`, `display_state` `possible`, `display_severity`, percentages, thresholds), the
+  colours and the dashed outline. Such a lesion is still named below 30%. `tests/test_no_flag_words.py` compares every field that is not a
+  text with what 2.2.13 wrote for the same outputs, and looks for the words in every text and page.
+- Branches with the same word, % and findings share a phrase, flagged or not: "D1, D2 mild to moderate ~40%". With the ramus
+  the French is masculine plural: "OM1, ramus légers à modérés ~40 %" (feminine up to fr8).
+- The diagnosis, in English only, lists the flagged segments, not every segment below 70%.
+- **Stored results:** one stored by 2.2.11, 2.2.12 or 2.2.13 (fr7, fr8) is checked against its own text, which is not changed, and its
+  page is drawn with the words of fr9; the method details say "fr9; stored as fr8". Its stored diagnosis and reading, and what
+  api-pacs, the chat or a saved PDF print from them, keep the old words. Earlier results render byte for byte as before.
+- **Deploy order:** first the viewer, study-service and the chat that read the rules fr9, then this container. A reader that does not
+  know fr9 can show the study as not assessed. Nothing in this repository enforces the order.
+- A 2.2.13 container answers 422 to a result stored by 2.2.14 (unknown rules fr9): after a rollback, run those studies again.
+- The diagnosis text changes, so 2.2.14 does not declare `provenance.sameOutputsAs`.
 
 **What 2.2.13 changes against 2.2.12:** corrections after a review of 2.2.12. The JSON result is the one 2.2.12 writes, byte for byte
 (rules fr8, same texts), so a result stored by either version opens in both, and one stored by 2.2.12 is redrawn with these corrections.

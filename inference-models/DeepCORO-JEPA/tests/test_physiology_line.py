@@ -1,4 +1,4 @@
-"""DeepCORO-JEPA 2.2.9, kept since (display only): the FFR/iFR line of final reading rules fr7 and fr8.
+"""DeepCORO-JEPA 2.2.9, kept since (display only): the FFR/iFR line of final reading rules fr7, fr8 and fr9.
 
 The predicted LAD FFR/iFR has its own statement, `final_reading.physiology`, printed after the vessel lines. The LAD line
 gives the angiographic reading only, in words and colour. The calls and their thresholds are unchanged. All values here
@@ -26,7 +26,7 @@ NORMAL = {**PHYS, "ffr": 0.913, "ifr": 0.957, "ffr_abnormal": False, "ifr_abnorm
 LABELS = {"en": "Predicted physiology (LAD)", "fr": "Physiologie prédite (IVA)"}
 
 
-def reading(segments: dict, phys: dict | None = None, rules: str = "fr8") -> dict:
+def reading(segments: dict, phys: dict | None = None, rules: str = "fr9") -> dict:
     return fr.final_reading({"segments": segments, **({"lad_physiology": phys} if phys else {})}, rules=rules)
 
 
@@ -158,7 +158,7 @@ def test_the_headline_follows_the_angiographic_reading_only():
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
 def test_the_report_of_the_contradiction_case(lang):
     preds = predictions_of({"predictions": result({"mid_lad": (42, "not_flagged")})})
-    assert preds["final_reading"]["rules"] == FINAL_READING_RULES == "fr8"
+    assert preds["final_reading"]["rules"] == FINAL_READING_RULES == "fr9"
     html = SERVICE.report_html(preds, lang)
     rows = rows_of(html)
     for code in ("en", "fr") if lang is None else (lang,):
@@ -272,7 +272,7 @@ def test_the_call_is_said_once_and_in_the_same_words(phys):
 @pytest.mark.parametrize("lang", [None, "en", "fr"])
 def test_the_marks_on_the_lad_can_be_switched_to_amber(monkeypatch, amber, lang):
     """report_compact.PHYSIOLOGY_AMBER_RULES decides the colour; amber is the owner's decision (2026-12-24)."""
-    assert report_compact.PHYSIOLOGY_AMBER_RULES == fr.PHYSIOLOGY_RULES == ("fr7", "fr8")
+    assert report_compact.PHYSIOLOGY_AMBER_RULES == fr.PHYSIOLOGY_RULES == ("fr7", "fr8", "fr9")
     monkeypatch.setattr(report_compact, "PHYSIOLOGY_AMBER_RULES", fr.PHYSIOLOGY_RULES if amber else ())
     preds = predictions_of({"predictions": result({"mid_lad": (42, "not_flagged")})})
     html = SERVICE.report_html(preds, lang)

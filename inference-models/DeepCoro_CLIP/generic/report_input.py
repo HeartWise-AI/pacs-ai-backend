@@ -5,10 +5,10 @@ Shape (the same since 1.1.1; the caller may pass the whole response envelope):
     {"diagnosis", "predictions": {<18 segment names of class_mapping.json>: {"stenosis_prob", "diagnosis_stenosis",
      "regression", "cto_prob", "diagnosis_cto", "thrombus_prob", "diagnosis_thrombus", "calcif_prob",
      "diagnosis_calcif"}}, "modelRecommendations": {"en", "fr", "presentable"},
-     "final_reading": {"rules": "fr8"}}
+     "final_reading": {"rules": "fr9"}}
 
-`final_reading` (from 1.2.2, only with a reading) names the rules of final_reading.py the report is drawn with. A result
-without it was stored by 1.2.1 or earlier and is drawn with fr3, as that version drew it.
+`final_reading` (from 1.2.2, only with a reading) names the rules of final_reading.py: fr9 from 1.2.4, fr8 in 1.2.2 and 1.2.3;
+both are drawn with fr9. A result without it was stored by 1.2.1 or earlier and is drawn with fr3, as that version drew it.
 
 Every number is checked for type and range, every yes/no call against its probability and the threshold of
 class_mapping.json. The two texts are not drawn; `report_html` in logic.py compares them with the text this model writes
@@ -54,7 +54,8 @@ UNREAD_RESULT = {
     },
 }
 RESULT_KEYS = {"diagnosis", "predictions", "modelRecommendations"}
-FINAL_READING_RULES = "fr8"  # of the results this version writes: the words of DeepCORO-JEPA 2.2.12
+FINAL_READING_RULES = "fr9"  # of the results this version writes: the words of DeepCORO-JEPA 2.2.14
+STORED_RULES = ("fr8", FINAL_READING_RULES)  # fr8: 1.2.2 and 1.2.3
 RULES_BEFORE = "fr3"  # of a result that names none
 # finding: (suffix of its class_mapping key, result key of its probability, result key of its call, word of a positive call)
 FINDINGS = {"stenosis": ("stenosis_binary", "stenosis_prob", "diagnosis_stenosis", "blocked"),
@@ -95,9 +96,9 @@ def reading_rules(result: dict) -> str:
     """The final reading rules of a result (without its envelope). Raises ResultError for a value this model does not write."""
     if "final_reading" not in result:
         return RULES_BEFORE
-    if result["final_reading"] != {"rules": FINAL_READING_RULES}:
+    if result["final_reading"] not in [{"rules": rules} for rules in STORED_RULES]:
         raise ResultError("final_reading: is not what this model writes")
-    return FINAL_READING_RULES
+    return result["final_reading"]["rules"]
 
 
 def checked_predictions(result, class_mapping: dict) -> tuple[dict, dict]:
