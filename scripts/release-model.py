@@ -20,13 +20,14 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 try:
-    from scripts import report_chain, same_outputs
+    from scripts import model_deprecation, report_chain, same_outputs
     from scripts.model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
         resolve_image_repository,
     )
 except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, to sys.path.
+    import model_deprecation
     import report_chain
     import same_outputs
     from model_image_repository import (
@@ -256,6 +257,36 @@ def refuse_local_only_manifest(manifest: Mapping[str, Any]) -> None:
         )
     if channel is not None:
         raise ReleaseError('releaseChannel must be "local" when set')
+
+
+DEPRECATED_FIELD = model_deprecation.DEPRECATED_FIELD
+
+
+def deprecation_entry(manifest: Mapping[str, Any]) -> dict[str, str] | None:
+    """The checked ``deprecated`` entry of a manifest (scripts/model_deprecation.py), or None for a current model."""
+    try:
+        return model_deprecation.deprecation_entry(manifest)
+    except model_deprecation.DeprecationError as exc:
+        raise ReleaseError(str(exc)) from exc
+
+
+def refuse_deprecated_model(model_dir: Path, allow_deprecated: bool = False) -> str | None:
+    """A model with ``deprecated`` in its manifest is not built or published, unless forced (a security rebuild of a
+    model a site still runs). The entry is validated either way: forcing does not publish a malformed one. Returns the
+    notice to log when forced, None for a current model."""
+    try:
+        manifest = json.loads((model_dir / "data" / "model_info.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None  # load_release_metadata reports an unreadable manifest
+    if not isinstance(manifest, dict):
+        return None
+    entry = deprecation_entry(manifest)
+    if entry is None:
+        return None
+    words = f"{manifest.get('modelId')} is deprecated since {entry['since']}, replaced by {entry['replacedBy']}"
+    if not allow_deprecated:
+        raise ReleaseError(f"{words}: release-model.py does not build or publish it. Give --allow-deprecated to force it")
+    return f"{words}: released anyway (--allow-deprecated)"
 
 
 def load_release_metadata(model_dir: Path, source_revision: str) -> ReleaseMetadata:
@@ -841,6 +872,9 @@ def release(args: argparse.Namespace) -> dict[str, Any]:
     except ValueError as exc:
         raise ReleaseError("Model directory must be inside inference-models/") from exc
 
+    forced = refuse_deprecated_model(model_dir, getattr(args, "allow_deprecated", False))
+    if forced:
+        log(forced)
     require_clean_worktree()
     source_revision = resolve_source_revision()
     channel = getattr(args, "channel", RELEASE_CHANNEL)
@@ -1005,6 +1039,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--reuse-existing",
         action="store_true",
         help="Verify and reuse an identical existing immutable image instead of rebuilding it",
+    )
+    parser.add_argument(
+        "--allow-deprecated",
+        action="store_true",
+        help="Release a model whose manifest says deprecated (refused otherwise)",
     )
     parser.add_argument(
         "--evidence",

@@ -2,6 +2,11 @@
   "modelId": "CathEF",
   "modelName": "CathEF",
   "version": "1.6.4",
+  "deprecated": {
+    "since": "2026-12-29",
+    "replacedBy": "CathEF-CLIP",
+    "reason": "Replaced by CathEF-CLIP; stored CathEF results remain readable."
+  },
   "resources": {
     "gpuRequired": true,
     "residentMemoryMiB": 600,

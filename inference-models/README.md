@@ -162,6 +162,30 @@ docker build --secret id=hf_token,src=./hf_token.txt -t heartwisehub/<model>:<v>
 ```
 Keep `hf_token.txt` gitignored. Gated repos return 401 anonymously.
 
+## Deprecated models
+
+A model that another one replaced keeps its folder, so that stored results stay readable, and says so in
+`data/model_info.json`:
+
+```json
+"deprecated": {"since": "2026-12-29", "replacedBy": "CathEF-CLIP", "reason": "..."}
+```
+
+`since` is a date (YYYY-MM-DD), `replacedBy` the `modelName` of another model of this repository that is not itself
+deprecated, `reason` one plain sentence ("Replaced by X; ..."), without a claim that the two models give the same numbers.
+Leave the key out for a current model: `null` is an error, not "current", and so is a misspelled key. One
+validation, `scripts/model_deprecation.py`, is used by every tool below, with and without `--allow-deprecated`. `scripts/verify-model.py source` validates
+the entry and reports it in the `manifest` check. `scripts/release-model.py` and `scripts/deploy-model.sh` refuse the
+model unless `--allow-deprecated` is given (for a security rebuild of a model that a site still runs; the entry is
+validated either way), `deploy-model.sh --all` skips a validly deprecated model and fails on an invalid entry, and the "Publish inference model image" workflow refuses it
+always, catalog recovery included. A container built from the folder serves the entry in `/inference/model-info`;
+api-pacs and study-service read that payload as plain JSON and ignore keys they do not know. Add a banner at the
+top of the model's README.
+
+| Deprecated | Since | Use instead |
+|---|---|---|
+| CathEF (`CATH-EF`) | 2026-12-29 | CathEF-CLIP |
+
 ## Before you ship a model image
 
 The platform stores more than your container returns, and reads more than `/inference/predict`. Check, in this order:

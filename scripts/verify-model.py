@@ -329,7 +329,70 @@ def validate_manifest(directory: Path) -> str:
         isinstance(manifest.get("supportedAdditionalMetadata"), list),
         "supportedAdditionalMetadata must be a list",
     )
-    return f"Validated {manifest['modelId']} {manifest['version']}"
+    deprecated = validate_deprecation(manifest, directory)
+    return f"Validated {manifest['modelId']} {manifest['version']}" + (f"; {deprecated}" if deprecated else "")
+
+
+DEPRECATED_FIELD = RELEASE.DEPRECATED_FIELD
+
+
+def model_names(root: Path) -> dict[str, dict | None]:
+    """modelName (the name the platform registers and shows) of every model under ``root``, with its ``deprecated``
+    entry (None for a current model; whatever the key holds otherwise). Two models with one name are an error: which
+    one is deprecated would depend on the order of the folders."""
+    found: dict[str, dict | None] = {}
+    for path in sorted(root.glob("**/data/model_info.json")):
+        try:
+            other = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(other, dict) and isinstance(other.get("modelName"), str):
+            name = other["modelName"]
+            require(name not in found, f"Two models are named {name!r}: {path.parent.parent.name} is the second")
+            found[name] = {"entry": other[DEPRECATED_FIELD]} if DEPRECATED_FIELD in other else None
+    return found
+
+
+def _models_root_of(directory: Path) -> Path | None:
+    """The inference-models folder when ``directory`` is one of its models, else None (a model checked elsewhere)."""
+    root = (REPOSITORY_ROOT / "inference-models").resolve()
+    try:
+        directory.resolve().relative_to(root)
+    except ValueError:
+        return None
+    return root
+
+
+def validate_deprecation(manifest: dict, directory: Path | None = None, known: dict | None = None) -> str:
+    """``deprecated`` in data/model_info.json: {since: YYYY-MM-DD, replacedBy: modelName of another model, reason}.
+    Absent: the model is current. ``replacedBy`` is a current model of the repository, and no model may name a
+    deprecated one as its replacement (checked from both ends, so deprecating a model that replaces another fails).
+    Returns the words for the report, or "" when the model is not deprecated."""
+    try:
+        entry = RELEASE.deprecation_entry(manifest)
+    except RELEASE.ReleaseError as exc:
+        raise VerificationError(str(exc)) from exc
+    if known is None and directory is not None:
+        root = _models_root_of(directory)
+        known = model_names(root) if root is not None else None
+    if entry is None:
+        return ""
+    replaced_by = entry["replacedBy"]
+    if known is not None:
+        require(
+            replaced_by in known,
+            f"{DEPRECATED_FIELD}.replacedBy {replaced_by!r} is not the modelName of a model of this repository",
+        )
+        require(known[replaced_by] is None, f"{DEPRECATED_FIELD}.replacedBy {replaced_by!r} is itself deprecated")
+        pointing = sorted(
+            name for name, other in known.items()
+            if other is not None and isinstance(other["entry"], dict) and other["entry"].get("replacedBy") == manifest.get("modelName")
+        )
+        require(
+            not pointing,
+            f"{manifest.get('modelName')} is deprecated but replaces {', '.join(pointing)}: name another replacement there first",
+        )
+    return f"DEPRECATED since {entry['since']}, replaced by {replaced_by}: not for new deployments"
 
 
 def validate_repository_mapping(directory: Path) -> str:

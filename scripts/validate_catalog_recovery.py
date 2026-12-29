@@ -15,12 +15,14 @@ from pathlib import Path
 from typing import Any
 
 try:
+    from scripts import model_deprecation
     from scripts.model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
         resolve_image_repository,
     )
 except ModuleNotFoundError:  # Direct execution adds scripts/, not its parent, to sys.path.
+    import model_deprecation
     from model_image_repository import (
         DEFAULT_MAPPING_PATH,
         ModelImageRepositoryError,
@@ -139,6 +141,15 @@ def validate_evidence(
 ) -> None:
     evidence = load_json_object(evidence_path, "Release evidence")
     model_info = load_json_object(model_directory / "data" / "model_info.json", "Model info")
+    try:
+        deprecated = model_deprecation.deprecation_entry(model_info)
+    except model_deprecation.DeprecationError as exc:
+        raise CatalogRecoveryValidationError(f"Model info: {exc}") from exc
+    if deprecated is not None:
+        raise CatalogRecoveryValidationError(
+            f"The model is deprecated (since {deprecated['since']}, replaced by {deprecated['replacedBy']}): "
+            "its release is not registered in the catalog"
+        )
     try:
         image_repository = resolve_image_repository(
             model_directory,
