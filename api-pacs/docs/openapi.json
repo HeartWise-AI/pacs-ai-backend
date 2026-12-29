@@ -575,6 +575,141 @@
         }
       }
     },
+    "/report-templates/{templateId}/ai-fields/{fieldId}/generate": {
+      "post": {
+        "summary": "Assemble one AI field of a report template from the facts of an exam",
+        "description": "Exists only when REPORT_TEMPLATES_ENABLED and REPORT_TEMPLATE_AI_FIELDS_ENABLED are on. The request and the inputs come from the stored template; the model chooses facts, the text is made of the lines of the report. See docs/report-templates.md.",
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fieldId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "studyInstanceUID",
+                  "language"
+                ],
+                "properties": {
+                  "studyInstanceUID": {
+                    "type": "string"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "fr",
+                      "en"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The state of the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "language": {
+                      "type": "string",
+                      "enum": [
+                        "fr",
+                        "en"
+                      ]
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "written",
+                        "refused",
+                        "missing_inputs",
+                        "unavailable",
+                        "limited"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "reason": {
+                      "type": "object",
+                      "properties": {
+                        "fr": {
+                          "type": "string"
+                        },
+                        "en": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "missing": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "cautions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "predicted": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body"
+          },
+          "401": {
+            "description": "No session"
+          },
+          "403": {
+            "description": "No report_templates.use"
+          },
+          "404": {
+            "description": "Template, field or exam not visible, or the feature is off"
+          },
+          "503": {
+            "description": "Report elements unavailable"
+          }
+        }
+      }
+    },
     "/report-templates/{templateId}/render": {
       "post": {
         "tags": [

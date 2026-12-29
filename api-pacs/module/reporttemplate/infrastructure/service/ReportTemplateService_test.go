@@ -76,19 +76,27 @@ func (stub *studyService) start(t *testing.T) *StudyServiceElements {
 }
 
 type results struct {
+	// The workspaces the exam and the models were checked for.
+	askedFor  *[]string
 	hidden    bool
 	accessErr error
 	check     func(name, version string) error
 }
 
-func (stub results) RequireStudyVisible(context.Context, string, string) error {
+func (stub results) RequireStudyVisible(_ context.Context, tenantID, _ string) error {
+	if stub.askedFor != nil {
+		*stub.askedFor = append(*stub.askedFor, tenantID)
+	}
 	if stub.hidden {
 		return errors.New(apiError.MissingRecord)
 	}
 	return nil
 }
 
-func (stub results) RecordedModelAccess(_ context.Context, _ string, allow func(string) bool) (func(string, string) error, error) {
+func (stub results) RecordedModelAccess(_ context.Context, tenantID string, allow func(string) bool) (func(string, string) error, error) {
+	if stub.askedFor != nil {
+		*stub.askedFor = append(*stub.askedFor, tenantID)
+	}
 	if stub.check != nil || stub.accessErr != nil {
 		return stub.check, stub.accessErr
 	}
@@ -103,7 +111,9 @@ func (stub results) RecordedModelAccess(_ context.Context, _ string, allow func(
 // memory keeps rows; the SQL is tested against PostgreSQL in the repository.
 type memory struct {
 	// The workspace of each read: the SQL of the real repository filters on it.
-	readFor  []string
+	readFor []string
+	// The workspace of each row: a row is read in its own workspace only, as in SQL.
+	tenants  map[string]string
 	rows     map[string]repository.Row
 	expected int
 	audits   int
@@ -125,16 +135,21 @@ func (store *memory) List(_ context.Context, _, userID string) ([]repository.Row
 func (store *memory) Get(_ context.Context, tenantID, userID, id string) (repository.Row, error) {
 	store.readFor = append(store.readFor, tenantID)
 	row, ok := store.rows[id]
-	if !ok || (row.OwnerID != userID && !row.Shared) {
+	tenant := store.tenants[id]
+	if tenant == "" {
+		tenant = "t1" // a row a test put in place
+	}
+	if !ok || tenant != tenantID || (row.OwnerID != userID && !row.Shared) {
 		return repository.Row{}, errors.New(apiError.MissingRecord)
 	}
 	return row, nil
 }
-func (store *memory) Create(ctx context.Context, _ string, row repository.Row, audit repository.Audit) (repository.Row, error) {
+func (store *memory) Create(ctx context.Context, tenantID string, row repository.Row, audit repository.Audit) (repository.Row, error) {
 	row.ID, row.Version = storedID, 1
 	if err := store.audited(ctx, audit, row.ID, 1); err != nil {
 		return repository.Row{}, err
 	}
+	store.tenants[row.ID] = tenantID
 	store.rows[row.ID] = row
 	return row, nil
 }
@@ -165,12 +180,17 @@ func (store *memory) LogUse(ctx context.Context, id string, version int, audit r
 }
 
 type auditLog struct {
-	events []medlog.ReportTemplateEvent
-	err    error
+	events  []medlog.ReportTemplateEvent
+	tenants []string
+	err     error
 }
 
-func (log *auditLog) LogReportTemplateIn(_ context.Context, _ sqlx.ExecerContext, _ string, event medlog.ReportTemplateEvent, _ time.Time) error {
-	log.events = append(log.events, event)
+// A write with a context that has ended fails, as the database's does.
+func (log *auditLog) LogReportTemplateIn(ctx context.Context, _ sqlx.ExecerContext, tenantID string, event medlog.ReportTemplateEvent, _ time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	log.events, log.tenants = append(log.events, event), append(log.tenants, tenantID)
 	return log.err
 }
 
@@ -182,7 +202,7 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) fixture {
-	stub, store, log := &studyService{}, &memory{rows: map[string]repository.Row{}}, &auditLog{}
+	stub, store, log := &studyService{}, &memory{rows: map[string]repository.Row{}, tenants: map[string]string{}}, &auditLog{}
 	return fixture{&ReportTemplateService{Repository: store, Elements: stub.start(t), Results: results{}, Audit: log}, stub, store, log}
 }
 

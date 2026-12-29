@@ -362,6 +362,18 @@ func (content *Content) Validate() error {
 	if err := checkCount("aiFields", len(aiFields), MaxAIFields); err != nil {
 		return err
 	}
+	// A field without inputs reads every element the visible sections write: the same
+	// limit as a field that names its inputs. Nothing is cut silently.
+	for index, section := range content.Sections {
+		for place, item := range section.Content {
+			if item.AI == nil || len(item.AI.Inputs) > 0 || section.Hidden {
+				continue
+			}
+			if _, read, _ := content.AIField(item.AI.ID); len(read) > MaxAIInputs {
+				return invalid(fmt.Sprintf("sections[%d].content[%d].ai.inputs", index, place), ReasonTooMany)
+			}
+		}
+	}
 	return checkCount("elements", len(content.ElementIDs()), MaxElements)
 }
 

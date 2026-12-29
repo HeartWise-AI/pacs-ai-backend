@@ -478,12 +478,13 @@ func (k *kernel) RegisterReportTemplateController() *reportTemplateREST.ReportTe
 	}
 	// AI fields are written by the chat backend, reached like the chat: same URL, same
 	// service token. No other provider or key.
-	if chatURL := strings.TrimSpace(os.Getenv("ORCHESTRATOR_API_URL")); chatURL != "" && reportTemplateEntity.AIFieldsEnabled() {
-		service.Fields = &reportTemplateService.ChatFieldWriter{
-			BaseURL: chatURL,
-			Client: orchestratorService.NewOrchestratorClient(strings.TrimSpace(os.Getenv("CHAT_FEEDBACK_SERVICE_TOKEN")),
-				&http.Client{Timeout: 45 * time.Second}),
-		}
+	// Without the token nothing is sent: the facts of an exam never leave unauthenticated.
+	chatURL, chatToken := strings.TrimSpace(os.Getenv("ORCHESTRATOR_API_URL")), strings.TrimSpace(os.Getenv("CHAT_FEEDBACK_SERVICE_TOKEN"))
+	if chatURL != "" && chatToken != "" && reportTemplateEntity.AIFieldsEnabled() {
+		client := orchestratorService.NewOrchestratorClient(chatToken, &http.Client{Timeout: 45 * time.Second})
+		// A POST that is redirected would be repeated elsewhere, or as a GET.
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		service.Fields = &reportTemplateService.ChatFieldWriter{BaseURL: chatURL, Client: client}
 	}
 	return &reportTemplateREST.ReportTemplateController{Templates: service}
 }
