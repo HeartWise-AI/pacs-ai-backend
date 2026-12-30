@@ -91,10 +91,13 @@ func (controller *InferenceCommandController) WakeInferenceModel(w http.Response
 	}
 
 	result, err := controller.ModelWake.Wake(r.Context(), service.WakeRequest{
-		TenantID: tenantID, UserID: userID, RegistrationID: registrationID, ModelID: target.ModelID,
+		TenantID: tenantID, UserID: userID, RegistrationID: registrationID, ModelID: target.ModelID, ModelName: target.ModelName,
 		ModelGPUMiB: target.GPUMemoryMiB,
 	})
 	if err != nil {
+		if writeModelRetiredError(w, err) {
+			return
+		}
 		var capacity *service.WakeCapacityError
 		switch {
 		case errors.As(err, &capacity):

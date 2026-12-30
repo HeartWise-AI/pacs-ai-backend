@@ -341,6 +341,11 @@ type GetInferenceAvailableModelResponse struct {
 	// Power: "sleeping", "waking", "running", "idle_stopping" or "unavailable";
 	// only with includeSleeping=true.
 	Power entity.ModelPower `json:"power,omitempty"`
+	// Retired: only with includeRetired=true, for a model of RETIRED_MODELS:
+	// its stored results can be read, nothing can be run. ReplacedBy names the
+	// model to use instead.
+	Retired    bool   `json:"retired,omitempty"`
+	ReplacedBy string `json:"replacedBy,omitempty"`
 }
 
 type GetInferenceIngestionJobResponse struct {

@@ -124,7 +124,7 @@ func (controller *InferenceCommandController) PredictPreparedInferenceModel(w ht
 }
 
 func writeManagedPredictError(w http.ResponseWriter, err error) {
-	if writeInferenceManagerError(w, err) {
+	if writeInferenceManagerError(w, err) || writeModelRetiredError(w, err) {
 		return
 	}
 	switch err.Error() {

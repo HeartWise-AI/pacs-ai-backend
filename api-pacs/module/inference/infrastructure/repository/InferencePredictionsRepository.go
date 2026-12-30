@@ -186,9 +186,9 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 			  AND ` + predictionExecutionEventSQL + ` >= :from` + scope
 		args["from"] = *data.From
 	}
-	latestFilters := ""
+	latestFilters := hiddenModelsFilter("j", args)
 	if data.ModelName != "" {
-		latestFilters = ` AND j.model_name = :model_name`
+		latestFilters += ` AND j.model_name = :model_name`
 	}
 
 	pageFilters := status
@@ -335,6 +335,7 @@ func (repository *InferencePredictionsRepository) ListPredictionExecutions(_ con
 		"model_name":           data.ModelName,
 		"requested_by_user_id": data.RequestedByUserID,
 	}
+	filters += hiddenModelsFilter("j", args)
 	if data.RunsCreatedBefore != nil {
 		filters += ` AND r.created_at <= :runs_created_before`
 		args["runs_created_before"] = *data.RunsCreatedBefore
@@ -375,13 +376,15 @@ func (repository *InferencePredictionsRepository) ListPredictionModelHistory(_ c
 	}
 	rows := make([]types.PredictionExecutionRow, 0)
 	columns := predictionExecutionColumns
-	err := repository.PostgresSQLDBHandlerInterface.Query(`SELECT`+columns+`, 0 AS earlier_runs`+predictionExecutionJoins+`
-		WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = :study_instance_uid AND j.model_name = :model_name
-		ORDER BY r.run_number DESC, j.created_at DESC, j.id DESC
-		LIMIT :limit OFFSET :offset`, map[string]interface{}{
+	args := map[string]interface{}{
 		"tenant_id": data.TenantID, "study_instance_uid": data.StudyInstanceUID,
 		"model_name": data.ModelName, "limit": data.Limit + 1, "offset": data.Offset,
-	}, &rows)
+	}
+	err := repository.PostgresSQLDBHandlerInterface.Query(`SELECT`+columns+`, 0 AS earlier_runs`+predictionExecutionJoins+`
+		WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = :study_instance_uid AND j.model_name = :model_name`+
+		hiddenModelsFilter("j", args)+`
+		ORDER BY r.run_number DESC, j.created_at DESC, j.id DESC
+		LIMIT :limit OFFSET :offset`, args, &rows)
 	if err != nil {
 		return nil, processingRunError(err)
 	}
@@ -397,6 +400,7 @@ func (repository *InferencePredictionsRepository) ListPredictionLaunchers(_ cont
 	if strings.TrimSpace(tenantID) == "" {
 		return nil, errors.New(apiError.InvalidPayload)
 	}
+	args := map[string]interface{}{"tenant_id": tenantID, "study_instance_uids": pq.Array(studyInstanceUIDs)}
 	err := repository.PostgresSQLDBHandlerInterface.Query(`
 		SELECT r.study_instance_uid, r.run_trigger, r.requested_by_user_id,
 			COUNT(*) AS runs, MIN(r.created_at) AS first_at
@@ -406,11 +410,9 @@ func (repository *InferencePredictionsRepository) ListPredictionLaunchers(_ cont
 				SELECT 1 FROM ingestion_processing_jobs phase_jobs
 				WHERE phase_jobs.processing_run_id = r.id
 					AND phase_jobs.tenant_id = :tenant_id
-					AND phase_jobs.procedure_phase <> 'diagnostic')
+					AND phase_jobs.procedure_phase <> 'diagnostic')`+hiddenRunsFilter("r", args)+`
 		GROUP BY r.study_instance_uid, r.run_trigger, r.requested_by_user_id
-		ORDER BY r.study_instance_uid, first_at ASC`, map[string]interface{}{
-		"tenant_id": tenantID, "study_instance_uids": pq.Array(studyInstanceUIDs),
-	}, &rows)
+		ORDER BY r.study_instance_uid, first_at ASC`, args, &rows)
 	if err != nil {
 		return nil, processingRunError(err)
 	}

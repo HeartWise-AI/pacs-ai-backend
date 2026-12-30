@@ -10,6 +10,7 @@ import (
 
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/access/accessctx"
+	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -65,7 +66,8 @@ func (service *InferenceQueryService) runLabelsOf(ctx context.Context, data type
 	if err != nil {
 		return types.StudyServiceJobLabels{}, runLabelError(tenantID, jobID, err)
 	}
-	if !found || strings.TrimSpace(labels.JobID) != jobID || strings.TrimSpace(labels.StudyInstanceUID) != studyInstanceUID {
+	if !found || strings.TrimSpace(labels.JobID) != jobID || strings.TrimSpace(labels.StudyInstanceUID) != studyInstanceUID ||
+		entity.ModelIsHidden(labels.ModelName) {
 		return types.StudyServiceJobLabels{}, errors.New(apiError.MissingRecord)
 	}
 	if err := service.authorizeResultModel(ctx, tenantID, labels.ModelName, trimmedPointerValue(labels.ModelVersion), data.AllowModel); err != nil {

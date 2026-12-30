@@ -942,10 +942,15 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		ModelReportRenderer:               dockerInferenceAPI,
 		UpstreamInputsDeriver:             dockerInferenceAPI,
 		ResultVisibility:                  orthancResultVisibility(),
-		ReportRenderTimeout:               reportRenderTimeout,
-		ReportMaxBytes:                    reportMaxBytes,
-		FeedbackUsers:                     k.userQueryServiceContainer(),
-		ModelPower:                        k.modelWakeContainer(),
+		ReportElements: &reportTemplateService.StudyServiceElements{
+			BaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
+			OperatorToken: os.Getenv("STUDY_SERVICE_OPERATOR_TOKEN"),
+			Client:        &http.Client{Timeout: 5 * time.Second},
+		},
+		ReportRenderTimeout: reportRenderTimeout,
+		ReportMaxBytes:      reportMaxBytes,
+		FeedbackUsers:       k.userQueryServiceContainer(),
+		ModelPower:          k.modelWakeContainer(),
 	}
 	// Last good model info survives restarts (migration 000014); without the
 	// table it is kept in memory only.
