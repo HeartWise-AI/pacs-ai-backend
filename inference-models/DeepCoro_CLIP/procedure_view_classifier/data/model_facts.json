@@ -4,7 +4,7 @@
       "Name": "DeepCoro_CLIP_ProcedureViewClassifier",
       "Description": "Preprocessing model for coronary angiography. For each run it gives the procedure phase (diagnostic, device, not coronary, unknown), the main structure, the projection and its angles, contrast and coronary dominance. PCI and post-PCI status come from the order of the runs of the complete study.",
       "Developed_by": "Heartwise",
-      "Version": "2.0.0",
+      "Version": "2.0.1",
       "Model_version": "DeepCORO-JEPA ProcedureView v2"
     },
     "Mechanism": {

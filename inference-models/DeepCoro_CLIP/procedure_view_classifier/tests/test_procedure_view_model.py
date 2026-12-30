@@ -77,6 +77,18 @@ def test_checkpoint_loads_strictly_and_returns_every_head(small_checkpoint):
         pv.ProcedureViewModel(str(path), "cpu")
 
 
+def test_gpu_weights_are_stored_in_bfloat16_except_norms_embeddings_and_probe_attention(small_checkpoint):
+    _, network = small_checkpoint
+    before = {k: v.clone() for k, v in network.state_dict().items()}
+    pv.store_autocast_weights(network)
+    after = network.state_dict()
+    assert after.keys() == before.keys()
+    halved = {k for k, v in after.items() if v.dtype == torch.bfloat16}
+    assert {"enc.blocks.0.attn.qkv.weight", "enc.patch_embed.proj.weight", "probe.out.phase3.weight"} <= halved
+    assert not [k for k in halved if "norm" in k or ".att." in k or k in ("probe.q", "probe.pos_s", "probe.pos_t")]
+    assert all(torch.equal(after[k], v.to(after[k].dtype)) for k, v in before.items())
+
+
 def test_released_checkpoint_layout():
     with torch.device("meta"):
         state = pv.ProcedureViewNetwork().state_dict()

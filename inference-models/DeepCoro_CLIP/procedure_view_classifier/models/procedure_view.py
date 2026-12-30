@@ -172,6 +172,14 @@ class ProcedureViewNetwork(nn.Module):
         return self.probe(t.reshape(b, 4, 2, 196, 1024).mean(2).reshape(b, 784, 1024))
 
 
+def store_autocast_weights(network: nn.Module) -> None:
+    """Keep Linear and Conv weights in bfloat16, the type autocast converts them to at every call: same outputs, about
+    half the GPU memory. Norms, embeddings and the attention of the probe (read outside autocast's cast) stay in float32."""
+    for module in network.modules():
+        if type(module) in (nn.Linear, nn.Conv2d, nn.Conv3d):
+            module.to(torch.bfloat16)
+
+
 class ProcedureViewModel:
     """The checkpoint on one device; a batch of clips in, probabilities (and angle sin/cos) out."""
 
@@ -181,6 +189,8 @@ class ProcedureViewModel:
             network = ProcedureViewNetwork()
         state = torch.load(model_path, map_location="cpu", weights_only=True)
         network.load_state_dict(state, strict=True, assign=True)
+        if self.device.startswith("cuda"):
+            store_autocast_weights(network)
         self.network = network.to(self.device).eval()
 
     @torch.no_grad()

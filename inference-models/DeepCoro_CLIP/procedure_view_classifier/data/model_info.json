@@ -4,11 +4,11 @@
   "domainName": "Cardiology",
   "stage": "preprocessing",
   "modality": "Angiogram",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "resources": {
     "gpuRequired": true,
-    "residentMemoryMiB": 2304,
-    "peakMemoryMiB": 2304,
+    "residentMemoryMiB": 1100,
+    "peakMemoryMiB": 1400,
     "maxConcurrentInferences": 1,
     "idleTimeoutSeconds": 600
   },

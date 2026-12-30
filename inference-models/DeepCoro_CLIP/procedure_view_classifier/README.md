@@ -1,8 +1,13 @@
-# Angiogram procedure view classifier 2.0.0
+# Angiogram procedure view classifier 2.0.1
 
 Classifies every run (multi-frame XA video) of a coronary angiography study: procedure phase, main structure,
 projection, contrast and dominance. Run order over the complete study then gives the PCI / post-PCI status.
 Consumers use it to pick the diagnostic coronary runs that DeepCORO-JEPA and other models read.
+
+**2.0.1** halves the GPU memory; model, thresholds, rules and results are those of 2.0.0. The Linear and Conv weights are kept in
+bfloat16, the type autocast already converted them to. 500 random validation videos on the same GPU: 17,000 output numbers,
+0 different. Whole process (`nvidia-smi`): 1,244 MiB against 2,474 MiB. Both measured on an RTX PRO 5000 with PyTorch 2.14,
+not with this image's CUDA 12.6 build, which does not support that card: repeat the check on the target GPU before the switch.
 
 **2.0.0** replaces the VasoVision X3D weights with DeepCORO-JEPA ProcedureView v2 (EchoJEPA ViT-L encoder and
 an attentive probe). Model ID, container name, request, identity fields, label strings, chronology and the
@@ -82,7 +87,7 @@ Local build (development only, never published), from this directory:
 ```bash
 docker build -f Dockerfile.local --build-context weights=<directory holding best.pt> \
   --build-arg PACS_AI_SOURCE_REVISION=$(git rev-parse HEAD) \
-  -t pacs-ai-procedure-view:2.0.0-local .
+  -t pacs-ai-procedure-view:2.0.1-local .
 ```
 
 `compose.local.yml` runs such a build on one GPU; set `CLASSIFIER_LOCAL_IMAGE`, `CLASSIFIER_SOURCE_REVISION`,
