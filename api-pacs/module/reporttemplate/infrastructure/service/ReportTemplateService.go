@@ -47,6 +47,8 @@ type Elements interface {
 type Results interface {
 	RecordedModelAccess(ctx context.Context, tenantID string, allow func(modelID string) bool) (func(modelName, modelVersion string) error, error)
 	RequireStudyVisible(ctx context.Context, tenantID, studyInstanceUID string) error
+	// ProvisionalResults are, of these runs of one exam, those that read a part of it only.
+	ProvisionalResults(ctx context.Context, tenantID, studyInstanceUID string, jobIDs []string) (map[string]bool, error)
 }
 
 // Audit writes a change of a template in the AI usage log.
@@ -317,6 +319,11 @@ func (service *ReportTemplateService) Update(ctx context.Context, actor Actor, i
 	stored, err := service.ownRow(ctx, actor, id)
 	if err != nil {
 		return entity.Template{}, err
+	}
+	if stored.Version != draft.Version {
+		// The comparison below must be with the version that was edited, not with another
+		// one: the repository checks the same version again when it saves.
+		return entity.Template{}, errors.New(apiError.ReportTemplateChanged)
 	}
 	before, err := entity.DecodeContent(stored.Content)
 	if err != nil {
@@ -701,12 +708,16 @@ func (service *ReportTemplateService) Render(ctx context.Context, actor Actor, i
 	report := template.Content.Render(facts, answers)
 	report.Template = entity.ReportTemplateRef{ID: template.ID, Name: template.Name.Filled(), DotPhrase: template.DotPhrase, Version: template.Version}
 	report.StudyInstanceUID, report.RenderedAt = strings.TrimSpace(studyInstanceUID), service.now().UTC()
+	provisional, err := service.provisionalRuns(ctx, actor, template, studyInstanceUID, facts)
+	if err != nil {
+		return entity.Report{}, err
+	}
 	// What a text of each AI field is written from in this report: the request to write
 	// it names it, and a text written from another basis is out of date.
 	for _, section := range report.Sections {
 		for index := range section.Sentences {
 			if sentence := &section.Sentences[index]; sentence.State == entity.SentenceAIField {
-				_, _, _, sentence.AIBasis, _ = aiFieldOf(template, studyInstanceUID, sentence.AIField, facts, answers)
+				_, _, _, sentence.AIBasis, _ = aiFieldOf(template, studyInstanceUID, sentence.AIField, facts, provisional, answers)
 			}
 		}
 	}

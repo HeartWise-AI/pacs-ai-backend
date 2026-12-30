@@ -97,6 +97,17 @@ type results struct {
 	hidden    bool
 	accessErr error
 	check     func(name, version string) error
+	// The runs that read a part of the exam, and what was asked about.
+	provisional    map[string]bool
+	provisionalErr error
+	provisionalOf  *[]string
+}
+
+func (stub results) ProvisionalResults(_ context.Context, tenantID, studyInstanceUID string, jobIDs []string) (map[string]bool, error) {
+	if stub.provisionalOf != nil {
+		*stub.provisionalOf = append(append(*stub.provisionalOf, tenantID, studyInstanceUID), jobIDs...)
+	}
+	return stub.provisional, stub.provisionalErr
 }
 
 func (stub results) RequireStudyVisible(_ context.Context, tenantID, _ string) error {

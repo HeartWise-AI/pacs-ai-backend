@@ -46,22 +46,40 @@ const (
 // per user and per workspace (rate, calls in flight, calls a day).
 const MaxAIFieldsInFlight = 2
 
-// FieldFact is one fact of the exam as the chat model reads it: a number to name it
-// by, and the line a report element rendered, whole, in one language. No value, no
-// unit, no identifier of the exam, of a run or of a person.
+// Who wrote the text of a field.
+const (
+	AIFieldByAI   = "ai"
+	AIFieldByRule = "rule"
+)
+
+// FieldFact is one fact of the exam as the chat backend reads it: a number to name it
+// by, the line a report element rendered, whole, in one language, and for a coronary
+// vessel the degrees behind that line. No identifier of the exam, of a run or of a person.
 type FieldFact struct {
 	ID     string `json:"id"`
 	Phrase string `json:"phrase"`
-	// Required: a field that leaves this fact out is refused.
+	// Required: the author chose this result for the field.
 	Required bool `json:"required,omitempty"`
+	// Provisional: the run read a part of the exam. Nothing is said of the whole from it.
+	Provisional bool               `json:"provisional,omitempty"`
+	Vessel      string             `json:"vessel,omitempty"`
+	Segments    []entity.AISegment `json:"segments,omitempty"`
+	Count       *entity.AICount    `json:"count,omitempty"`
 }
 
-// FieldRequest is everything the chat model receives for one AI field: the request
-// its author stored and the facts.
+// FieldMissing is a result the field reads that this exam does not have.
+type FieldMissing struct {
+	Label  string `json:"label"`
+	Vessel string `json:"vessel,omitempty"`
+}
+
+// FieldRequest is everything the chat backend receives for one AI field: the request
+// its author stored, the facts and what is missing.
 type FieldRequest struct {
-	Language string      `json:"language"`
-	Request  string      `json:"request"`
-	Facts    []FieldFact `json:"facts"`
+	Language string         `json:"language"`
+	Request  string         `json:"request"`
+	Facts    []FieldFact    `json:"facts"`
+	Missing  []FieldMissing `json:"missing,omitempty"`
 }
 
 // FieldCaller is who the request is made for: the chat backend counts its limits by
@@ -71,23 +89,25 @@ type FieldCaller struct {
 	UserID   string
 }
 
-// FieldAnswer is what the chat backend answers. Sentences is set only when Status is
-// written: the structure the model answered, which api-pacs checks again and writes the
-// text from. Text is what the chat backend wrote from it: it must be the same.
+// FieldAnswer is what the chat backend answers. When Status is written, WrittenBy says
+// whether the model wrote the text or code did, because no text of the model passed the
+// check; Checks are the codes of the texts that were refused.
 type FieldAnswer struct {
-	Status        string            `json:"status"` // written, refused, unavailable, limited
-	Text          string            `json:"text"`
-	Facts         []string          `json:"facts"`
-	Sentences     [][]entity.AIPart `json:"sentences"`
-	Reason        string            `json:"reason"`
-	Detail        []string          `json:"detail"`
-	PromptVersion string            `json:"promptVersion"`
-	Model         string            `json:"model"`
-	InputTokens   int               `json:"inputTokens"`
-	OutputTokens  int               `json:"outputTokens"`
+	Status        string     `json:"status"` // written, refused, unavailable, limited
+	WrittenBy     string     `json:"writtenBy"`
+	Text          string     `json:"text"`
+	Facts         []string   `json:"facts"`
+	NotWritten    []string   `json:"notWritten"`
+	Checks        [][]string `json:"checks"`
+	Reason        string     `json:"reason"`
+	Detail        []string   `json:"detail"`
+	PromptVersion string     `json:"promptVersion"`
+	Model         string     `json:"model"`
+	InputTokens   int        `json:"inputTokens"`
+	OutputTokens  int        `json:"outputTokens"`
 }
 
-// FieldWriter asks the chat model to assemble one field.
+// FieldWriter asks the chat backend to write one field.
 type FieldWriter interface {
 	Write(ctx context.Context, caller FieldCaller, request FieldRequest) (FieldAnswer, error)
 }
@@ -103,6 +123,8 @@ type ChatFieldWriter struct {
 const (
 	fieldAnswerMaxBytes = 64 << 10
 	fieldMaxTokens      = 10_000_000
+	// The limit of the chat backend for the label of a missing result.
+	maxFieldMissingLabel = 200
 )
 
 // A rules version, a reason and a model name are codes. Anything else in their place is
@@ -166,20 +188,28 @@ func (writer *ChatFieldWriter) Write(ctx context.Context, caller FieldCaller, re
 	}
 	switch answer.Status {
 	case AIFieldWritten:
-		if strings.TrimSpace(answer.Text) == "" || len(answer.Facts) == 0 || len(answer.Sentences) == 0 || answer.Reason != "" {
+		if strings.TrimSpace(answer.Text) == "" || len(answer.Facts) == 0 || answer.Reason != "" ||
+			(answer.WrittenBy != AIFieldByAI && answer.WrittenBy != AIFieldByRule) {
 			return FieldAnswer{}, errors.New("unreadable answer")
 		}
 	case AIFieldRefused, AIFieldUnavailable:
 		if !fieldCode.MatchString(answer.Reason) {
 			return FieldAnswer{}, errors.New("unreadable answer")
 		}
-		answer.Text, answer.Facts, answer.Sentences = "", nil, nil
+		answer.Text, answer.Facts, answer.WrittenBy = "", nil, ""
 	default:
 		return FieldAnswer{}, errors.New("unknown status")
 	}
 	if (answer.PromptVersion != "" && !fieldCode.MatchString(answer.PromptVersion)) || (answer.Model != "" && !fieldCode.MatchString(answer.Model)) ||
 		answer.InputTokens < 0 || answer.InputTokens > fieldMaxTokens || answer.OutputTokens < 0 || answer.OutputTokens > fieldMaxTokens {
 		return FieldAnswer{}, errors.New("unreadable answer")
+	}
+	for _, codes := range append([][]string{answer.NotWritten}, answer.Checks...) {
+		for _, code := range codes {
+			if !fieldCode.MatchString(code) {
+				return FieldAnswer{}, errors.New("unreadable answer")
+			}
+		}
 	}
 	return answer, nil
 }
@@ -190,6 +220,9 @@ type AIFieldResult struct {
 	Language string `json:"language"`
 	State    string `json:"state"`
 	Text     string `json:"text"`
+	// WrittenBy is "ai" or "rule" when the state is written: a text by rule is shown as
+	// such, never as a text of the AI.
+	WrittenBy string `json:"writtenBy,omitempty"`
 	// Reason says, in a few words, why the field is empty.
 	Reason *entity.Text `json:"reason,omitempty"`
 	// Basis names what the text is written from (entity.AIBasis); TemplateVersion is the
@@ -210,22 +243,43 @@ type AIFieldResult struct {
 
 // Why a field is empty, by the code of the chat backend. One sentence each.
 var aiRefusalReasons = map[string]entity.Text{
-	"no_answer":               {FR: "Aucun résultat de cet examen ne répond à ce que ce champ demande.", EN: "No result of this exam answers what this field asks for."},
-	"free_text_not_allowed":   {FR: "Texte refusé : texte libre non autorisé.", EN: "Text refused: free text is not allowed."},
-	"unknown_fact":            {FR: "Texte refusé : il citait un résultat qui n'existe pas.", EN: "Text refused: it quoted a result that does not exist."},
-	"fact_repeated":           {FR: "Texte refusé : un résultat y figurait deux fois.", EN: "Text refused: a result was in it twice."},
-	"facts_not_separated":     {FR: "Texte refusé : deux résultats se suivaient sans mot de liaison.", EN: "Text refused: two results followed each other without a linking word."},
-	"sentence_without_fact":   {FR: "Texte refusé : une phrase ne contenait aucun résultat.", EN: "Text refused: a sentence held no result."},
-	"text_after_last_fact":    {FR: "Texte refusé : une phrase ne se terminait pas par un résultat.", EN: "Text refused: a sentence did not end with a result."},
-	"text_not_allowed_here":   {FR: "Texte refusé : un mot de liaison n'était pas à sa place.", EN: "Text refused: a linking word was not in its place."},
-	"negative_fact_not_alone": {FR: "Texte refusé : un résultat négatif n'était pas seul dans sa phrase.", EN: "Text refused: a negative result was not alone in its sentence."},
-	"required_fact_missing":   {FR: "Texte refusé : un résultat que ce champ doit contenir manquait.", EN: "Text refused: a result this field must hold was missing."},
-	"too_long":                {FR: "Texte refusé : trop long.", EN: "Text refused: too long."},
-	"empty":                   {FR: "Le modèle n'a rien répondu.", EN: "The model answered nothing."},
-	"malformed_output":        {FR: "Texte refusé : la réponse du modèle n'avait pas la forme attendue.", EN: "Text refused: the model's answer did not have the expected form."},
-	"truncated":               {FR: "Texte refusé : la réponse du modèle était coupée.", EN: "Text refused: the model's answer was cut off."},
-	"model_refusal":           {FR: "Le modèle a refusé de répondre.", EN: "The model declined to answer."},
-	"identifier":              {FR: "Demande refusée : un texte contenait un identifiant.", EN: "Request refused: a text held an identifier."},
+	"no_answer":  {FR: "Aucun résultat de cet examen ne répond à ce que ce champ demande.", EN: "No result of this exam answers what this field asks for."},
+	"identifier": {FR: "Demande refusée : un texte contenait un identifiant.", EN: "Request refused: a text held an identifier."},
+}
+
+// What a request may ask that the results of an exam do not show, by the code of the
+// chat backend, in the order they are named.
+var aiNotWritten = []struct {
+	code string
+	name entity.Text
+}{
+	{"treatment", entity.Text{FR: "traitement", EN: "treatment"}},
+	{"recommendation", entity.Text{FR: "recommandation", EN: "recommendation"}},
+	{"procedure", entity.Text{FR: "intervention", EN: "procedure"}},
+	{"acuity", entity.Text{FR: "caractère aigu ou chronique", EN: "acute or chronic"}},
+	{"cause", entity.Text{FR: "cause", EN: "cause"}},
+	{"symptoms", entity.Text{FR: "symptômes", EN: "symptoms"}},
+	{"history", entity.Text{FR: "antécédents", EN: "history"}},
+	{"prognosis", entity.Text{FR: "pronostic", EN: "prognosis"}},
+}
+
+// aiNotWrittenText says which part of the request is not in the text and why.
+func aiNotWrittenText(codes []string) (entity.Text, bool) {
+	asked := map[string]bool{}
+	for _, code := range codes {
+		asked[code] = true
+	}
+	fr, en := []string{}, []string{}
+	for _, one := range aiNotWritten {
+		if asked[one.code] {
+			fr, en = append(fr, one.name.FR), append(en, one.name.EN)
+		}
+	}
+	if len(fr) == 0 {
+		return entity.Text{}, false
+	}
+	return entity.Text{FR: "Non écrit : " + strings.Join(fr, ", ") + ". Les résultats de cet examen ne le montrent pas.",
+		EN: "Not written: " + strings.Join(en, ", ") + ". The results of this exam do not show it."}, true
 }
 
 var aiUnavailableReasons = map[string]entity.Text{
@@ -243,6 +297,7 @@ var (
 	aiPhraseUnreadable = entity.Text{FR: "résultat illisible pour un champ IA", EN: "result an AI field cannot read"}
 	// The resolver of study-service reads the diagnostic phase of an angiogram.
 	aiDiagnosticPhase = entity.Text{FR: "Résultats de la phase diagnostique seulement, sans ceux d'après l'angioplastie.", EN: "Results of the diagnostic phase only, without those after angioplasty."}
+	aiProvisional     = entity.Text{FR: "Résultat provisoire : une partie seulement de l'examen a été lue.", EN: "Provisional result: only a part of the exam was read."}
 	aiLimitedUser     = entity.Text{FR: "Trop de champs IA demandés à la fois. Réessayez dans un instant.", EN: "Too many AI fields asked for at once. Try again in a moment."}
 	aiLimitedDaily    = entity.Text{FR: "Le nombre de champs IA de la journée est atteint pour cet espace de travail.", EN: "This workspace has reached its number of AI fields for the day."}
 )
@@ -331,12 +386,15 @@ func (ask AIFieldAsk) asks(basis string, pinned bool) bool { return !pinned || a
 // aiFieldOf reads, for one report, the field, the facts it reads and the basis a text of
 // it is written from. Render and GenerateAIField both use it: the basis of the sentence
 // in the report is the basis the request is checked against.
-func aiFieldOf(template entity.Template, studyInstanceUID, fieldID string, facts []entity.Fact, answers map[string]entity.Answer) (field entity.AIField, read []entity.AIFact, missing []entity.Omitted, basis string, found bool) {
+func aiFieldOf(template entity.Template, studyInstanceUID, fieldID string, facts []entity.Fact, provisional map[string]bool, answers map[string]entity.Answer) (field entity.AIField, read []entity.AIFact, missing []entity.Omitted, basis string, found bool) {
 	field, ids, skipped, found := template.Content.AIField(fieldID, facts, answers)
 	if !found {
 		return entity.AIField{}, nil, nil, "", false
 	}
 	read, missing = entity.AIFacts(ids, facts)
+	for index := range read {
+		read[index].Provisional = provisional[strings.TrimSpace(read[index].Source.JobID)]
+	}
 	labels := map[string]entity.Text{}
 	for _, fact := range facts {
 		if fact.Label != nil {
@@ -353,19 +411,44 @@ func aiFieldOf(template entity.Template, studyInstanceUID, fieldID string, facts
 	return field, read, missing, entity.AIBasis(template.ID, studyInstanceUID, template.Version, field, read, missing), true
 }
 
-// GenerateAIField asks the chat model to assemble one AI field of a template, for one
-// exam the user may read and for the report the user is looking at. The facts are the
-// lines the report elements render for that exam, for the elements the field reads in
-// the sections that report holds, from the models the user may see, in one language.
-// The request names the basis of the report it was made from: when the exam, a run or
-// the template has changed since, the model is not asked and the state is out_of_date.
-// The model receives the facts and the request stored in the template, nothing else; it
-// answers which facts to use and with which linking words. That structure is checked
-// here with the lists and the rules of the chat backend, and the text is written here
-// from the facts that were sent: nothing the chat backend wrote is shown. A field with
-// inputs must hold every one of them that has a result. Every use is logged in MedLog
-// without any text, also when the user's request has ended meanwhile; a use that cannot
-// be logged returns no text.
+// provisionalRuns are the runs of these facts that read a part of the exam only. It is asked
+// only for a template with an AI field. A result is not taken for final because this could
+// not be read: the error is the caller's.
+func (service *ReportTemplateService) provisionalRuns(ctx context.Context, actor Actor, template entity.Template, studyInstanceUID string, facts []entity.Fact) (map[string]bool, error) {
+	if !entity.AIFieldsEnabled() || !holdsAIField(*template.Content) {
+		return nil, nil
+	}
+	jobs, seen := []string{}, map[string]bool{}
+	for _, fact := range facts {
+		if fact.Source == nil {
+			continue
+		}
+		if job := strings.TrimSpace(fact.Source.JobID); job != "" && !seen[job] {
+			seen[job] = true
+			jobs = append(jobs, job)
+		}
+	}
+	if len(jobs) == 0 {
+		return nil, nil
+	}
+	provisional, err := service.Results.ProvisionalResults(ctx, actor.TenantID, strings.TrimSpace(studyInstanceUID), jobs)
+	if err != nil {
+		return nil, errors.New(apiError.ReportElementsUnavailable)
+	}
+	return provisional, nil
+}
+
+// GenerateAIField asks the chat backend to write one AI field of a template, for one exam
+// the user may read and for the report the user is looking at. The facts are the lines
+// the report elements render for that exam, for the elements the field reads in the
+// sections that report holds, from the models the user may see, in one language, with the
+// coronary degrees behind them. The request names the basis of the report it was made
+// from: when the exam, a run or the template has changed since, the model is not asked
+// and the state is out_of_date. The model receives the facts, what follows from them and
+// the request stored in the template, nothing else. The chat backend checks its text and
+// writes one by rule when it fails; what can be checked again here is (CheckAIText).
+// Every use is logged in MedLog without any text, also when the user's request has ended
+// meanwhile; a use that cannot be logged returns no text.
 func (service *ReportTemplateService) GenerateAIField(ctx context.Context, actor Actor, id, fieldID string, ask AIFieldAsk) (AIFieldResult, error) {
 	return service.generateAIField(ctx, actor, id, fieldID, ask, true)
 }
@@ -395,7 +478,11 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 	if err != nil {
 		return AIFieldResult{}, err
 	}
-	field, facts, missing, basis, found := aiFieldOf(template, studyInstanceUID, fieldID, resolved, ask.Answers)
+	provisional, err := service.provisionalRuns(ctx, actor, template, studyInstanceUID, resolved)
+	if err != nil {
+		return AIFieldResult{}, err
+	}
+	field, facts, missing, basis, found := aiFieldOf(template, studyInstanceUID, fieldID, resolved, provisional, ask.Answers)
 	if !found {
 		return AIFieldResult{}, errors.New(apiError.MissingRecord)
 	}
@@ -406,7 +493,7 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 	result := AIFieldResult{Field: field.ID, Language: language, Basis: basis, TemplateVersion: template.Version, Missing: missing,
 		NotIncluded: []entity.Omitted{}, Sources: []entity.Source{}, Cautions: []entity.Text{}}
 	request := FieldRequest{Language: language, Request: field.Prompt, Facts: []FieldFact{}}
-	sent, phrases, required := map[string]entity.AIFact{}, map[string]string{}, []string{}
+	sent := map[string]entity.AIFact{}
 	for _, fact := range facts {
 		// One writing of an accent, as the chat backend compares words.
 		phrase := norm.NFC.String(inOneLanguage(fact.Phrase, language))
@@ -422,27 +509,12 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 			continue
 		}
 		number := "F" + strconv.Itoa(len(request.Facts)+1)
-		// A field that names its inputs states each of them: the model orders and links
-		// them, it cannot leave one out. A field that reads the whole report chooses.
-		must := len(field.Inputs) > 0
-		request.Facts = append(request.Facts, FieldFact{ID: number, Phrase: phrase, Required: must})
-		sent[number], phrases[number] = fact, phrase
-		if must {
-			required = append(required, number)
-		}
+		request.Facts = append(request.Facts, FieldFact{ID: number, Phrase: phrase, Required: len(field.Inputs) > 0, Provisional: fact.Provisional,
+			Vessel: fact.Vessel, Segments: fact.Segments, Count: fact.Count})
+		sent[number] = fact
 	}
+	request.Missing = missingOf(result.Missing, resolved, language)
 	answer := FieldAnswer{}
-	var angiogram library
-	if len(request.Facts) > 0 && ask.asks(basis, pinned) {
-		// Read before the model is asked: a text that cannot say which phase it reads is not written.
-		raw, err := service.Elements.Library(ctx, actor.TenantID, "angiogram")
-		if err != nil {
-			return AIFieldResult{}, err
-		}
-		if angiogram, err = decodeLibrary(raw); err != nil {
-			return AIFieldResult{}, err
-		}
-	}
 	switch {
 	case !ask.asks(basis, pinned):
 		result.State = AIFieldOutOfDate
@@ -457,6 +529,15 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 	case service.Fields == nil:
 		result.State, answer.Reason = AIFieldUnavailable, "not_configured"
 	default:
+		// Read before the model is asked: a text that cannot say which phase it reads is not written.
+		raw, err := service.Elements.Library(ctx, actor.TenantID, "angiogram")
+		if err != nil {
+			return AIFieldResult{}, err
+		}
+		angiogram, err := decodeLibrary(raw)
+		if err != nil {
+			return AIFieldResult{}, err
+		}
 		var limited bool
 		answer, limited, err = service.write(ctx, actor, request)
 		switch {
@@ -470,35 +551,47 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 			}
 			result.State = AIFieldUnavailable
 		case answer.Status == AIFieldWritten:
-			text, used, broken := entity.ComposeAIField(answer.Sentences, phrases, language, required)
-			if broken == "" && text != answer.Text {
-				// The two writers of the same structure disagree: the lists or the rules differ.
-				broken = "text_differs"
+			labels := []string{}
+			for _, gone := range request.Missing {
+				labels = append(labels, gone.Label)
 			}
-			if broken != "" {
-				log.Printf("[report templates] AI field: the answer of the chat backend breaks a rule here: %s", broken)
-				result.State, answer.Reason, answer.Facts = AIFieldUnavailable, "text_not_from_facts", nil
+			if broken := entity.CheckAIText(answer.Text, answer.Facts, sent, language, labels); broken != "" {
+				log.Printf("[report templates] AI field: the text of the chat backend is not shown: %s", broken)
+				result.State, answer.Reason, answer.Facts = AIFieldUnavailable, broken, nil
 				break
 			}
-			result.State, result.Text, answer.Facts = AIFieldWritten, text, used
+			result.State, result.Text, result.WrittenBy = AIFieldWritten, answer.Text, answer.WrittenBy
+			if answer.WrittenBy == AIFieldByRule {
+				// In the audit log: the AI wrote nothing of this text.
+				answer.Reason = "written_by_rule"
+				log.Printf("[report templates] AI field: written by rule, refused texts: %v", answer.Checks)
+			}
 			seen, inText := map[entity.Text]bool{}, map[string]bool{}
-			for _, number := range used {
+			caution := func(text entity.Text) {
+				if !seen[text] {
+					seen[text] = true
+					result.Cautions = append(result.Cautions, text)
+				}
+			}
+			if text, some := aiNotWrittenText(answer.NotWritten); some {
+				caution(text)
+			}
+			diagnostic, provisional := false, false
+			for _, number := range answer.Facts {
 				fact := sent[number]
 				inText[number] = true
 				result.Sources = append(result.Sources, fact.Source)
 				result.Predicted = result.Predicted || fact.Predicted
-				for _, caution := range fact.Cautions {
-					if !seen[caution] {
-						seen[caution] = true
-						result.Cautions = append(result.Cautions, caution)
-					}
+				for _, text := range fact.Cautions {
+					caution(text)
 				}
+				diagnostic, provisional = diagnostic || angiogram.gives(fact.Source), provisional || fact.Provisional
 			}
-			for _, number := range used {
-				if angiogram.gives(sent[number].Source) {
-					result.Cautions = append(result.Cautions, aiDiagnosticPhase)
-					break
-				}
+			if provisional {
+				caution(aiProvisional)
+			}
+			if diagnostic {
+				caution(aiDiagnosticPhase)
 			}
 			for _, fact := range request.Facts {
 				if !inText[fact.ID] {
@@ -512,6 +605,9 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 	}
 	if result.State != AIFieldWritten {
 		result.Reason = aiFieldReason(result.State, answer.Reason)
+		if text, some := aiNotWrittenText(answer.NotWritten); some && result.State == AIFieldRefused && answer.Reason == "no_answer" {
+			result.Reason = &text
+		}
 	}
 	if result.State == AIFieldOutOfDate {
 		// Nothing was read by the model and nothing is shown: there is no use to log.
@@ -519,10 +615,28 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 	}
 	if err := service.logAIField(ctx, actor, template, result, answer, len(request.Facts)); err != nil {
 		// Not logged: not shown.
-		result.State, result.Text, result.Reason = AIFieldUnavailable, "", aiFieldReason(AIFieldUnavailable, "")
+		result.State, result.Text, result.WrittenBy, result.Reason = AIFieldUnavailable, "", "", aiFieldReason(AIFieldUnavailable, "")
 		result.Sources, result.Cautions, result.NotIncluded, result.Predicted = []entity.Source{}, []entity.Text{}, []entity.Omitted{}, false
 	}
 	return result, nil
+}
+
+// missingOf names to the chat backend the results the field reads that this exam does not
+// have: the vessel, or the label of the element. An element known by its code only is not named.
+func missingOf(missing []entity.Omitted, resolved []entity.Fact, language string) []FieldMissing {
+	vessels := map[string]string{}
+	for _, fact := range resolved {
+		vessels[fact.ID] = entity.AIVessel(fact.Concept)
+	}
+	named := []FieldMissing{}
+	for _, omitted := range missing {
+		label, vessel := norm.NFC.String(strings.Join(strings.Fields(inOneLanguage(omitted.Label, language)), " ")), vessels[omitted.Element]
+		if label == "" || entity.AIUnprinted(label) || utf8.RuneCountInString(label) > maxFieldMissingLabel || (label == omitted.Element && vessel == "") {
+			continue
+		}
+		named = append(named, FieldMissing{Label: label, Vessel: vessel})
+	}
+	return named
 }
 
 func (service *ReportTemplateService) logAIField(ctx context.Context, actor Actor, template entity.Template, result AIFieldResult, answer FieldAnswer, inputs int) error {

@@ -356,7 +356,7 @@
           "report templates"
         ],
         "summary": "Share or unshare a report template",
-        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. The owner shares with report_templates.share and unshares; report_templates.manage unshares anybody's.",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. The owner shares with report_templates.share and unshares; report_templates.manage unshares anybody's, and is needed to share a template that holds an AI field.",
         "security": [
           {
             "bearerAuth": []
@@ -421,7 +421,7 @@
             "description": "Not found, or not readable by the user"
           },
           "409": {
-            "description": "REPORT_DOT_PHRASE_TAKEN"
+            "description": "REPORT_DOT_PHRASE_TAKEN, or REPORT_TEMPLATE_CHANGED: saved or shared meanwhile"
           },
           "500": {
             "$ref": "#/components/responses/WorklistServerError"
@@ -577,8 +577,16 @@
     },
     "/report-templates/{templateId}/ai-fields/{fieldId}/generate": {
       "post": {
-        "summary": "Assemble one AI field of a report template from the facts of an exam",
-        "description": "Exists only when REPORT_TEMPLATES_ENABLED and REPORT_TEMPLATE_AI_FIELDS_ENABLED are on. The request and the inputs come from the stored template; the model chooses facts, the text is made of the lines of the report. See docs/report-templates.md.",
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Write one AI field of a report template from the results of an exam",
+        "description": "Exists only when REPORT_TEMPLATES_ENABLED and REPORT_TEMPLATE_AI_FIELDS_ENABLED are on. Requires report_templates.use. The request and the inputs come from the stored template; the model summarizes the results and every statement of its text is checked against them. writtenBy is rule when no text of the model passed the check. See docs/report-templates.md.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "templateId",
@@ -641,73 +649,86 @@
                 "schema": {
                   "type": "object",
                   "properties": {
-                    "field": {
-                      "type": "string"
-                    },
-                    "language": {
-                      "type": "string",
-                      "enum": [
-                        "fr",
-                        "en"
-                      ]
-                    },
-                    "state": {
-                      "type": "string",
-                      "enum": [
-                        "written",
-                        "refused",
-                        "missing_inputs",
-                        "out_of_date",
-                        "unavailable",
-                        "limited"
-                      ]
-                    },
-                    "text": {
-                      "type": "string"
-                    },
-                    "basis": {
-                      "type": "string"
-                    },
-                    "templateVersion": {
-                      "type": "integer"
-                    },
-                    "notIncluded": {
-                      "type": "array",
-                      "items": {
-                        "type": "object"
-                      }
-                    },
-                    "reason": {
+                    "data": {
                       "type": "object",
                       "properties": {
-                        "fr": {
+                        "field": {
                           "type": "string"
                         },
-                        "en": {
+                        "language": {
+                          "type": "string",
+                          "enum": [
+                            "fr",
+                            "en"
+                          ]
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "written",
+                            "refused",
+                            "missing_inputs",
+                            "out_of_date",
+                            "unavailable",
+                            "limited"
+                          ]
+                        },
+                        "text": {
                           "type": "string"
+                        },
+                        "writtenBy": {
+                          "type": "string",
+                          "enum": [
+                            "ai",
+                            "rule"
+                          ],
+                          "description": "Set when state is written. rule: code wrote the text from the results"
+                        },
+                        "basis": {
+                          "type": "string"
+                        },
+                        "templateVersion": {
+                          "type": "integer"
+                        },
+                        "notIncluded": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "reason": {
+                          "type": "object",
+                          "properties": {
+                            "fr": {
+                              "type": "string"
+                            },
+                            "en": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "missing": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "sources": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "cautions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "predicted": {
+                          "type": "boolean"
                         }
                       }
-                    },
-                    "missing": {
-                      "type": "array",
-                      "items": {
-                        "type": "object"
-                      }
-                    },
-                    "sources": {
-                      "type": "array",
-                      "items": {
-                        "type": "object"
-                      }
-                    },
-                    "cautions": {
-                      "type": "array",
-                      "items": {
-                        "type": "object"
-                      }
-                    },
-                    "predicted": {
-                      "type": "boolean"
                     }
                   }
                 }
@@ -725,6 +746,12 @@
           },
           "404": {
             "description": "Template, field or exam not visible, or the feature is off"
+          },
+          "422": {
+            "description": "REPORT_TEMPLATE_INVALID: an answer that is not to a question of the template"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
           },
           "503": {
             "description": "Report elements unavailable"

@@ -11,13 +11,13 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// An AI field is a line of a report assembled from facts of the exam. A fact is a line
-// a report element renders, whole. The chat model reads the author's request and the
-// facts as numbered phrases, and answers which facts to use, in which order, with
-// which linking words between them; the chat backend writes the sentence by putting
-// the phrases in verbatim (cardio-agent backend/src/template_fields). The model
-// writes no clinical word, and the request is data: it changes which facts are used,
-// nothing else. The field is filled on demand by
+// An AI field is a line of a report that summarizes facts of the exam in the words of the
+// chat model. A fact is a line a report element renders, whole, with the degrees behind it
+// for the coronary vessels. The chat backend (cardio-agent backend/src/template_fields)
+// computes from them what is true of the whole (number of diseased vessels, non-severe,
+// left main), gives both to the model with the author's request, and checks every
+// statement of the text the model writes. A text that fails twice is replaced by one
+// written by rule, and the answer says which it is. The field is filled on demand by
 // POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate, never by Render.
 
 // Limits of AI fields.
@@ -54,11 +54,14 @@ var aiIdentifierPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\(\d{3}\) ?\d{3}[ .-]?\d{4}\b`),
 	regexp.MustCompile(`\b\d{3}[ -]\d{3}[ -]\d{3}\b`),
 	regexp.MustCompile(`(?i)\b[a-z]\d[a-z][ -]?\d[a-z]\d\b`),
-	regexp.MustCompile(`(?:\b(?i:mme|mlle|monsieur|madame|mrs|dr|dre|docteur|docteure|prof)\b\.?|\bM\.) +\p{Lu}[\p{L}'-]+`),
-	// In lower case only after a title that is nothing else; "MR" is a regurgitation or a resonance.
-	regexp.MustCompile(`\b(?:(?i:mme|mlle|mrs)|[Dd]re?|Mr|Ms|Miss)\b\.? +\p{L}{2,}`),
-	regexp.MustCompile(`(?i:\b(?:nom|name))\s*:\s*\p{L}`),
-	regexp.MustCompile(`(?i:\b(?:patient|patiente|nom|name))\s*:\s*\p{Lu}`),
+	// A name after a title, in capitals or not, also glued to its full stop. "MR" is a
+	// regurgitation or a resonance, "dr" and "m" a part of an abbreviation: those only
+	// as a title is written.
+	regexp.MustCompile(`\b(?:(?i:mme|mlle|mrs|monsieur|madame|mademoiselle|docteure?|prof|professeure?)|[Dd]re?|Mr|Ms|Miss)\b(?:\. *| +)\p{L}[\p{L}'-]+`),
+	regexp.MustCompile(`\bM\. *\p{L}[\p{L}'-]{2,}`),
+	regexp.MustCompile(`(?i:\b(?:patient|patiente|nom|name))\s*:\s*\p{L}`),
+	// An initial and a name: "J. Tremblay", "A. B. Tremblay".
+	regexp.MustCompile(`\b\p{Lu}\. ?\p{Lu}[\p{L}'-]{2,}`),
 	regexp.MustCompile(`(?i)\b\d{1,2}(?:er)? (?:janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre|january|february|march|april|may|june|july|august|september|october|november|december)\b`),
 	regexp.MustCompile(`(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}(?:st|nd|rd|th)?,? (?:19|20)\d{2}\b`),
 	regexp.MustCompile(`(?i)\b(?:dossier|mrn|nam|ramq|nas|sin|dob|ddn|accession|record|chart)\b[ #:n°o.]*\d{3,}`),
@@ -200,6 +203,13 @@ type AIFact struct {
 	Source    Source
 	Cautions  []Text
 	Predicted bool
+	// Vessel, Segments and Count are the coronary degrees behind the line, for the facts
+	// of the whole tree that code computes; empty for every other element.
+	Vessel   string
+	Segments []AISegment
+	Count    *AICount
+	// Provisional: the run read only a part of the exam.
+	Provisional bool
 }
 
 // AIFacts renders each element the way a section does when it stands alone on its
@@ -238,7 +248,8 @@ func AIFacts(ids []string, facts []Fact) (written []AIFact, missing []Omitted) {
 			label = fact.Label.Filled()
 		}
 		written = append(written, AIFact{Element: id, Label: label, Phrase: phrase, Source: factSource(id, fact),
-			Cautions: sentence.Cautions, Predicted: sentence.Predicted})
+			Cautions: sentence.Cautions, Predicted: sentence.Predicted,
+			Vessel: AIVessel(fact.Concept), Segments: aiSegmentsOf(fact), Count: aiCountOf(fact)})
 	}
 	return written, missing
 }

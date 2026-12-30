@@ -15,7 +15,7 @@
    "kind": "sentence",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": {"severity": "severe", "toVerify": false, "segments": [{"segment": "left_main", "percent": 50, "severity": "severe", "toVerify": false}]},
    "sentence": {
     "fr": "Tronc commun : tronc commun significatif ~50 %.",
     "en": "Left main: left main significant ~50%."
@@ -50,7 +50,7 @@
    "kind": "sentence",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": {"severity": "severe", "toVerify": false, "segments": [{"segment": "prox_lad", "percent": 80, "severity": "severe", "toVerify": false}, {"segment": "mid_lad", "percent": 40, "severity": "mild_to_moderate", "toVerify": false}, {"segment": "dist_lad", "percent": 0, "severity": "not_flagged", "toVerify": false}]},
    "sentence": {
     "fr": "IVA : IVA proximale sévère ~80 %, puis IVA moyenne légère à modérée ~40 %.",
     "en": "LAD: prox LAD severe ~80%, then mid LAD mild to moderate ~40%."
@@ -85,7 +85,7 @@
    "kind": "sentence",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": {"severity": "severe", "toVerify": false, "segments": [{"segment": "prox_lcx", "percent": 0, "severity": "not_flagged", "toVerify": false}, {"segment": "mid_lcx", "percent": 80, "severity": "severe", "toVerify": false}, {"segment": "om1", "percent": 40, "severity": "mild_to_moderate", "toVerify": false}]},
    "sentence": {
     "fr": "Cx : Cx moyenne sévère ~80 % ; OM1 légère à modérée ~40 %.",
     "en": "LCx: mid LCx severe ~80%; OM1 mild to moderate ~40%."
@@ -120,7 +120,7 @@
    "kind": "sentence",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": {"severity": "critical", "toVerify": false, "segments": [{"segment": "prox_rca", "percent": 20, "severity": "mild", "toVerify": false}, {"segment": "mid_rca", "percent": 90, "severity": "critical", "toVerify": false}, {"segment": "dist_rca", "percent": 0, "severity": "not_flagged", "toVerify": false}]},
    "sentence": {
     "fr": "CD : CD moyenne critique ~90 % ; atteinte légère ailleurs.",
     "en": "RCA: mid RCA critical ~90%; mild disease elsewhere."
@@ -339,7 +339,7 @@
    "kind": "number",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": 3,
    "sentence": {
     "fr": "Maladie coronarienne de 3 vaisseaux avec atteinte du tronc commun.",
     "en": "Three-vessel coronary artery disease with left main involvement."

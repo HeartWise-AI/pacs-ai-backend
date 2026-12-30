@@ -1,6 +1,8 @@
 package entity
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -192,6 +194,8 @@ func TestAnIdentifierInAnotherWritingIsFound(t *testing.T) {
 		"(514)555-1234", "(514) 555.1234", "514\u00a0555\u00a01234", "514\u2011555\u20111234", "514\u2013555\u20131234", "５１４-５５５-１２３４",
 		"TREJ\u00a05402\u00a01512", "４０２１３３７７", "2026\u201112\u201101", "14\u00a0mars 2026", "14 fe\u0301vrier", "jean＠icm-mhi.org",
 		"Mr Tremblay", "Ms. Tremblay", "Miss Tremblay", "Mr tremblay", "Mme tremblay", "dr tremblay", "nom : tremblay", "name: tremblay", "Dre\u00a0Côté",
+		"patient: jean tremblay", "patiente : marie tremblay", "monsieur tremblay", "madame tremblay", "docteur tremblay", "docteure tremblay", "prof tremblay",
+		"M. tremblay", "M.Tremblay", "Mr.tremblay", "Dr.tremblay", "Dr.Tremblay", "Mr.Tremblay", "Ms.Tremblay", "J. Tremblay", "A. B. Tremblay", "J.Tremblay",
 	} {
 		content := withAI(aiItem("c", "Conclusion pour "+identifier))
 		var refused *InvalidError
@@ -216,6 +220,7 @@ func TestAWordThatCouldBeANameIsRefusedAndNamed(t *testing.T) {
 		"Jean Tremblay : conclusion en une phrase":                 "Tremblay",
 		"Conclusion pour TREMBLAY":                                 "TREMBLAY",
 		"TREMBLAY : conclusion en une phrase":                      "TREMBLAY",
+		"Conclusion selon Me. Tremblay":                            "Tremblay",
 		"Conclusion (Nguyen)":                                      "Nguyen",
 		"Conclusion en une phrase pour He\u0301le\u0300ne, courte": "Hélène",
 	} {
@@ -240,6 +245,14 @@ func TestAWordThatCouldBeANameIsRefusedAndNamed(t *testing.T) {
 		"Conclusion in one or two sentences: left ventricular systolic function, then the aortic valve.",
 		"Une phrase qui résume les dépistages de l'ECG, les résultats anormaux d'abord.",
 		"One sentence that sums up the ECG screenings, abnormal results first.",
+		"Conclusion: LAD, LCx and RCA stenoses.",
+		"Conclusion : Cœur droit et fonction du VD.",
+		"Résumer la fonction du VG. Nommer la Cx. Décrire la CD. Preciser le degré",
+		"Summarize LVEF, NYHA, LAVI, LVMI, LIMA, AFib, HAS-BLED, DICOM.",
+		"Conclusion: Estimated SYNTAX score and Occluded segments.",
+		"Conclusion : Décrire les sténoses.",
+		"Conclusion: Describe the findings. Dr < 40 %",
+		"Résume l'état du patient en une phrase.",
 	} {
 		content := withAI(aiItem("c", prompt))
 		require.NoError(t, content.Validate(), prompt)
@@ -253,6 +266,22 @@ func TestAWordThatCouldBeANameIsRefusedAndNamed(t *testing.T) {
 			}
 		}
 	}
+	for _, exam := range []string{"single-lad", "three-vessels-left-main"} {
+		raw, err := os.ReadFile("testdata/" + exam + ".json")
+		require.NoError(t, err)
+		var resolved struct {
+			Elements []Fact `json:"elements"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &resolved))
+		require.NotEmpty(t, resolved.Elements)
+		for _, fact := range resolved.Elements {
+			for _, label := range []string{fact.Label.FR, fact.Label.EN} {
+				content := withAI(aiItem("c", "Conclusion: "+label))
+				require.NoError(t, content.Validate(), label)
+			}
+		}
+	}
+	require.True(t, AIPromptRefused("Conclusion 4021\u200b3377"))
 	require.True(t, AIPromptRefused("Conclusion pour Jean Tremblay"))
 	require.True(t, AIPromptRefused("Conclusion 40213377"))
 	require.False(t, AIPromptRefused("Conclusion en une phrase"))

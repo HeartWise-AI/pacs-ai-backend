@@ -51,6 +51,11 @@ var aiKnownWords = foldedWords(`
 	ccta bnp ntprobnp lbbb rbbb bbgc bbdc bbg bbd hbag hbpg lafb lpfb wpw vtach
 	deepcoro jepa clip panecho echoalign echoprime cathef deeprv deepecg dino dinov cardiosyntax medgemma ventric generic
 	acc aha esc ase eacvi sts
+	lcx lmca lima rima svg nyha lavi lvmi lvedv lvesv lvedd lvesd rvot rvfac rvgls vtdvg vtsvg avai mpap afib nsvt vfib svt avrt avnrt lqts arvc hocm minoca inoca
+	dapt doac noac has bled rads euroscore mitraclip lvad ecmo iabp crtd aicd dicom pacs ffrct ffr ifr estimated estimate estime estimee estimer occluded occlus occluse
+	decrire describe rapporter report signaler mettre brief bref breve short court courte concise concis focus highlight note provide specify only
+	disease diseased maladie maladies atteinte atteintes atteint atteints involvement involved significative significatives significatif significant non pas no not
+	physiologie predicted dominant dominante flow flux perfusion culprit coupable collaterale collaterales collateral collaterals territoire territory
 `)
 
 func foldedWords(list string) map[string]bool {
@@ -63,19 +68,25 @@ func foldedWords(list string) map[string]bool {
 
 // aiFoldedWord is a word in lower case without its accents: "SEVERITE" is "sévérité".
 func aiFoldedWord(word string) string {
-	return strings.Map(func(r rune) rune {
+	return aiLigatures.Replace(strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.Mn, r) {
 			return -1
 		}
 		return unicode.ToLower(r)
-	}, norm.NFD.String(word))
+	}, norm.NFD.String(word)))
 }
+
+// Titles of two letters; "VG", "CD" or "Cx" may end a sentence.
+var aiTitles = map[string]bool{"Dr": true, "Mr": true, "Ms": true, "Me": true}
+
+var aiLigatures = strings.NewReplacer("œ", "oe", "æ", "ae")
 
 // aiPossibleName returns the first word of the text that could be the name of a person.
 func aiPossibleName(text string) (string, bool) {
 	text = aiPlain(text)
-	letters, elided := []rune{}, false
-	start := true // the next word starts a sentence
+	letters, elided, ended := []rune{}, false, -1
+	start := true        // the next word starts a sentence
+	abbreviated := false // the last word is an initial or a title: "J", "Dr"
 	refused := func() bool {
 		word := string(letters)
 		if len(letters) < 3 || !unicode.IsUpper(letters[0]) || aiKnownWords[aiFoldedWord(word)] {
@@ -100,11 +111,15 @@ func aiPossibleName(text string) (string, bool) {
 			// "L'étendue" starts a sentence with its second word.
 			elided = r == '\'' && len(letters) <= 2 && !strings.EqualFold(string(letters), "o")
 			start = start && elided
+			abbreviated = unicode.IsUpper(letters[0]) && (len(letters) == 1 || aiTitles[string(letters)])
 			letters = letters[:0]
+			ended = offset
 		}
 		switch {
 		case size == 0:
 			return "", false
+		case r == '.' && abbreviated && offset == ended:
+			// The full stop of an initial or of a title does not end a sentence.
 		case r == '.' || r == '!' || r == '?':
 			start = true
 		case unicode.IsDigit(r):
@@ -131,8 +146,9 @@ func aiPlain(text string) string {
 	}, norm.NFKC.String(text))
 }
 
-// AIPromptRefused reports whether a request holds an identifier or a word that could be a name.
+// AIPromptRefused reports whether a request holds an identifier, a word that could be a
+// name or a character that is not seen.
 func AIPromptRefused(prompt string) bool {
 	_, named := aiPossibleName(prompt)
-	return named || aiHoldsIdentifier(prompt)
+	return named || AIUnprinted(prompt) || aiHoldsIdentifier(prompt)
 }
