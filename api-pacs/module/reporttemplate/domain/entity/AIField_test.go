@@ -239,6 +239,12 @@ func TestAWordThatCouldBeANameIsRefusedAndNamed(t *testing.T) {
 		"« Conclusion » en une phrase, en français ou en anglais",
 		"CONCLUSION EN UNE PHRASE",
 		// The ready-made fields of the viewer.
+		"Résumer la maladie coronarienne en une ou deux phrases : sévérité, vaisseaux atteints, tronc commun, score SYNTAX.",
+		"Summarize the coronary disease in one or two sentences: severity, diseased vessels, left main, SYNTAX score.",
+		"Résumer l'échocardiographie en une ou deux phrases : fonction du ventricule gauche, puis valve aortique.",
+		"Summarize the echocardiogram in one or two sentences: left ventricular function, then the aortic valve.",
+		"Résumer les dépistages de l'ECG en une phrase, les résultats anormaux d'abord.",
+		"Summarize the ECG screenings in one sentence, abnormal results first.",
 		"Conclusion en une ou deux phrases : nombre de vaisseaux atteints, sévérité de l'atteinte, catégorie et valeur du score SYNTAX.",
 		"Conclusion in one or two sentences: number of diseased vessels, severity of the disease, SYNTAX score band and value.",
 		"Conclusion en une ou deux phrases : fonction systolique du ventricule gauche, puis valve aortique.",
