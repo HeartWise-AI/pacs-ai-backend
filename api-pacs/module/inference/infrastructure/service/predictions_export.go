@@ -203,8 +203,7 @@ func (service *InferencePredictionsService) writePredictionExportBatch(
 		byUID[exam.StudyInstanceUID] = exam
 	}
 	rows, err := service.Repository.ListPredictionExecutions(ctx, repositoryTypes.ListPredictionExecutions{
-		WithExamCoverage: partialExamEnabled(),
-		TenantID:         query.exams.TenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName,
+		TenantID: query.exams.TenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName,
 		LaunchedBy: query.lineScope, RequestedByUserID: query.lineUserID,
 	})
 	if err != nil {

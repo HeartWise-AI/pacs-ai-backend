@@ -301,6 +301,13 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		return response, nil
 	}
 
+	// A result is not shown as final because its record could not be read.
+	records, err := service.examCoverageRecords(ctx, tenantID, studyInstanceUID)
+	if err != nil {
+		log.Printf("[Viewer results] exam coverage records failed tenant_id=%s err=%v", tenantID, err)
+		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+
 	directory := service.loadViewerModelDirectory(ctx, tenantID)
 	runs := map[string]*entity.InferenceIngestionProcessingRun{}
 	runExecutions := map[string][]entity.InferenceIngestionProcessingJob{}
@@ -378,15 +385,14 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 				sameModelName(entry.info.ModelName, item.ModelName)
 		}
 
-		// What the run was sent of its exam: its execution here is the
-		// record, and what study-service says of the job is heard too.
-		_, coverageExecution := stored(result)
-		var executionCoverage *entity.ExamCoverage
-		if coverageExecution != nil {
-			executionCoverage = coverageExecution.ExamCoverage
-		}
-		item.ExamCoverage = entity.ShownExamCoverage(executionCoverage, result.SaidExamCoverage())
-		if run, execution := stored(result); run != nil {
+		// What the run was sent of its exam: api-pacs's record is the rule
+		// (by the job, the execution and the run the result names, and by
+		// the execution matched here), and what study-service says of the
+		// job is heard too.
+		run, execution := stored(result)
+		recorded := records.with(records.of(result.JobID, trimmedPointerValue(result.ProcessingExecutionID), trimmedPointerValue(result.ProcessingRunID)), execution)
+		item.ExamCoverage = entity.ShownExamCoverage(recorded, result.SaidExamCoverage())
+		if run != nil {
 			item.RunID = &run.ID
 			trigger := run.RunTrigger
 			item.Trigger = &trigger
@@ -668,6 +674,14 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 	if !validExecutionResultJSON(job.ResultJSON) {
 		return types.StudyJobResult{}, errors.New(apiError.InferenceExecutionResultInvalid)
 	}
+	// Final or provisional by api-pacs's own record of the execution first:
+	// a job study-service says nothing of is not final for that. A record
+	// that cannot be read answers nothing.
+	records, err := service.examCoverageRecords(ctx, tenantID, studyInstanceUID)
+	if err != nil {
+		return types.StudyJobResult{}, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	recorded := records.of(jobID, trimmedPointerValue(job.ProcessingExecutionID), trimmedPointerValue(job.ProcessingRunID))
 	return types.StudyJobResult{
 		StudyServiceJobID: jobID,
 		StudyInstanceUID:  studyInstanceUID,
@@ -677,7 +691,7 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 		CompletedAt:       job.CompletedAt,
 		Result:            append(json.RawMessage(nil), job.ResultJSON...),
 		Diagnostic:        job.Diagnostic(),
-		ExamCoverage:      entity.ShownExamCoverage(nil, job.ExamCoverage),
+		ExamCoverage:      entity.ShownExamCoverage(recorded, job.ExamCoverage),
 	}, nil
 }
 

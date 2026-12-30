@@ -22,7 +22,7 @@ import (
 // execution was created before runs on a partial exam were enabled). A
 // coverage that was already taken stays, and is the one returned: what a
 // run was sent is said once. Nil: the execution has none and none was
-// given (created and sent with the feature off).
+// given (created and sent with the feature off); nothing is written then.
 func (repository *InferenceProcessingRunRepository) TakeExecutionExamCoverage(
 	ctx context.Context, tenantID, processingRunID, candidateID, modelName string, proposed entity.ExamCoverage, fillEmpty bool,
 ) (*entity.ExamCoverage, error) {
@@ -40,8 +40,12 @@ func (repository *InferenceProcessingRunRepository) TakeExecutionExamCoverage(
 			WHEN exam_coverage->>'reason' = 'unknown' OR (exam_coverage IS NULL AND $6)
 			THEN CAST($5 AS jsonb) ELSE exam_coverage END
 		WHERE tenant_id = $1 AND processing_run_id = $2 AND candidate_id = $3 AND model_name = $4
+		  AND (exam_coverage IS NOT NULL OR $6)
 		RETURNING exam_coverage
 	`, tenantID, processingRunID, candidateID, modelName, proposed, fillEmpty)
+	if errors.Is(err, sql.ErrNoRows) && !fillEmpty {
+		return nil, nil // no coverage is stored, and none is given
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errors.New(apiError.MissingRecord)
 	}
@@ -119,6 +123,67 @@ func (repository *InferenceProcessingRunRepository) PartialExamJobIDs(ctx contex
 		  AND jobs.exam_coverage IS NOT NULL AND jobs.exam_coverage->>'kind' IS DISTINCT FROM 'whole'
 	`, tenantID, studyInstanceUID, modelName)
 	return jobIDs, processingRunError(err)
+}
+
+// ListStudyExamCoverage returns what the executions of an exam were sent of
+// it, for those that say so or are of a run on a part of the exam: the
+// record a result's finality is decided from, by the study-service job or
+// the execution a reader names. Empty: no execution of the exam says
+// anything, and its results are final as they always were.
+func (repository *InferenceProcessingRunRepository) ListStudyExamCoverage(ctx context.Context, tenantID, studyInstanceUID string) ([]types.ExecutionExamCoverage, error) {
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return nil, processingRunError(err)
+	}
+	defer tx.Rollback()
+	rows := []types.ExecutionExamCoverage{}
+	err = tx.SelectContext(ctx, &rows, `
+		SELECT jobs.id AS execution_id, jobs.processing_run_id,
+		       COALESCE(jobs.study_service_job_id, '') AS study_service_job_id, jobs.exam_coverage
+		FROM ingestion_processing_jobs jobs
+		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id AND runs.tenant_id = jobs.tenant_id
+		WHERE jobs.tenant_id = $1 AND runs.study_instance_uid = $2
+		  AND (jobs.exam_coverage IS NOT NULL OR runs.id LIKE 'partial-exam-%')
+	`, tenantID, studyInstanceUID)
+	return rows, processingRunError(err)
+}
+
+// PartialRunStanding says what the other runs of an exam are, for a run on
+// a part of it (the rule of ListWorklistStudyStatuses, for the live event):
+// whole, one of them is not on a part of the exam, and is the one the work
+// list shows; partialResult, one of them is on a part of the exam and gave
+// a result.
+func (repository *InferenceProcessingRunRepository) PartialRunStanding(ctx context.Context, tenantID, studyInstanceUID, processingRunID string) (whole, partialResult bool, err error) {
+	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
+	if err != nil {
+		return false, false, processingRunError(err)
+	}
+	defer tx.Rollback()
+	var standing struct {
+		Whole         bool `db:"whole"`
+		PartialResult bool `db:"partial_result"`
+	}
+	err = tx.GetContext(ctx, &standing, `
+		SELECT COALESCE(BOOL_OR(NOT others.on_a_part), FALSE) AS whole,
+		       COALESCE(BOOL_OR(others.on_a_part AND others.gave_result), FALSE) AS partial_result
+		FROM (
+			SELECT EXISTS (
+					SELECT 1 FROM ingestion_processing_jobs part
+					WHERE part.processing_run_id = selected_run.id AND part.tenant_id = selected_run.tenant_id
+					  AND `+provisionalExecutionSQL("selected_run", "part")+`) AS on_a_part,
+			       EXISTS (
+					SELECT 1 FROM ingestion_processing_jobs gave
+					WHERE gave.processing_run_id = selected_run.id AND gave.tenant_id = selected_run.tenant_id
+					  AND gave.status = 'completed') AS gave_result
+			FROM ingestion_processing_runs selected_run
+			WHERE selected_run.tenant_id = $1 AND selected_run.study_instance_uid = $2 AND selected_run.id <> $3
+			  AND NOT EXISTS (
+				SELECT 1 FROM ingestion_processing_jobs phase_jobs
+				WHERE phase_jobs.processing_run_id = selected_run.id
+				  AND phase_jobs.procedure_phase <> 'diagnostic')
+		) others
+	`, tenantID, studyInstanceUID, processingRunID)
+	return standing.Whole, standing.PartialResult, processingRunError(err)
 }
 
 // partialExamProgressRetentionDays is how long the clock of a candidate is

@@ -90,6 +90,9 @@ type InferenceCommandService struct {
 	// ModelFacts reads the facts of a job's model; nil reads them from the
 	// model container (partial_exam.go).
 	ModelFacts func(ctx context.Context, job entity.InferenceIngestionJob) (map[string]interface{}, error)
+	// ContainerRunning reports whether a container runs now, starting
+	// nothing; nil asks Docker (containerIsRunning).
+	ContainerRunning func(ctx context.Context, containerID string) bool
 	// PartialExamRuns keeps the runs started on a partial exam; nil: none
 	// is ever started (partial_exam.go).
 	PartialExamRuns PartialExamRunStore
@@ -923,7 +926,7 @@ func (service *InferenceCommandService) publishCommittedWorklistNotification(
 	// What the work list row then shows is said with it: a result that is
 	// not one on the whole exam is provisional (partial_exam.go).
 	notification.ExamCoverage = worklistExamCoverage(transition.Run, transition.Execution)
-	if transition.Run.IsPartialExam() {
+	if onAPartOfTheExam(transition.Run, transition.Execution) {
 		publish, notify := service.partialRunIsAnnounced(ctx, transition)
 		if !publish {
 			return
@@ -3283,6 +3286,11 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 	}
 	if readinessErr == nil {
 		readinessErr = service.ensureResolvedInferenceContainerReady(ctx, resolvedJob)
+	}
+	if readinessErr == nil {
+		// The container is awake: its rule for a partial exam is read and
+		// kept for when it sleeps (partial_exam.go).
+		service.seedPartialExamRule(ctx, resolvedJob)
 	}
 	if readinessErr != nil {
 		err := readinessErr

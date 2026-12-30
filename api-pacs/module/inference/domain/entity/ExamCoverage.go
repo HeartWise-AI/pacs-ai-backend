@@ -93,22 +93,52 @@ func (wire *ExamCoverageWire) UnmarshalJSON(data []byte) error {
 }
 
 // ShownExamCoverage is the coverage a result is shown with, from what its
-// execution here says and what study-service says of its job. The execution
-// is the record; a job that says it was run on a part of the exam is
-// provisional even when no execution, or one without coverage, stands for
-// it. Nil: neither says anything, and the result is final as it always was.
+// execution here says and what study-service says of its job: the stricter
+// of the two (StrictestExamCoverage). The execution is the record; a job
+// that says it was run on a part of the exam is provisional even when no
+// execution, or one without coverage, stands for it. Nil: neither says
+// anything, and the result is final as it always was.
 func ShownExamCoverage(execution *ExamCoverage, job *ExamCoverageWire) *ExamCoverage {
-	if execution.IsProvisional() || job == nil {
+	if job == nil {
 		return execution
 	}
 	said := job.Coverage()
 	if said.Kind != ExamCoverageWhole && said.Kind != ExamCoveragePartial {
-		return UnknownExamCoverage() // said, and not readable: not taken for the whole exam
+		said = *UnknownExamCoverage() // said, and not readable: not taken for the whole exam
 	}
-	if said.IsProvisional() || execution == nil {
-		return &said
+	return StrictestExamCoverage(execution, &said)
+}
+
+// StrictestExamCoverage is, of two statements about one result, the one
+// that stands: a provisional one before one on the whole exam, and one that
+// says what was read before the unknown one; the first when they are alike;
+// nil when neither says anything.
+func StrictestExamCoverage(a, b *ExamCoverage) *ExamCoverage {
+	rank := func(coverage *ExamCoverage) int {
+		switch {
+		case coverage == nil:
+			return 0
+		case !coverage.IsProvisional():
+			return 1
+		case coverage.IsUnknown():
+			return 2
+		}
+		return 3
 	}
-	return execution
+	if rank(b) > rank(a) {
+		return b
+	}
+	return a
+}
+
+// RecordedExamCoverage is the coverage the record of an execution stands
+// for: the stored one, and for an execution of a run on a part of an exam
+// (by the run's ID) never less than provisional, whatever is stored.
+func RecordedExamCoverage(processingRunID string, stored *ExamCoverage) *ExamCoverage {
+	if IsPartialExamRunID(processingRunID) && !stored.IsProvisional() {
+		return UnknownExamCoverage()
+	}
+	return stored
 }
 
 // UnknownExamCoverage is what an execution is born with (see the reason).

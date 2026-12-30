@@ -1,14 +1,18 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
@@ -39,6 +43,13 @@ func TestTheResultToShow(t *testing.T) {
 			{Provisional: true, CompletedAt: "2026-01-01T11:00:00Z"},
 		}, 1},
 		"one partial": {[]shownResult{{Provisional: true, Best: true}}, 0},
+		// Review B2 minor: the times are compared as times, not as text.
+		"among partials the newest across time zone offsets": {[]shownResult{
+			{Provisional: true, Best: true, CompletedAt: "2026-01-01T12:30:00+02:00"}, {Provisional: true, CompletedAt: "2026-01-01T11:00:00Z"},
+		}, 1},
+		"among partials the newest with fractions of a second": {[]shownResult{
+			{Provisional: true, CompletedAt: "2026-01-01T11:00:00Z"}, {Provisional: true, CompletedAt: "2026-01-01T11:00:00.500Z"},
+		}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, tc.shown, resultToShow(tc.results))
@@ -256,30 +267,26 @@ func TestAProvisionalResultIsMarkedWhereverItIsReadAndNeverUsedAsFinal(t *testin
 	require.False(t, exportJobMatches(exported, tenant, "job-1", &finalRow))
 }
 
-// The work list reads the coverage of the result its row shows, and its
-// rule of which run the row shows, only while runs on a partial exam are
-// enabled: the query is the one of before otherwise.
+// The work list says what the result its row shows was made on, whatever
+// the switch says now (review B2 blocker 1): a provisional result that is
+// stored stays one after the switch is turned off.
 func TestTheWorkListSaysWhetherTheResultItShowsIsProvisional(t *testing.T) {
-	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
-	t.Setenv("PARTIAL_EXAM_ENABLED", "true")
-	repository := &worklistStatusQueryRepository{page: repositoryTypes.WorklistStudyStatusPage{Studies: []repositoryTypes.WorklistStudyStatus{
-		{StudyInstanceUID: "1.2.3", ExamCoverage: partialCoverage(4, 6, "early")}, {StudyInstanceUID: "1.2.4"},
-	}}}
-	service := InferenceQueryService{InferenceQueryRepositoryInterface: repository}
+	for _, enabled := range []string{"true", "false"} {
+		t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
+		t.Setenv("PARTIAL_EXAM_ENABLED", enabled)
+		repository := &worklistStatusQueryRepository{page: repositoryTypes.WorklistStudyStatusPage{Studies: []repositoryTypes.WorklistStudyStatus{
+			{StudyInstanceUID: "1.2.3", ExamCoverage: partialCoverage(4, 6, "early")}, {StudyInstanceUID: "1.2.4"},
+		}}}
+		service := InferenceQueryService{InferenceQueryRepositoryInterface: repository}
 
-	page, err := service.GetWorklistStudyStatuses(context.Background(), serviceTypes.GetWorklistStudyStatuses{TenantID: "tenant-a", Limit: 10})
+		page, err := service.GetWorklistStudyStatuses(context.Background(), serviceTypes.GetWorklistStudyStatuses{TenantID: "tenant-a", Limit: 10})
 
-	require.NoError(t, err)
-	require.True(t, repository.input.WithExamCoverage)
-	payload, err := json.Marshal(page.Studies)
-	require.NoError(t, err)
-	require.Contains(t, string(payload), `"examCoverage":{"kind":"partial","seriesRead":4,"seriesAnnounced":6,"reason":"early"}`)
-	require.Equal(t, 1, countOf(string(payload), "examCoverage"), "a row whose result is final says nothing")
-
-	t.Setenv("PARTIAL_EXAM_ENABLED", "false")
-	_, err = service.GetWorklistStudyStatuses(context.Background(), serviceTypes.GetWorklistStudyStatuses{TenantID: "tenant-a", Limit: 10})
-	require.NoError(t, err)
-	require.False(t, repository.input.WithExamCoverage)
+		require.NoError(t, err)
+		payload, err := json.Marshal(page.Studies)
+		require.NoError(t, err)
+		require.Contains(t, string(payload), `"examCoverage":{"kind":"partial","seriesRead":4,"seriesAnnounced":6,"reason":"early"}`, "switch "+enabled)
+		require.Equal(t, 1, countOf(string(payload), "examCoverage"), "a row whose result is final says nothing")
+	}
 }
 
 func countOf(text, part string) int {
@@ -290,4 +297,179 @@ func countOf(text, part string) int {
 		}
 	}
 	return count
+}
+
+// coverageRecords is api-pacs's record of what the executions of an exam
+// were sent of it.
+type coverageRecords struct {
+	rows []repositoryTypes.ExecutionExamCoverage
+	err  error
+}
+
+func (records *coverageRecords) ListStudyExamCoverage(context.Context, string, string) ([]repositoryTypes.ExecutionExamCoverage, error) {
+	return records.rows, records.err
+}
+
+// Review B2 blocker 3: a result read by its study-service job, and the
+// input of another model, are final or provisional by api-pacs's own
+// record of the execution, whatever study-service says, or does not say,
+// of the job (an execution created while the switch was on and sent after
+// it was turned off; a study-service that lost the field).
+func TestAJobResultIsFinalOrProvisionalByTheRecordOfApiPacs(t *testing.T) {
+	ctx := context.Background()
+	read := func(t *testing.T, records *coverageRecords, change func(*serviceTypes.StudyServiceJobResult)) (serviceTypes.StudyJobResult, error, map[string]dockerInferenceTypes.UpstreamResult) {
+		service, _, _ := viewerResultsService()
+		info := renderingModelInfo(true)
+		info.UpstreamInputs = upstreamInputsFixture()
+		service.DockerInferenceAPIInterface = &viewerModelInfoAPI{info: info}
+		job := jobResultFixture("DeepCORO-JEPA", "completed", "tenant-a")
+		if change != nil {
+			change(&job.job)
+		}
+		service.ProcessingResultProviderInterface = job
+		if records != nil {
+			service.ExamCoverageRecords = records
+		}
+		result, err := service.GetStudyJobResult(ctx, serviceTypes.GetStudyJobResult{TenantID: "tenant-a", StudyInstanceUID: "1.2.3", StudyServiceJobID: "job-1"})
+		resolved := service.ResolveUpstreamResults(ctx, "tenant-a", "1.2.3", upstreamInputsFixture(), map[string]string{"jepa": "job-1"}, nil)
+		return result, err, resolved
+	}
+	record := func(executionID, runID, jobID string, coverage *entity.ExamCoverage) *coverageRecords {
+		return &coverageRecords{rows: []repositoryTypes.ExecutionExamCoverage{{
+			ExecutionID: executionID, ProcessingRunID: runID, StudyServiceJobID: jobID, ExamCoverage: coverage,
+		}}}
+	}
+	whole := wholeCovered
+
+	t.Run("nothing recorded, nothing said: final, as before", func(t *testing.T) {
+		result, err, resolved := read(t, &coverageRecords{}, nil)
+		require.NoError(t, err)
+		require.Nil(t, result.ExamCoverage)
+		require.Empty(t, resolved["jepa"].Error)
+	})
+	for name, tc := range map[string]struct {
+		records *coverageRecords
+		change  func(*serviceTypes.StudyServiceJobResult)
+		shown   *entity.ExamCoverage
+	}{
+		"the record of the job is the one an execution is born with, study-service says nothing": {
+			record("execution-1", "run-1", "job-1", entity.UnknownExamCoverage()), nil, entity.UnknownExamCoverage()},
+		"the record of the job says a part of the exam": {
+			record("execution-1", "run-1", "job-1", partialCoverage(4, 6, "viewer")), nil, partialCoverage(4, 6, "viewer")},
+		"the record is found by the execution the job names": {
+			record("execution-9", "run-1", "another-job", partialCoverage(4, 6, "early")),
+			func(job *serviceTypes.StudyServiceJobResult) { job.ProcessingExecutionID = strPointer(" execution-9 ") }, partialCoverage(4, 6, "early")},
+		"the job names a run on a part of the exam, nothing is recorded": {
+			&coverageRecords{}, func(job *serviceTypes.StudyServiceJobResult) { job.ProcessingRunID = strPointer("partial-exam-0001") }, entity.UnknownExamCoverage()},
+		"the record is of a run on a part of the exam and lost its coverage": {
+			record("execution-1", "partial-exam-0001", "job-1", nil), nil, entity.UnknownExamCoverage()},
+		"the record says whole, study-service says a part": {
+			record("execution-1", "run-1", "job-1", &whole),
+			func(job *serviceTypes.StudyServiceJobResult) {
+				job.ExamCoverage = &entity.ExamCoverageWire{Kind: "partial", SeriesRead: seriesCount(4), SeriesAnnounced: seriesCount(6), Reason: "early"}
+			}, partialCoverage(4, 6, "early")},
+		"the record says a part, study-service says whole": {
+			record("execution-1", "run-1", "job-1", partialCoverage(4, 6, "early")),
+			func(job *serviceTypes.StudyServiceJobResult) {
+				job.ExamCoverage = &entity.ExamCoverageWire{Kind: "whole", Reason: "complete_exam"}
+			},
+			partialCoverage(4, 6, "early")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err, resolved := read(t, tc.records, tc.change)
+			require.NoError(t, err)
+			require.Equal(t, tc.shown, result.ExamCoverage)
+			require.True(t, result.ExamCoverage.IsProvisional())
+			requireRefused(t, resolved, "jepa", "wrong_phase")
+		})
+	}
+	t.Run("the record says whole: final", func(t *testing.T) {
+		result, err, resolved := read(t, record("execution-1", "run-1", "job-1", &whole), nil)
+		require.NoError(t, err)
+		require.Equal(t, &whole, result.ExamCoverage)
+		require.Empty(t, resolved["jepa"].Error)
+	})
+	t.Run("the record cannot be read: nothing is answered", func(t *testing.T) {
+		result, err, resolved := read(t, &coverageRecords{err: errors.New(apiError.DatabaseError)}, nil)
+		require.EqualError(t, err, apiError.InferenceResultServiceUnavailable)
+		require.Empty(t, result.Result)
+		require.NotEmpty(t, resolved["jepa"].Error, "not passed on as an input")
+	})
+
+	// The latest results of an exam, by the same record: a run whose
+	// execution is not matched here, and of which study-service says
+	// nothing, is still the one api-pacs recorded.
+	t.Run("latest results", func(t *testing.T) {
+		service, _, runs := coverageResults(t, true)
+		for runID := range runs.executions {
+			runs.executions[runID][0].ExamCoverage = nil
+		}
+		delete(runs.runs, "partial-exam-0001") // the run cannot be loaded
+		service.ExamCoverageRecords = &coverageRecords{rows: []repositoryTypes.ExecutionExamCoverage{
+			{ExecutionID: "execution-early", ProcessingRunID: "partial-exam-0001", StudyServiceJobID: "job-early", ExamCoverage: partialCoverage(4, 6, "early")},
+			{ExecutionID: "execution-1", ProcessingRunID: "run-1", StudyServiceJobID: "job-1", ExamCoverage: &whole},
+		}}
+		response, err := service.GetStudyLatestModelResults(ctx, serviceTypes.GetStudyLatestModelResults{TenantID: "tenant-a", StudyInstanceUID: "1.2.3"})
+		require.NoError(t, err)
+		require.Equal(t, "job-1", response.Results[0].StudyServiceJobID, "the result on the whole exam is the one shown")
+		byJob := map[string]*entity.ExamCoverage{}
+		for _, run := range response.Results[0].Runs {
+			byJob[run.StudyServiceJobID] = run.ExamCoverage
+		}
+		require.Equal(t, partialCoverage(4, 6, "early"), byJob["job-early"])
+		require.False(t, byJob["job-1"].IsProvisional())
+
+		service.ExamCoverageRecords = &coverageRecords{err: errors.New(apiError.DatabaseError)}
+		_, err = service.GetStudyLatestModelResults(ctx, serviceTypes.GetStudyLatestModelResults{TenantID: "tenant-a", StudyInstanceUID: "1.2.3"})
+		require.EqualError(t, err, apiError.InferenceResultServiceUnavailable)
+	})
+}
+
+// Review B2 blocker 1 and majors 2 and 4, on the AI Predictions page and
+// its exports: a stored provisional execution is marked, and left out of
+// the research file, whatever the switch says now; the exam list and the
+// executions are read with no form that depends on it.
+func TestStoredProvisionalExecutionsStayProvisionalOnThePredictionsPageWhateverTheSwitch(t *testing.T) {
+	for _, enabled := range []string{"true", "false"} {
+		t.Run("PARTIAL_EXAM_ENABLED="+enabled, func(t *testing.T) {
+			t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
+			t.Setenv("PARTIAL_EXAM_ENABLED", enabled)
+			// The first execution was made on a part of the exam; the
+			// third is of a run on a part of the exam that lost its coverage.
+			fresh := func() (*InferencePredictionsService, *exportStudyServiceFake) {
+				repository, studyService := jsonlFixture()
+				repository.executions[0].ExamCoverage = partialCoverage(4, 6, "early")
+				repository.executions[2].RunID = "partial-exam-0002"
+				return jsonlService(repository, studyService, &exportLogFake{}), studyService
+			}
+
+			service, _ := fresh()
+			page, err := service.ListPredictions(context.Background(), basePredictionsRequest(serviceTypes.PredictionsViewAll, "OWNER"))
+			require.NoError(t, err)
+			marked := map[string]bool{}
+			for _, model := range page.Exams[0].Models {
+				marked[model.ModelName] = model.ExamCoverage.IsProvisional()
+			}
+			require.Equal(t, map[string]bool{"DeepCORO-JEPA": true, "CathEF-CLIP": false, "DeepRV-CLIP": true}, marked)
+
+			var csvBody bytes.Buffer
+			service, _ = fresh()
+			_, err = service.ExportPredictions(context.Background(), basePredictionsRequest(serviceTypes.PredictionsViewAll, "OWNER"), func(bool) io.Writer { return &csvBody })
+			require.NoError(t, err)
+			require.Equal(t, 2, countOf(csvBody.String(), "(provisional: partial exam)"), csvBody.String())
+
+			for _, withResults := range []bool{true, false} {
+				var body bytes.Buffer
+				service, studyService := fresh()
+				summary, err := service.ExportPredictionsJSONL(context.Background(), basePredictionsRequest(serviceTypes.PredictionsViewAll, "OWNER"),
+					serviceTypes.PredictionsJSONLOptions{IncludeResults: withResults}, func(bool) io.Writer { return &body })
+				require.NoError(t, err)
+				require.Equal(t, 1, summary.Rows, "only the execution that is not provisional is a line")
+				lines := readJSONLLines(t, body.Bytes())
+				require.Equal(t, "prediction", lines[0]["record"])
+				require.NotContains(t, body.String(), "lad_stenosis", "no provisional reading in a research file")
+				require.Empty(t, studyService.resultCalls, "nothing is asked of study-service for a provisional execution")
+			}
+		})
+	}
 }

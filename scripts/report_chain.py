@@ -2,7 +2,7 @@
 
 study-service adds top-level keys to the result a model wrote, api-pacs removes some of them, and the model
 must accept what is left. The keys are listed in inference-models/tests/report_chain/platform_result_keys.json.
-`sent_to_model` repeats the api-pacs filter (withoutInputQC in render_report.go); both are held to the same
+`sent_to_model` repeats the api-pacs filter (withoutPlatformKeys in render_report.go); both are held to the same
 cases by test_report_chain.py and report_chain_test.go. Standard library only.
 """
 

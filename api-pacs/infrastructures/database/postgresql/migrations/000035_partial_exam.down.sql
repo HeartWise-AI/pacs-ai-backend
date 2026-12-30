@@ -2,8 +2,8 @@
 --
 -- Without the column a result made on a partial exam would read as a final
 -- one everywhere. The column is therefore dropped only when no completed
--- execution says anything but "whole": remove or archive those executions
--- first. Without the index rule an open run on a partial exam would count as
+-- or open execution says anything but "whole": let the open ones end, and
+-- remove or archive the completed ones first. Without the index rule an open run on a partial exam would count as
 -- its exam's one open run: wait for those runs to end, or cancel them.
 --
 -- Every step can be run again.
@@ -26,8 +26,8 @@ BEGIN
     ) THEN
         IF EXISTS (SELECT 1 FROM ingestion_processing_jobs
                    WHERE exam_coverage IS NOT NULL AND exam_coverage->>'kind' IS DISTINCT FROM 'whole'
-                     AND status = 'completed') THEN
-            RAISE EXCEPTION 'results made on a partial exam exist: remove them before dropping exam_coverage';
+                     AND status IN ('completed', 'pending', 'queued', 'running')) THEN
+            RAISE EXCEPTION 'results made on a partial exam, or runs that are not known to be on the whole exam, exist: let the runs end and remove the results before dropping exam_coverage';
         END IF;
     END IF;
 END

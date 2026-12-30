@@ -112,6 +112,15 @@ type PartialExamExecution struct {
 	Sent bool `db:"sent"`
 }
 
+// ExecutionExamCoverage is what one execution of an exam was sent of it
+// (ListStudyExamCoverage).
+type ExecutionExamCoverage struct {
+	ExecutionID       string               `db:"execution_id"`
+	ProcessingRunID   string               `db:"processing_run_id"`
+	StudyServiceJobID string               `db:"study_service_job_id"`
+	ExamCoverage      *entity.ExamCoverage `db:"exam_coverage"`
+}
+
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.
 type CreateInferenceIngestionProcessingRunPlan struct {
 	Run        CreateInferenceIngestionProcessingRun
@@ -387,11 +396,6 @@ type ListWorklistStudyStatuses struct {
 	PrivateFrom *ResultsViewer
 	Limit       int
 	Offset      int
-	// WithExamCoverage shows a run on a part of an exam only for an exam
-	// that has no other run, and reads what the result shown was made on.
-	// Set while runs on a partial exam are enabled: it reads migration
-	// 000035.
-	WithExamCoverage bool
 }
 
 // WorklistStudyStatus is the repository projection for one logical study and
@@ -421,7 +425,8 @@ type WorklistStudyStatus struct {
 	StartedAt         *time.Time                                             `db:"started_at"`
 	CompletedAt       *time.Time                                             `db:"completed_at"`
 	UpdatedAt         time.Time                                              `db:"updated_at"`
-	// ExamCoverage is read only WithExamCoverage.
+	// ExamCoverage is what the result shown was made on; nil: no result,
+	// or one made with runs on a partial exam off.
 	ExamCoverage *entity.ExamCoverage `db:"exam_coverage"`
 }
 

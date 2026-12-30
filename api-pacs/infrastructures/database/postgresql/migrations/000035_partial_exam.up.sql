@@ -49,6 +49,7 @@ ALTER TABLE ingestion_processing_jobs
                    AND exam_coverage->>'reason' ~ '^[a-z][a-z_]{0,31}$')) NOT VALID;
 COMMIT;
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE ingestion_processing_jobs
     VALIDATE CONSTRAINT ck_ingestion_processing_jobs_exam_coverage;
 COMMIT;

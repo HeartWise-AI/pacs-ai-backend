@@ -267,7 +267,7 @@ func exportJobMatches(job types.StudyServiceJob, tenantID, jobID string, row *re
 	// diagnostic reading: its predictions are never exported as such.
 	// Nor is a reading made on a part of the exam (a provisional result).
 	return job.Diagnostic() &&
-		!row.ExamCoverage.IsProvisional() && !entity.ShownExamCoverage(nil, job.ExamCoverage).IsProvisional() &&
+		!entity.RecordedExamCoverage(row.RunID, row.ExamCoverage).IsProvisional() && !entity.ShownExamCoverage(nil, job.ExamCoverage).IsProvisional() &&
 		strings.TrimSpace(job.JobID) == jobID &&
 		trimmedPointerValue(job.TenantID) == tenantID &&
 		strings.TrimSpace(job.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) &&
@@ -472,8 +472,7 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 		byUID[exam.StudyInstanceUID] = exam
 	}
 	rows, err := service.Repository.ListPredictionExecutions(ctx, repositoryTypes.ListPredictionExecutions{
-		WithExamCoverage: partialExamEnabled(),
-		TenantID:         tenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName,
+		TenantID: tenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName,
 		LaunchedBy: query.lineScope, RequestedByUserID: query.lineUserID, RunsCreatedBefore: query.runsCreatedBefore,
 	})
 	if err != nil {
@@ -486,6 +485,12 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 		for index := range rows {
 			row := &rows[index]
 			if row.StudyInstanceUID != uid || (allowModelName != nil && !allowModelName(row.ModelName)) {
+				continue
+			}
+			// A run on a part of an exam is no line of a research file: the
+			// file is read without the page that marks it provisional, and
+			// the run on the whole exam is the model's reading.
+			if entity.RecordedExamCoverage(row.RunID, row.ExamCoverage).IsProvisional() {
 				continue
 			}
 			if len(selected) >= remaining {

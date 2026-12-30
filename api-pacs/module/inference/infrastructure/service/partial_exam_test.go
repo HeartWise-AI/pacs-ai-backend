@@ -234,7 +234,11 @@ type fakePartialRuns struct {
 	unchanged time.Duration
 	noted     []int
 	calls     int
-	takeErr   error
+	// writes counts the coverages given to an execution.
+	writes  int
+	takeErr error
+	// standingErr is what PartialRunStanding answers, when set.
+	standingErr error
 	// rules: the block kept of a container, with the version it was read from.
 	rules map[string][2]string
 }
@@ -268,11 +272,44 @@ func (store *fakePartialRuns) TakeExecutionExamCoverage(_ context.Context, _, pr
 				store.taken = map[string]entity.ExamCoverage{}
 			}
 			store.taken[partialExecutionKey(processingRunID, candidateID, modelName)] = proposed
+			store.writes++
 			return &proposed, nil
 		}
 		return stored, nil
 	}
+	if !fillEmpty {
+		return nil, nil
+	}
 	return nil, errors.New(apiError.MissingRecord)
+}
+
+// PartialRunStanding is the rule of the work list read, on the fixture's
+// executions: the other runs of the exam, on a part of it or not.
+func (store *fakePartialRuns) PartialRunStanding(_ context.Context, _, _, processingRunID string) (bool, bool, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.calls++
+	if store.standingErr != nil {
+		return false, false, store.standingErr
+	}
+	onAPart, gave := map[string]bool{}, map[string]bool{}
+	for _, execution := range store.all() {
+		runID := trimmedPointerValue(execution.ProcessingRunID)
+		if runID == processingRunID {
+			continue
+		}
+		coverage := store.coverageOf(execution)
+		part := entity.IsPartialExamRunID(runID) || (coverage.IsProvisional() &&
+			!(coverage.IsUnknown() && execution.Status == entity.InferenceIngestionProcessingJobStatusPending))
+		onAPart[runID] = onAPart[runID] || part
+		gave[runID] = gave[runID] || execution.Status == entity.InferenceIngestionProcessingJobStatusCompleted
+	}
+	whole, partialResult := false, false
+	for runID, part := range onAPart {
+		whole = whole || !part
+		partialResult = partialResult || (part && gave[runID])
+	}
+	return whole, partialResult, nil
 }
 
 func (store *fakePartialRuns) ListPartialExamExecutions(_ context.Context, _, candidateID, modelName string) ([]repositoryTypes.PartialExamExecution, error) {
@@ -930,7 +967,7 @@ func TestWithTheSwitchOffEveryModelWaitsForTheWholeExam(t *testing.T) {
 			require.False(t, partialExamEnabled())
 			require.Nil(t, examCoverageAtBirth())
 			require.Nil(t, fixture.service.partialExamRuleOf(context.Background(), fixture.job))
-			require.False(t, fixture.service.modelMayRunOnAPartialExam(context.Background(), fixture.job.ContainerID))
+			require.False(t, fixture.service.modelMayRunOnAPartialExam(context.Background(), fixture.job.ContainerID, fixture.job.ModelVersion))
 			started, err := fixture.service.startPartialRun(context.Background(), fixture.job, candidate, true)
 			require.NoError(t, err)
 			require.False(t, started)
@@ -944,7 +981,9 @@ func TestWithTheSwitchOffEveryModelWaitsForTheWholeExam(t *testing.T) {
 			require.ErrorIs(t, err, errExamCoverageMismatch, "nothing is sent on a part of an exam with the switch off")
 
 			require.Zero(t, fixture.factsRead)
-			require.Zero(t, fixture.store.touched(), "the tables of the rule are not touched")
+			require.Zero(t, fixture.store.writes, "nothing is written on an execution that has no coverage")
+			require.Empty(t, fixture.store.noted)
+			require.Empty(t, fixture.store.rules)
 			fixture.requireNoModelStarted()
 		})
 	}
@@ -972,7 +1011,9 @@ func TestWithTheSwitchOffEveryModelWaitsForTheWholeExam(t *testing.T) {
 		require.NoError(t, err)
 		require.NotContains(t, string(encoded), "exam_coverage", "the request is the one of a build without the rule")
 		require.Nil(t, fixture.executionOfRun(*request.ProcessingRunID).ExamCoverage)
-		require.Zero(t, fixture.store.touched())
+		require.Zero(t, fixture.store.writes, "nothing is written")
+		require.Empty(t, fixture.store.noted)
+		require.Empty(t, fixture.store.rules)
 	})
 }
 
@@ -1362,7 +1403,7 @@ func TestTheRuleOfAModelIsKnownWhileItsContainerSleeps(t *testing.T) {
 	rule = fixture.service.partialExamRuleOf(ctx, fixture.job)
 	require.NotNil(t, rule)
 	require.Equal(t, 4, rule.MinimumSeries)
-	require.True(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID))
+	require.True(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
 	// And the model runs on its partial exam while its container sleeps.
 	partialExamRules.Clear()
 	fixture.exam(partialExam(4, 6, 0))
@@ -1379,9 +1420,9 @@ func TestTheRuleOfAModelIsKnownWhileItsContainerSleeps(t *testing.T) {
 	partialExamRules.Clear()
 	delete(fixture.store.rules, fixture.job.ContainerID)
 	require.Nil(t, fixture.service.partialExamRuleOf(ctx, fixture.job))
-	require.False(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID))
+	require.False(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
 	fixture.store.rules[fixture.job.ContainerID] = [2]string{fixture.job.ModelVersion, "null"}
-	require.False(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID))
+	require.False(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
 }
 
 type withStudyWideRun struct{ *realtimeWorklistE2EState }
@@ -1415,9 +1456,13 @@ func TestWhatTheWorkListHearsOfARunOnAPartialExam(t *testing.T) {
 	require.True(t, publish)
 	require.False(t, notify, "the model will run on a fuller exam: nobody is told")
 
-	// The coverage goes with the event of a run on a part of the exam in
-	// any state, and with the result of any other run.
-	require.Equal(t, partialCoverage(4, 6, "early"), worklistExamCoverage(run, transition(entity.InferenceIngestionProcessingJobStatusRunning, nil).Execution))
+	// The coverage goes with the event of a result, as the work list read
+	// gives it: an execution that has none yet says nothing of one.
+	require.Nil(t, worklistExamCoverage(run, transition(entity.InferenceIngestionProcessingJobStatusRunning, nil).Execution))
+	require.Equal(t, partialCoverage(4, 6, "early"), worklistExamCoverage(run, transition(completed, nil).Execution))
+	bare := transition(completed, nil).Execution
+	bare.ExamCoverage = nil
+	require.True(t, worklistExamCoverage(run, bare).IsProvisional(), "a run on a part of the exam is never less than provisional")
 	wholeRun := entity.InferenceIngestionProcessingRun{ID: "run-whole"}
 	wholeExecution := entity.InferenceIngestionProcessingJob{Status: entity.InferenceIngestionProcessingJobStatusRunning, ExamCoverage: entity.UnknownExamCoverage()}
 	require.Nil(t, worklistExamCoverage(wholeRun, wholeExecution), "no result yet: nothing is said of one")
@@ -1446,10 +1491,278 @@ func TestWhatTheWorkListHearsOfARunOnAPartialExam(t *testing.T) {
 	publish, _ = fixture.service.partialRunIsAnnounced(ctx, repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Run: second.Run, Execution: deferred})
 	require.False(t, publish, "the result of the first run stays on the row")
 
-	// The exam has its study-wide run.
+	// A run that was never sent and is closed tells nobody anything.
+	neverRan := entity.InferenceIngestionProcessingJobSkipReasonExpiredNeverRan
+	_, notify = fixture.service.partialRunIsAnnounced(ctx, transition(entity.InferenceIngestionProcessingJobStatusSkipped, &neverRan))
+	require.False(t, notify)
+
+	// What the other runs are cannot be read: nothing goes out.
+	fixture.store.standingErr = errors.New(apiError.DatabaseError)
+	publish, notify = fixture.service.partialRunIsAnnounced(ctx, transition(completed, nil))
+	require.False(t, publish || notify)
+	fixture.store.standingErr = nil
+
+	// Without the store of the rule: the exam's study-wide run decides, as before.
+	store := fixture.service.PartialExamRuns
+	fixture.service.PartialExamRuns = nil
+	publish, _ = fixture.service.partialRunIsAnnounced(ctx, transition(completed, nil))
+	require.True(t, publish)
 	fixture.service.InferenceProcessingRunRepositoryInterface = withStudyWideRun{fixture.state}
 	publish, notify = fixture.service.partialRunIsAnnounced(ctx, transition(completed, nil))
 	require.False(t, publish || notify, "a result on a part of the exam does not replace the run on the whole of it")
+	fixture.service.PartialExamRuns = store
+}
+
+// Review B2 major 1: the live event follows the rule the work list is read
+// with. A run on a part of the exam is one by its coverage too (a run asked
+// from the viewer has an ordinary run id), and it says nothing once the
+// exam has a run that is not on a part of it, study-wide or asked from the
+// viewer.
+func TestTheLiveWorkListNeverReplacesARunOnTheWholeExamByOneOnAPartOfIt(t *testing.T) {
+	viewerRun := entity.InferenceIngestionProcessingRun{ID: "viewer-run", TenantID: "tenant-a", StudyInstanceUID: gateStudy, RunTrigger: entity.InferenceIngestionProcessingRunTriggerViewerRequest}
+	execution := func(status entity.InferenceIngestionProcessingJobStatus, coverage *entity.ExamCoverage) entity.InferenceIngestionProcessingJob {
+		return entity.InferenceIngestionProcessingJob{Status: status, ExamCoverage: coverage}
+	}
+	pending, running := entity.InferenceIngestionProcessingJobStatusPending, entity.InferenceIngestionProcessingJobStatusRunning
+	require.True(t, onAPartOfTheExam(viewerRun, execution(running, partialCoverage(4, 6, "viewer"))), "a viewer run on a part of the exam")
+	require.True(t, onAPartOfTheExam(entity.InferenceIngestionProcessingRun{ID: "partial-exam-1"}, execution(pending, nil)))
+	require.False(t, onAPartOfTheExam(viewerRun, execution(pending, entity.UnknownExamCoverage())), "not sent yet: not known to be on a part")
+	require.True(t, onAPartOfTheExam(viewerRun, execution(completed, entity.UnknownExamCoverage())), "sent without a coverage of its own: provisional")
+	require.False(t, onAPartOfTheExam(viewerRun, execution(completed, &wholeCovered)))
+	require.False(t, onAPartOfTheExam(viewerRun, execution(completed, nil)), "made with the rule off")
+
+	for name, other := range map[string]repositoryTypes.CreateInferenceIngestionProcessingRunPlan{
+		"the exam's study-wide run, not sent yet": {
+			Run:        repositoryTypes.CreateInferenceIngestionProcessingRun{ID: "run-whole", TenantID: "tenant-a", StudyInstanceUID: gateStudy, RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto},
+			Executions: []repositoryTypes.CreateInferenceIngestionProcessingExecution{{ID: "execution-whole", CandidateID: "candidate-whole", ModelName: "EchoModel", ExamCoverage: entity.UnknownExamCoverage()}},
+		},
+		"a viewer run on the whole exam": {
+			Run:        repositoryTypes.CreateInferenceIngestionProcessingRun{ID: "viewer-whole", TenantID: "tenant-a", StudyInstanceUID: gateStudy, RunTrigger: entity.InferenceIngestionProcessingRunTriggerViewerRequest},
+			Executions: []repositoryTypes.CreateInferenceIngestionProcessingExecution{{ID: "execution-viewer-whole", CandidateID: "candidate-viewer", ModelName: "EchoModel", ExamCoverage: &wholeCovered}},
+		},
+		"a result of before the rule": {
+			Run:        repositoryTypes.CreateInferenceIngestionProcessingRun{ID: "run-before", TenantID: "tenant-a", StudyInstanceUID: gateStudy, RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto},
+			Executions: []repositoryTypes.CreateInferenceIngestionProcessingExecution{{ID: "execution-before", CandidateID: "candidate-before", ModelName: "EchoModel"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newPartialFixture(t, coronaryFacts, partialExam(4, 6, 0))
+			fixture.workerPass()
+			request := fixture.sent()
+			run := fixture.state.runs[*request.ProcessingRunID]
+			partial := fixture.executionOfRun(run.ID)
+			partial.Status = completed
+			transition := repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{Run: run, Execution: partial}
+			publish, _ := fixture.service.partialRunIsAnnounced(context.Background(), transition)
+			require.True(t, publish, "the exam has no other run")
+
+			_, err := fixture.state.CreateProcessingRunPlan(context.Background(), other)
+			require.NoError(t, err)
+
+			publish, notify := fixture.service.partialRunIsAnnounced(context.Background(), transition)
+			require.False(t, publish || notify, "the row of the exam is the other run's")
+			// And so for a run on a part of the exam asked from the viewer.
+			viewerPartial := repositoryTypes.ApplyInferenceIngestionProcessingTransitionResult{
+				Run: viewerRun, Execution: execution(completed, partialCoverage(4, 6, "viewer")),
+			}
+			require.True(t, onAPartOfTheExam(viewerPartial.Run, viewerPartial.Execution))
+			publish, notify = fixture.service.partialRunIsAnnounced(context.Background(), viewerPartial)
+			require.False(t, publish || notify)
+			// The event itself: nothing goes out for the viewer's run on a
+			// part of the exam; a run on the whole exam is announced.
+			published := &recordingWorklistNotificationPublisher{}
+			fixture.service.WorklistNotificationPublisherInterface = published
+			fixture.service.publishCommittedWorklistNotification(context.Background(), viewerPartial)
+			require.Empty(t, published.notifications)
+			viewerWhole := viewerPartial
+			viewerWhole.Execution.ExamCoverage = &wholeCovered
+			fixture.service.publishCommittedWorklistNotification(context.Background(), viewerWhole)
+			require.Len(t, published.notifications, 1)
+			require.Equal(t, &wholeCovered, published.notifications[0].ExamCoverage)
+		})
+	}
+}
+
+// Review B2 blocker 1, at dispatch: what an execution is sent of its exam
+// does not depend on the switch as it is now. One that was created while
+// the switch was on takes "whole" when it is sent on the complete exam
+// after the switch was turned off, and is never sent on a part of an exam
+// as a whole one; one that has no coverage is given none, and nothing is
+// written for it.
+func TestAnExecutionBornWhileTheSwitchWasOnIsSentByTheSameRuleAfterItIsTurnedOff(t *testing.T) {
+	born := func(t *testing.T, coverage *entity.ExamCoverage) *partialFixture {
+		fixture := newPartialFixture(t, coronaryFacts, partialExam(6, 6, 0))
+		_, err := fixture.state.CreateProcessingRunPlan(context.Background(), repositoryTypes.CreateInferenceIngestionProcessingRunPlan{
+			Run: repositoryTypes.CreateInferenceIngestionProcessingRun{ID: "run-born-on", TenantID: "tenant-a", StudyInstanceUID: gateStudy, RunTrigger: entity.InferenceIngestionProcessingRunTriggerAuto},
+			Executions: []repositoryTypes.CreateInferenceIngestionProcessingExecution{{
+				ID: "execution-born-on", CandidateID: fixture.candidate.ID, ModelName: fixture.job.ModelName, ExamCoverage: coverage,
+			}},
+		})
+		require.NoError(t, err)
+		return fixture
+	}
+	send := func(fixture *partialFixture, selection dispatchSelection) (*entity.ExamCoverage, error) {
+		coverage, _, err := fixture.service.examCoverageForDispatch(context.Background(), fixture.stored(), fixture.job, "run-born-on", selection)
+		return coverage, err
+	}
+	onAPart := dispatchSelection{PartialExam: &serviceTypes.PartialExamDispatch{SeriesInstanceUIDs: []string{"1.2.3"}}}
+
+	t.Run("the switch is turned off: it takes whole, once", func(t *testing.T) {
+		fixture := born(t, entity.UnknownExamCoverage())
+		t.Setenv("PARTIAL_EXAM_ENABLED", "false")
+		coverage, err := send(fixture, dispatchSelection{})
+		require.NoError(t, err)
+		require.Equal(t, &wholeCovered, coverage, "sent as a run on the whole exam, and recorded so")
+		require.Equal(t, 1, fixture.store.writes)
+		require.False(t, fixture.store.coverageOf(fixture.executionOfRun("run-born-on")).IsProvisional())
+		_, err = send(fixture, onAPart)
+		require.ErrorIs(t, err, errExamCoverageMismatch)
+	})
+	t.Run("the switch is turned off: never sent on a part of the exam as a whole one", func(t *testing.T) {
+		fixture := born(t, entity.UnknownExamCoverage())
+		t.Setenv("PARTIAL_EXAM_ENABLED", "false")
+		_, err := send(fixture, onAPart)
+		require.ErrorIs(t, err, errExamCoverageMismatch)
+	})
+	t.Run("the gate is turned off too: sent as before the rule, and it stays provisional", func(t *testing.T) {
+		fixture := born(t, entity.UnknownExamCoverage())
+		t.Setenv("PARTIAL_EXAM_ENABLED", "false")
+		t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
+		coverage, err := send(fixture, dispatchSelection{})
+		require.NoError(t, err)
+		require.Nil(t, coverage, "nothing here knows that the exam is complete")
+		require.True(t, fixture.store.coverageOf(fixture.executionOfRun("run-born-on")).IsProvisional())
+	})
+	t.Run("an execution without coverage is given none with the switch off", func(t *testing.T) {
+		fixture := born(t, nil)
+		t.Setenv("PARTIAL_EXAM_ENABLED", "false")
+		coverage, err := send(fixture, dispatchSelection{})
+		require.NoError(t, err)
+		require.Nil(t, coverage)
+		require.Zero(t, fixture.store.writes)
+		require.Nil(t, fixture.store.coverageOf(fixture.executionOfRun("run-born-on")))
+	})
+}
+
+type claimRefused struct{ *realtimeWorklistE2EState }
+
+func (claimRefused) ClaimExecutionForDispatch(context.Context, repositoryTypes.ClaimExecutionForDispatch) error {
+	return errors.New(apiError.RunAlreadyActive)
+}
+
+// Review B2 major 5: a run on a part of the exam that was planned and
+// cannot be sent (a viewer run of the model slipped in) is closed at once.
+// It does not hold the model for 15 minutes, nor read as a run that was
+// started.
+func TestARunOnAPartialExamThatCannotBeSentIsClosedAtOnce(t *testing.T) {
+	fixture := newPartialFixture(t, coronaryFacts, partialExam(4, 6, 0))
+	fixture.service.InferenceProcessingRunRepositoryInterface = claimRefused{fixture.state}
+
+	fixture.workerPass()
+
+	fixture.requireNoModelStarted()
+	require.Len(t, fixture.state.runs, 1)
+	var execution entity.InferenceIngestionProcessingJob
+	for runID := range fixture.state.runs {
+		require.True(t, entity.IsPartialExamRunID(runID))
+		execution = fixture.executionOfRun(runID)
+	}
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusSkipped, execution.Status)
+	require.Equal(t, entity.InferenceIngestionProcessingJobSkipReasonExpiredNeverRan, *execution.SkipReasonCode)
+	require.Empty(t, fixture.service.partialResultNote(context.Background(), fixture.job, fixture.stored()), "no run was started")
+
+	// It counts for nothing: the next pass plans the run again and sends it.
+	fixture.service.InferenceProcessingRunRepositoryInterface = fixture.state
+	fixture.workerPass()
+	require.Len(t, fixture.sent().PartialExam.SeriesInstanceUIDs, 4)
+}
+
+// Review B2 major 3: the rule of a model is read and kept whenever its
+// container is found awake for a dispatch, so it is known the next time an
+// exam arrives while the container sleeps; and a viewer run asks a
+// container that is running (a new deployment, a model no automatic job
+// uses) instead of refusing for ever. A stopped container is never started
+// for this.
+func TestTheRuleIsKeptWheneverTheContainerIsAwake(t *testing.T) {
+	t.Run("a dispatch on the whole exam keeps the rule", func(t *testing.T) {
+		fixture := newPartialFixture(t, coronaryFacts, partialExam(6, 6, 0))
+		fixture.workerPass()
+		require.Nil(t, fixture.sent().PartialExam)
+		require.Contains(t, fixture.store.rules[fixture.job.ContainerID][1], `"minimum_series":4`, "read while the container was awake")
+		require.Equal(t, 1, fixture.factsRead)
+	})
+	t.Run("a viewer run asks a running container it knows nothing of", func(t *testing.T) {
+		fixture, store := partialViewerFixture(t, coronaryFacts, partialAngiogram(4, 6))
+		delete(store.rules, "container-1")
+		fixture.service.ContainerRunning = func(_ context.Context, containerID string) bool { return containerID == "container-1" }
+
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+
+		require.NoError(t, err)
+		require.NotNil(t, (<-fixture.dispatchCalls).PartialExam)
+		require.Contains(t, store.rules["container-1"][1], `"minimum_series":4`, "and keeps what it read")
+	})
+	t.Run("a stopped container is not asked", func(t *testing.T) {
+		fixture, store := partialViewerFixture(t, coronaryFacts, partialAngiogram(4, 6))
+		delete(store.rules, "container-1")
+		fixture.service.ContainerRunning = func(context.Context, string) bool { return false }
+
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+
+		require.EqualError(t, err, apiError.StudyNotCompleteLocally)
+		require.Empty(t, store.noted, "its facts were not asked")
+		require.Empty(t, fixture.plans)
+	})
+}
+
+// The time a model waits is the one its facts give, whatever it is: no
+// number of seconds is the code's own. The clock is the time for which the
+// number of wholly stored series has not changed (it starts over at each
+// newly completed series: NotePartialExamProgress, on PostgreSQL in
+// TestPartialExamAgainstPostgreSQL), on an exam that stopped arriving.
+func TestTheTimeAModelWaitsIsTheOneOfItsFacts(t *testing.T) {
+	for _, seconds := range []int{60, 240, 300, 900} {
+		facts := map[string]interface{}{"input_requirements": map[string]interface{}{"partial_exam": map[string]interface{}{
+			"minimum_series": float64(4), "timeout_seconds": float64(seconds), "minimum_series_after_timeout": float64(1),
+		}}}
+		wait := time.Duration(seconds) * time.Second
+		rule, problem := readPartialExamRule(facts)
+		require.Empty(t, problem)
+		require.Equal(t, wait, rule.Timeout)
+		quiet := partialExamState{Quiet: true}
+		quiet.Unchanged = wait - time.Second
+		_, _, ok := decidePartialRun(*rule, 2, 6, quiet)
+		require.False(t, ok, "one second short of %d s", seconds)
+		quiet.Unchanged = wait
+		reason, minimum, ok := decidePartialRun(*rule, 2, 6, quiet)
+		require.True(t, ok, "%d s", seconds)
+		require.Equal(t, []interface{}{entity.ExamCoverageReasonTimeout, 1}, []interface{}{reason, minimum})
+
+		// In the worker: the clock is asked with the number of complete
+		// series of each pass, and what it answers is compared with the facts.
+		fixture := newPartialFixture(t, facts, partialExam(2, 6, 0))
+		fixture.store.unchanged = wait - time.Second
+		fixture.workerPass()
+		fixture.requireNoModelStarted()
+		fixture.exam(partialExam(3, 6, 0))
+		fixture.store.unchanged = 0 // a series completed: the clock started over
+		fixture.workerPass()
+		fixture.requireNoModelStarted()
+		fixture.store.unchanged = wait
+		fixture.workerPass()
+		require.Len(t, fixture.sent().PartialExam.SeriesInstanceUIDs, 3)
+		require.Equal(t, []int{2, 3, 3}, fixture.store.noted)
+	}
+}
+
+// An exam that is being given up is read with the minimum of the timeout,
+// also when it has as many series as the early run needs (review B2 minor).
+func TestAnExamBeingGivenUpIsReadWithTheMinimumOfTheTimeout(t *testing.T) {
+	rule, _ := readPartialExamRule(coronaryFacts)
+	reason, minimum, ok := decidePartialRun(*rule, rule.MinimumSeries, 6, partialExamState{Closing: true})
+	require.True(t, ok)
+	require.Equal(t, entity.ExamCoverageReasonClosing, reason)
+	require.Equal(t, rule.MinimumAfterTimeout, minimum)
 }
 
 // An exam of the viewer fixture's modality, some series wholly stored.
@@ -1557,6 +1870,8 @@ func TestAViewerRunRefusedForItsExamDoesNotWakeTheModel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fixture, store := partialViewerFixture(t, coronaryFacts, partialAngiogram(5, 6))
 			known(store)
+			// Its container is stopped: it is not started to be asked.
+			fixture.service.ContainerRunning = func(context.Context, string) bool { return false }
 			// The model would not answer: it is not asked about itself.
 			fixture.service.DockerInferenceAPIInterface.(*viewerModelInfoAPI).err = errors.New(apiError.InferenceModelUnavailable)
 

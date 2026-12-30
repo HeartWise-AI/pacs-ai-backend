@@ -69,7 +69,6 @@ func TestGetWorklistStudyStatusesMapsRepositorySnapshot(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, repositoryTypes.ListWorklistStudyStatuses{
 		TenantID: "tenant-a", StudyInstanceUIDs: []string{"1.2.3"}, Limit: 10, Offset: 20,
-		WithExamCoverage: partialExamEnabled(),
 	}, repository.input)
 	require.Equal(t, serviceTypes.WorklistPage{Limit: 10, Offset: 20, HasMore: true}, page.WorklistPage)
 	require.Len(t, page.Studies, 1)

@@ -247,8 +247,7 @@ func (service *InferencePredictionsService) ListPredictions(ctx context.Context,
 		uids = append(uids, exam.StudyInstanceUID)
 	}
 	executions, err := service.Repository.ListPredictionExecutions(ctx, repositoryTypes.ListPredictionExecutions{
-		WithExamCoverage: partialExamEnabled(),
-		TenantID:         query.exams.TenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName, LatestOnly: true,
+		TenantID: query.exams.TenantID, StudyInstanceUIDs: uids, ModelName: query.exams.ModelName, LatestOnly: true,
 	})
 	if err != nil {
 		return types.PredictionsPage{}, err
@@ -341,7 +340,6 @@ func (service *InferencePredictionsService) GetPredictionModelHistory(ctx contex
 
 	rows, err := service.Repository.ListPredictionModelHistory(ctx, repositoryTypes.ListPredictionModelHistory{
 		TenantID: tenantID, StudyInstanceUID: studyInstanceUID, ModelName: model, Limit: limit, Offset: data.Offset,
-		WithExamCoverage: partialExamEnabled(),
 	})
 	if err != nil {
 		return types.PredictionHistoryPage{}, err
@@ -466,7 +464,7 @@ func buildPredictionExecution(
 		CancelledAt: row.CancelledAt, RunCreatedAt: row.RunCreatedAt, CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt, StartedAt: row.StartedAt, CompletedAt: row.CompletedAt,
 		// As stored on the execution before it was sent (partial_exam.go).
-		ExamCoverage: row.ExamCoverage,
+		ExamCoverage: entity.RecordedExamCoverage(row.RunID, row.ExamCoverage),
 	}
 	if requester := trimmedPointerValue(row.RequestedByUserID); requester != "" {
 		result.RequestedByUserID = &requester

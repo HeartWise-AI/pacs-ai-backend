@@ -344,28 +344,25 @@ func (repository *InferenceQueryRepository) ListWorklistStudyStatuses(data types
 	// among such runs one that is open comes first, then one that gave a
 	// result (a run study-service did not start replaces no result), then
 	// the newest. The row then says what the result it shows was made on.
-	// Only while runs on a partial exam are enabled: it reads migration
-	// 000035, and no run is of that kind otherwise.
-	coverageColumn, partialRunsLast, partialRunsOrder := "", "", ""
-	if data.WithExamCoverage {
-		coverageColumn = `
+	// It is read whatever the switch says now (provisionalExecutionSQL): a
+	// stored provisional result stays one.
+	const coverageColumn = `
 	(SELECT shown.exam_coverage FROM ingestion_processing_jobs shown
 	 WHERE shown.processing_run_id = runs.id AND shown.tenant_id = :tenant_id
 	   AND shown.status = 'completed' AND shown.exam_coverage IS NOT NULL
 	 ORDER BY (shown.exam_coverage->>'kind' IS DISTINCT FROM 'whole') DESC, shown.created_at, shown.id
 	 LIMIT 1) AS exam_coverage,`
-		const onAPart = `(selected_run.id LIKE 'partial-exam-%' OR EXISTS (
+	onAPart := `EXISTS (
 			SELECT 1 FROM ingestion_processing_jobs part
 			WHERE part.processing_run_id = selected_run.id AND part.tenant_id = :tenant_id
-			  AND part.exam_coverage->>'kind' = 'partial' AND part.exam_coverage->>'reason' <> 'unknown'))`
-		partialRunsLast = onAPart + ` ASC,
+			  AND ` + provisionalExecutionSQL("selected_run", "part") + `)`
+	partialRunsLast := onAPart + ` ASC,
 		`
-		partialRunsOrder = `
+	partialRunsOrder := `
 		(` + onAPart + ` AND EXISTS (
 			SELECT 1 FROM ingestion_processing_jobs gave
 			WHERE gave.processing_run_id = selected_run.id AND gave.tenant_id = :tenant_id
 			  AND gave.status = 'completed')) DESC,`
-	}
 
 	stmt := fmt.Sprintf(`
 WITH latest_candidates AS (

@@ -2,6 +2,7 @@ package service
 
 import (
 	"strings"
+	"time"
 
 	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service/types"
@@ -14,7 +15,7 @@ type shownResult struct {
 	Provisional bool
 	// Best: the one study-service reports as the model's result.
 	Best bool
-	// CompletedAt as study-service writes it (RFC 3339, so it sorts as text).
+	// CompletedAt as study-service writes it (RFC 3339).
 	CompletedAt string
 }
 
@@ -46,11 +47,27 @@ func resultToShow(results []shownResult) int {
 		return shown
 	}
 	for index, result := range results {
-		if shown < 0 || strings.TrimSpace(result.CompletedAt) > strings.TrimSpace(results[shown].CompletedAt) {
+		if shown < 0 || completedAfter(result.CompletedAt, results[shown].CompletedAt) {
 			shown = index
 		}
 	}
 	return shown
+}
+
+// completedAfter compares two completion times as times: as text they
+// misorder across time zone offsets and fractions of a second. One that
+// cannot be read is not after one that can; two that cannot compare as text.
+func completedAfter(a, b string) bool {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	timeA, errA := time.Parse(time.RFC3339Nano, a)
+	timeB, errB := time.Parse(time.RFC3339Nano, b)
+	switch {
+	case errA == nil && errB == nil:
+		return timeA.After(timeB)
+	case errA != nil && errB != nil:
+		return a > b
+	}
+	return errA == nil
 }
 
 // shownAmongListedRuns returns the result to show among the one

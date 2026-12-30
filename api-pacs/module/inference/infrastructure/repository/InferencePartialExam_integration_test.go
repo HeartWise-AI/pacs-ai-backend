@@ -121,21 +121,34 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 		require.NoError(t, err)
 		return executions
 	}
-	row := func(with bool, studyUID string) types.WorklistStudyStatus {
+	row := func(studyUID string) types.WorklistStudyStatus {
 		page, err := worklist.ListWorklistStudyStatuses(types.ListWorklistStudyStatuses{
-			TenantID: tenant, StudyInstanceUIDs: []string{studyUID}, Limit: 10, WithExamCoverage: with,
+			TenantID: tenant, StudyInstanceUIDs: []string{studyUID}, Limit: 10,
 		})
 		require.NoError(t, err)
 		require.Len(t, page.Studies, 1)
 		return page.Studies[0]
 	}
-	latest := func(with bool) types.PredictionExecutionRow {
+	latestOf := func(studyUID string) types.PredictionExecutionRow {
 		rows, err := predictions.ListPredictionExecutions(ctx, types.ListPredictionExecutions{
-			TenantID: tenant, StudyInstanceUIDs: []string{study}, LatestOnly: true, WithExamCoverage: with,
+			TenantID: tenant, StudyInstanceUIDs: []string{studyUID}, LatestOnly: true,
 		})
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
 		return rows[0]
+	}
+	latest := func() types.PredictionExecutionRow { return latestOf(study) }
+	// examsWith lists the exams of the AI Predictions page under a status filter.
+	examsWith := func(status types.PredictionsExamStatus) []string {
+		page, err := predictions.ListPredictionExams(ctx, types.ListPredictionExams{
+			TenantID: tenant, Scope: types.PredictionsScopeAll, Status: status, Limit: 10,
+		})
+		require.NoError(t, err)
+		uids := []string{}
+		for _, exam := range page.Exams {
+			uids = append(uids, exam.StudyInstanceUID)
+		}
+		return uids
 	}
 
 	require.Empty(t, listed())
@@ -187,23 +200,31 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 	require.Equal(t, []string{"ss-early"}, jobIDs)
 
 	// The work list row of an exam whose only run is on a part of it: that
-	// run, and its coverage once it has a result. Without the switch the
-	// column is not read.
-	require.Equal(t, "partial-exam-0001", *row(true, study).RunID)
-	require.Nil(t, row(true, study).ExamCoverage, "no result yet")
+	// run, and its coverage once it has a result. It is read whatever the
+	// switch says: the query has no form without it.
+	require.Equal(t, "partial-exam-0001", *row(study).RunID)
+	require.Nil(t, row(study).ExamCoverage, "no result yet")
 	endRun("partial-exam-0001", "completed", "", "SUCCESS")
-	require.Equal(t, partial(4, "early"), row(true, study).ExamCoverage)
-	require.Nil(t, row(false, study).ExamCoverage)
-	require.Equal(t, partial(4, "early"), latest(true).ExamCoverage)
-	require.Nil(t, latest(false).ExamCoverage)
+	require.Equal(t, partial(4, "early"), row(study).ExamCoverage)
+	require.Equal(t, partial(4, "early"), latest().ExamCoverage)
+	require.Contains(t, examsWith(types.PredictionsExamStatusCompleted), study)
 
 	// A later run on a part of the exam that study-service did not start
 	// replaces no result on the row.
 	_, err = plan("partial-exam-0003", study, "partial-cand", entity.InferenceIngestionProcessingRunTriggerAuto, partial(5, "timeout"))
 	require.NoError(t, err)
 	endRun("partial-exam-0003", "skipped", "PREREQUISITE_NOT_MET", "NO_RESULT")
-	require.Equal(t, "partial-exam-0001", *row(true, study).RunID, "the run that gave a result stays")
-	require.Equal(t, "partial-exam-0003", *row(false, study).RunID, "without the switch: the newest run, as before")
+	require.Equal(t, "partial-exam-0001", *row(study).RunID, "the run that gave a result stays")
+	// Review B2 major 4: the AI Predictions page shows the same run, and
+	// its status filters say what the page shows.
+	require.Equal(t, "partial-exam-0001", latest().RunID, "the run that gave a result stays on the page too")
+	require.Contains(t, examsWith(types.PredictionsExamStatusCompleted), study)
+	require.NotContains(t, examsWith(types.PredictionsExamStatusAttention), study)
+	// The live event of a run on a part of the exam follows the same rule.
+	wholeStands, partialResult, err := repository.PartialRunStanding(ctx, tenant, study, "partial-exam-0003")
+	require.NoError(t, err)
+	require.False(t, wholeStands)
+	require.True(t, partialResult, "an earlier run on a part of the exam gave a result")
 	require.Len(t, listed(), 2)
 	require.Equal(t, []string{"skipped", "PREREQUISITE_NOT_MET"}, []string{listed()[1].Status, listed()[1].SkipReasonCode})
 
@@ -239,21 +260,32 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 	require.Equal(t, &whole, taken, "never changed afterwards")
 	// The row of the exam is the study-wide run's from then on, whatever
 	// the runs on a part of the exam become, and its result is final.
-	require.Equal(t, "partial-run-whole", *row(true, study).RunID)
+	require.Equal(t, "partial-run-whole", *row(study).RunID)
+	wholeStands, _, err = repository.PartialRunStanding(ctx, tenant, study, "partial-exam-0004")
+	require.NoError(t, err)
+	require.True(t, wholeStands, "the exam has a run on the whole of it")
 	endRun("partial-exam-0004", "completed", "", "SUCCESS")
-	require.Equal(t, "partial-run-whole", *row(true, study).RunID, "a late result on a part of the exam does not take the row")
+	require.Equal(t, "partial-run-whole", *row(study).RunID, "a late result on a part of the exam does not take the row")
 	_, err = database.Exec(`UPDATE ingestion_processing_jobs SET study_service_job_id = 'ss-whole' WHERE processing_run_id = 'partial-run-whole'`)
 	require.NoError(t, err)
 	endRun("partial-run-whole", "completed", "", "SUCCESS")
-	require.Equal(t, "partial-run-whole", *row(true, study).RunID)
-	require.Equal(t, &whole, row(true, study).ExamCoverage)
+	require.Equal(t, "partial-run-whole", *row(study).RunID)
+	require.Equal(t, &whole, row(study).ExamCoverage)
 	// The AI Predictions page: the model's line is the run on the whole
 	// exam, also when a run on a part of it is newer.
 	_, err = database.Exec(`UPDATE ingestion_processing_runs SET run_number = 50 WHERE id = 'partial-exam-0004'`)
 	require.NoError(t, err)
-	require.Equal(t, "partial-run-whole", latest(true).RunID)
-	require.Equal(t, &whole, latest(true).ExamCoverage)
-	require.Equal(t, "partial-exam-0004", latest(false).RunID, "without the switch: the newest run, as before")
+	require.Equal(t, "partial-run-whole", latest().RunID)
+	require.Equal(t, &whole, latest().ExamCoverage)
+	// What api-pacs recorded of the exam's executions, by job and execution.
+	records, err := repository.ListStudyExamCoverage(ctx, tenant, study)
+	require.NoError(t, err)
+	recorded := map[string]*entity.ExamCoverage{}
+	for _, record := range records {
+		recorded[record.StudyServiceJobID] = record.ExamCoverage
+	}
+	require.Equal(t, partial(4, "early"), recorded["ss-early"])
+	require.Equal(t, &whole, recorded["ss-whole"])
 	jobIDs, err = repository.PartialExamJobIDs(ctx, tenant, study, "ModelA")
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{"ss-early"}, jobIDs, "the job of the run on the whole exam is not one of them")
@@ -270,6 +302,64 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 	exists, err = repository.WholeExamExecutionExists(ctx, tenant, otherStudy, "ModelA")
 	require.NoError(t, err)
 	require.True(t, exists, "an execution of before is a run on the whole exam")
+	records, err = repository.ListStudyExamCoverage(ctx, tenant, otherStudy)
+	require.NoError(t, err)
+	require.Empty(t, records, "nothing is recorded of an exam of before")
+
+	// Review B2 blocker 2: a result of before the feature (no coverage) is
+	// a result on the whole exam, and comes before any run on a part of
+	// the exam, whatever their order and whatever the run on a part is: a
+	// viewer run, an automatic one, or one that kept the coverage it was
+	// born with.
+	endRun("partial-run-off", "completed", "", "SUCCESS")
+	for index, later := range []struct {
+		runID    string
+		trigger  entity.InferenceIngestionProcessingRunTrigger
+		coverage *entity.ExamCoverage
+	}{
+		{"partial-viewer-run", entity.InferenceIngestionProcessingRunTriggerViewerRequest, partial(3, "viewer")},
+		{"partial-exam-0009", entity.InferenceIngestionProcessingRunTriggerAuto, partial(3, "early")},
+		{"partial-run-kept-unknown", entity.InferenceIngestionProcessingRunTriggerViewerRequest, entity.UnknownExamCoverage()},
+	} {
+		_, err = plan(later.runID, otherStudy, "partial-cand-2", later.trigger, later.coverage)
+		require.NoError(t, err, later.runID)
+		_, err = database.Exec(`UPDATE ingestion_processing_runs SET run_number = $2 WHERE id = $1`, later.runID, 60+index)
+		require.NoError(t, err)
+		if later.coverage.IsUnknown() {
+			// Still waiting to be sent: not known to be on a part of the exam.
+			require.Equal(t, later.runID, latestOf(otherStudy).RunID, "a run that waits is the newest, as before")
+		}
+		endRun(later.runID, "completed", "", "SUCCESS")
+		require.Equal(t, "partial-run-off", latestOf(otherStudy).RunID, "after "+later.runID)
+		require.Nil(t, latestOf(otherStudy).ExamCoverage)
+		require.Equal(t, "partial-run-off", *row(otherStudy).RunID, "after "+later.runID)
+		require.Nil(t, row(otherStudy).ExamCoverage)
+		wholeStands, _, err = repository.PartialRunStanding(ctx, tenant, otherStudy, later.runID)
+		require.NoError(t, err)
+		require.True(t, wholeStands, "the result of before stands for "+later.runID)
+	}
+	require.Contains(t, examsWith(types.PredictionsExamStatusCompleted), otherStudy)
+	// Review B2 major 4 (a): a later run on a part of the exam that was not
+	// started does not turn the exam into one that needs attention.
+	_, err = plan("partial-viewer-deferred", otherStudy, "partial-cand-2", entity.InferenceIngestionProcessingRunTriggerViewerRequest, partial(2, "viewer"))
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE ingestion_processing_runs SET run_number = 70 WHERE id = 'partial-viewer-deferred'`)
+	require.NoError(t, err)
+	endRun("partial-viewer-deferred", "skipped", "PREREQUISITE_NOT_MET", "NO_RESULT")
+	require.Equal(t, "partial-run-off", latestOf(otherStudy).RunID)
+	require.Contains(t, examsWith(types.PredictionsExamStatusCompleted), otherStudy)
+	require.NotContains(t, examsWith(types.PredictionsExamStatusAttention), otherStudy)
+
+	// Asked not to give a coverage (the switch is off): an execution that
+	// has the one it was born with still takes its own, once.
+	_, err = plan("partial-run-born-on", otherStudy, "partial-cand-2", entity.InferenceIngestionProcessingRunTriggerViewerRequest, entity.UnknownExamCoverage())
+	require.NoError(t, err)
+	taken, err = repository.TakeExecutionExamCoverage(ctx, tenant, "partial-run-born-on", "partial-cand-2", "ModelA", whole, false)
+	require.NoError(t, err)
+	require.Equal(t, &whole, taken)
+	require.Equal(t, &whole, stored("partial-run-born-on"))
+	endRun("partial-run-born-on", "completed", "", "SUCCESS")
+
 	taken, err = repository.TakeExecutionExamCoverage(ctx, tenant, "partial-run-off", "partial-cand-2", "ModelA", whole, true)
 	require.NoError(t, err)
 	require.Equal(t, &whole, taken)

@@ -97,10 +97,10 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	// picked, the exam is one of a PACS, stored in part (being retrieved,
 	// or with images missing), that can be compared with it, and the model
 	// is known to have a rule for such an exam. That is known without
-	// asking its container: a run that is refused wakes nothing.
+	// waking its container: a run that is refused starts nothing.
 	if examErr != nil && (!partialExamEnabled() || len(seriesInstanceUIDs) > 0 ||
 		(examErr.Error() != apiError.StudyStillBeingRetrieved && examErr.Error() != apiError.StudyNotCompleteLocally) ||
-		!service.modelMayRunOnAPartialExam(ctx, model.ContainerID)) {
+		!service.modelMayRunOnAPartialExam(ctx, model.ContainerID, deployedModelVersion(model))) {
 		return types.CreateViewerModelRunResult{}, examErr
 	}
 	modelInfo, err := service.viewerModelInfo(ctx, model)

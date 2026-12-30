@@ -370,7 +370,6 @@ func TestPredictionModelHistoryPagesNewestFirst(t *testing.T) {
 	require.Len(t, page.Executions, 2)
 	require.Equal(t, repositoryTypes.ListPredictionModelHistory{
 		TenantID: "tenant-a", StudyInstanceUID: "1.1", ModelName: "DeepCORO-JEPA", Limit: 2,
-		WithExamCoverage: partialExamEnabled(),
 	}, repository.historyQueries[0])
 
 	for _, request := range []types.GetPredictionModelHistory{
