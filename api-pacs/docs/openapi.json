@@ -159,7 +159,7 @@
             "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it. REPORT_TEMPLATE_LIMIT: data.limit is the most templates a user can have"
           },
           "422": {
-            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason, and word when the reason is name) or REPORT_ELEMENT_UNKNOWN (data: element)"
           },
           "503": {
             "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"
@@ -278,7 +278,7 @@
             "$ref": "#/components/responses/WorklistUnauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/WorklistForbidden"
+            "description": "FORBIDDEN_ACCESS, or REPORT_TEMPLATE_AI_SHARE: only report_templates.manage shares a template that holds an AI field, or changes the AI field of a shared one"
           },
           "404": {
             "description": "Not found, or not readable by the user"
@@ -287,7 +287,7 @@
             "description": "REPORT_DOT_PHRASE_TAKEN, or REPORT_TEMPLATE_CHANGED when another version was saved since"
           },
           "422": {
-            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason, and word when the reason is name) or REPORT_ELEMENT_UNKNOWN (data: element)"
           },
           "503": {
             "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"
@@ -415,7 +415,7 @@
             "$ref": "#/components/responses/WorklistUnauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/WorklistForbidden"
+            "description": "FORBIDDEN_ACCESS, or REPORT_TEMPLATE_AI_SHARE: only report_templates.manage shares a template that holds an AI field, or changes the AI field of a shared one"
           },
           "404": {
             "description": "Not found, or not readable by the user"
@@ -507,7 +507,7 @@
             "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it. REPORT_TEMPLATE_LIMIT: data.limit is the most templates a user can have"
           },
           "422": {
-            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason, and word when the reason is name) or REPORT_ELEMENT_UNKNOWN (data: element)"
           },
           "503": {
             "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"

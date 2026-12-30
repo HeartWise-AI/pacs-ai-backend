@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Limits of the structure of an AI field: those of the chat backend. A field can hold
@@ -50,13 +52,13 @@ var (
 
 // AIUnprinted reports whether the text holds a character that is not printed: a control,
 // a format character (zero-width, direction, soft hyphen), a line or paragraph separator,
-// a private-use character or a surrogate. The chat backend refuses a request that has one.
+// a private-use character, a surrogate or a code that no character has. The chat backend refuses a request that has one.
 func AIUnprinted(text string) bool {
 	if !utf8.ValidString(text) {
 		return true
 	}
 	for _, r := range text {
-		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Co, unicode.Cs) {
+		if unicode.IsControl(r) || !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Zs) {
 			return true
 		}
 	}
@@ -66,7 +68,7 @@ func AIUnprinted(text string) bool {
 // aiFolded is a text part in lower case on one line, or false when it holds anything but
 // letters, apostrophes between letters, spaces and , ; :
 func aiFolded(text string) (string, bool) {
-	folded := strings.Join(strings.Fields(strings.ToLower(strings.ReplaceAll(text, "\u2019", "'"))), " ")
+	folded := strings.Join(strings.Fields(strings.ToLower(strings.ReplaceAll(norm.NFC.String(text), "\u2019", "'"))), " ")
 	if strings.TrimSpace(aiLeftover.ReplaceAllString(folded, " ")) != "" {
 		return "", false
 	}
@@ -124,7 +126,7 @@ func aiLinkText(text, language string) (string, string) {
 
 // AINegative reports whether a fact denies something: it then stands alone in its sentence.
 func AINegative(phrase, language string) bool {
-	for _, word := range aiLetters.FindAllString(strings.ToLower(phrase), -1) {
+	for _, word := range aiLetters.FindAllString(strings.ToLower(norm.NFC.String(phrase)), -1) {
 		if aiListed(aiNegations[language], word) {
 			return true
 		}
@@ -230,22 +232,23 @@ func ComposeAIField(sentences [][]AIPart, facts map[string]string, language stri
 	return strings.Join(written, " "), used, ""
 }
 
-// AIBasis names what an AI text is written from: the version of the template, the field
+// AIBasis names what an AI text is written from: the exam, the version of the template, the field
 // as its author stored it, and for each element the field reads in this report the line
 // it renders in both languages and the run that line comes from. A text is current only
 // for the basis it was written from: another run, another result, another version of the
 // template or another shown section is another basis.
-func AIBasis(templateID string, version int, field AIField, facts []AIFact, missing []Omitted) string {
+func AIBasis(templateID, studyInstanceUID string, version int, field AIField, facts []AIFact, missing []Omitted) string {
 	type line struct {
 		Element, FR, EN, Model, ModelVersion, Job, CompletedAt string
 	}
 	basis := struct {
 		Template string
+		Study    string
 		Version  int
 		Field    AIField
 		Facts    []line
 		Missing  []string
-	}{Template: templateID, Version: version, Field: field, Facts: []line{}, Missing: []string{}}
+	}{Template: templateID, Study: strings.TrimSpace(studyInstanceUID), Version: version, Field: field, Facts: []line{}, Missing: []string{}}
 	for _, fact := range facts {
 		basis.Facts = append(basis.Facts, line{fact.Element, fact.Phrase.FR, fact.Phrase.EN, fact.Source.ModelName, fact.Source.ModelVersion,
 			fact.Source.JobID, fact.Source.CompletedAt})

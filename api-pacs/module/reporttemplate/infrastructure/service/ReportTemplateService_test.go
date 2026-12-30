@@ -37,6 +37,8 @@ type studyService struct {
 	study    string
 	newerRun string
 	answer   string // in place of the whole answer
+	// noModality: the elements of one modality cannot be read.
+	noModality bool
 }
 
 func (stub *studyService) start(t *testing.T) *StudyServiceElements {
@@ -51,9 +53,19 @@ func (stub *studyService) start(t *testing.T) *StudyServiceElements {
 			w.WriteHeader(stub.status)
 			return
 		}
+		if r.URL.Path == "/models/report-elements" && r.URL.Query().Get("modality") == "angiogram" {
+			if stub.noModality {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = io.WriteString(w, `{"schema":"pacs-ai-report-elements/1","models":[
+				{"modelName":"DeepCORO-JEPA","modalities":["angiogram"],"configuredVersion":"2.2.9","origin":"model","elements":[{"id":"deepcoro-jepa.vessel.lad"},{"id":"deepcoro-jepa.dominance"}]}],
+				"concepts":[{"id":"lvef"},{"id":"syntax_band"}],"rules":[{"id":"diseased_vessel_count"}]}`)
+			return
+		}
 		if r.URL.Path == "/models/report-elements" {
 			_, _ = io.WriteString(w, `{"schema":"pacs-ai-report-elements/1","models":[
-				{"modelName":"DeepCORO-JEPA","configuredVersion":"2.2.9","origin":"model","elements":[{"id":"deepcoro-jepa.vessel.lad"},{"id":"deepcoro-jepa.dominance"}]},
+				{"modelName":"DeepCORO-JEPA","modalities":["angiogram"],"configuredVersion":"2.2.9","origin":"model","elements":[{"id":"deepcoro-jepa.vessel.lad"},{"id":"deepcoro-jepa.dominance"}]},
 				{"modelName":"PanEcho","configuredVersion":"1.3.0","origin":"model","elements":[{"id":"panecho.lvef"}]},
 				{"modelName":"echo-sr-measurements","configuredVersion":"1.0.0","origin":"measured","elements":[{"id":"echo-sr.lvef"}]}],
 				"concepts":[{"id":"lvef"},{"id":"syntax_band"}],"rules":[{"id":"diseased_vessel_count"}]}`)
@@ -167,8 +179,11 @@ func (store *memory) Update(ctx context.Context, _ string, row repository.Row, e
 	store.expected = expected
 	row.Version = expected + 1
 	// A new version does not change who the template is shared with, as in SQL.
-	row.Shared = store.rows[row.ID].Shared
+	shared := store.rows[row.ID].Shared
 	store.mu.Unlock()
+	if row.Shared != shared {
+		return repository.Row{}, errors.New(apiError.ReportTemplateChanged)
+	}
 	if err := store.audited(ctx, audit, row.ID, row.Version); err != nil {
 		return repository.Row{}, err
 	}
@@ -228,6 +243,13 @@ func newFixture(t *testing.T) fixture {
 
 func member(user string) Actor {
 	return Actor{TenantID: "t1", UserID: user, CanUse: true, CanShare: true}
+}
+
+// managing is a member who also holds report_templates.manage.
+func managing(user string) Actor {
+	actor := member(user)
+	actor.CanManage = true
+	return actor
 }
 
 func limited(models ...string) Actor {
@@ -294,7 +316,7 @@ func TestModelAccessFailsClosed(t *testing.T) {
 func TestLibraryLeavesOutTheModelsOfOtherRoles(t *testing.T) {
 	fixture := newFixture(t)
 	names := func(actor Actor) (string, map[string]any) {
-		raw, err := fixture.Library(context.Background(), actor, "angiogram")
+		raw, err := fixture.Library(context.Background(), actor, "")
 		require.NoError(t, err)
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(raw, &body))

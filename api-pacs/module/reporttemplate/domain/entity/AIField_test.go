@@ -185,6 +185,79 @@ func TestTheRequestOfAnAIFieldHoldsNoAddressTelephoneNameOrRecord(t *testing.T) 
 	}
 }
 
+// The third review: the same identifiers in another writing.
+func TestAnIdentifierInAnotherWritingIsFound(t *testing.T) {
+	t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", "true")
+	for _, identifier := range []string{
+		"(514)555-1234", "(514) 555.1234", "514\u00a0555\u00a01234", "514\u2011555\u20111234", "514\u2013555\u20131234", "５１４-５５５-１２３４",
+		"TREJ\u00a05402\u00a01512", "４０２１３３７７", "2026\u201112\u201101", "14\u00a0mars 2026", "14 fe\u0301vrier", "jean＠icm-mhi.org",
+		"Mr Tremblay", "Ms. Tremblay", "Miss Tremblay", "Mr tremblay", "Mme tremblay", "dr tremblay", "nom : tremblay", "name: tremblay", "Dre\u00a0Côté",
+	} {
+		content := withAI(aiItem("c", "Conclusion pour "+identifier))
+		var refused *InvalidError
+		require.ErrorAs(t, content.Validate(), &refused, identifier)
+		require.Equal(t, InvalidError{Field: "sections[0].content[3].ai.prompt", Reason: ReasonIdentifier}, *refused, identifier)
+	}
+	// The request is stored in one writing of its accents.
+	content := withAI(aiItem("c", "Re\u0301sumer la se\u0301ve\u0301rite\u0301"))
+	require.NoError(t, content.Validate())
+	require.Equal(t, "R\u00e9sumer la s\u00e9v\u00e9rit\u00e9", content.Sections[0].Content[3].AI.Prompt)
+}
+
+// The third review: a name that stands alone went to the model and to every reader of a shared template.
+func TestAWordThatCouldBeANameIsRefusedAndNamed(t *testing.T) {
+	t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", "true")
+	for prompt, word := range map[string]string{
+		"Conclusion pour Jean Tremblay":                            "Jean",
+		"Conclusion de l'examen de Tremblay, en une phrase":        "Tremblay",
+		"Conclusion : Tremblay, trois vaisseaux":                   "Tremblay",
+		"Résumer. Comparer avec l'examen d'Hélène":                 "Hélène",
+		"Summarise the exam of Mary-Ann O'Neil":                    "Mary",
+		"Jean Tremblay : conclusion en une phrase":                 "Tremblay",
+		"Conclusion pour TREMBLAY":                                 "TREMBLAY",
+		"TREMBLAY : conclusion en une phrase":                      "TREMBLAY",
+		"Conclusion (Nguyen)":                                      "Nguyen",
+		"Conclusion en une phrase pour He\u0301le\u0300ne, courte": "Hélène",
+	} {
+		content := withAI(aiItem("c", prompt))
+		var refused *InvalidError
+		require.ErrorAs(t, content.Validate(), &refused, prompt)
+		require.Equal(t, InvalidError{Field: "sections[0].content[3].ai.prompt", Reason: ReasonName, Word: word}, *refused, prompt)
+	}
+	// Clinical words, eponyms, acronyms, the names of the models and the start of a sentence are not names.
+	for _, prompt := range []string{
+		"Conclusion : Nombre de vaisseaux atteints, Sévérité, catégorie SYNTAX (DeepCORO-JEPA).",
+		"Résumer les résultats de PanEcho et d'EchoAlign : FEVG, TAPSE, PSAP. Donner ensuite la fonction du VD.",
+		"State the QTc (Bazett), the AV block (Mobitz or Wenckebach) and LBBB. Then the Doppler findings.",
+		"L'ordre : IVA, Cx, CD, TC. L'étendue ensuite ! Combien de vaisseaux ? Dire aussi le score J-CTO.",
+		"Vmax, NSTEMI, STEMI, HFrEF, TAVI, CABG, Simpson, Killip et CHA2DS2-VASc si présents",
+		"« Conclusion » en une phrase, en français ou en anglais",
+		"CONCLUSION EN UNE PHRASE",
+		// The ready-made fields of the viewer.
+		"Conclusion en une ou deux phrases : nombre de vaisseaux atteints, sévérité de l'atteinte, catégorie et valeur du score SYNTAX.",
+		"Conclusion in one or two sentences: number of diseased vessels, severity of the disease, SYNTAX score band and value.",
+		"Conclusion en une ou deux phrases : fonction systolique du ventricule gauche, puis valve aortique.",
+		"Conclusion in one or two sentences: left ventricular systolic function, then the aortic valve.",
+		"Une phrase qui résume les dépistages de l'ECG, les résultats anormaux d'abord.",
+		"One sentence that sums up the ECG screenings, abnormal results first.",
+	} {
+		content := withAI(aiItem("c", prompt))
+		require.NoError(t, content.Validate(), prompt)
+	}
+	// What the report elements themselves are called is never a name.
+	for _, template := range BuiltInTemplates() {
+		for _, section := range template.Content.Sections {
+			for _, title := range []string{section.Title.FR, section.Title.EN} {
+				content := withAI(aiItem("c", "Conclusion, puis "+title))
+				require.NoError(t, content.Validate(), title)
+			}
+		}
+	}
+	require.True(t, AIPromptRefused("Conclusion pour Jean Tremblay"))
+	require.True(t, AIPromptRefused("Conclusion 40213377"))
+	require.False(t, AIPromptRefused("Conclusion en une phrase"))
+}
+
 func TestNoBuiltInTemplateNeedsTheLanguageModel(t *testing.T) {
 	for _, template := range BuiltInTemplates() {
 		for _, section := range template.Content.Sections {

@@ -116,6 +116,8 @@ func TestErrorsSayWhatToChange(t *testing.T) {
 		"changed":      {errors.New(apiError.ReportTemplateChanged), 409, apiError.ReportTemplateChanged, `{}`},
 		"registry":     {errors.New(apiError.ReportElementsUnavailable), 503, apiError.ReportElementsUnavailable, `{}`},
 		"audit":        {errors.New(apiError.ReportTemplateAuditUnavailable), 503, apiError.ReportTemplateAuditUnavailable, `{}`},
+		"a name":       {&entity.InvalidError{Field: "p", Reason: "name", Word: "Jean"}, 422, apiError.ReportTemplateInvalid, `{"field":"p","reason":"name","word":"Jean"}`},
+		"AI field":     {errors.New(apiError.ReportTemplateAIShare), 403, apiError.ReportTemplateAIShare, `{}`},
 		"missing":      {errors.New(apiError.MissingRecord), 404, apiError.MissingRecord, `{}`},
 		"other":        {errors.New("pq: secret detail"), 500, apiError.ServerError, `{}`},
 	} {

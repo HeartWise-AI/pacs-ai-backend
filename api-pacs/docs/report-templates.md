@@ -22,7 +22,7 @@ before the switch is turned on.
 |---|---|---|
 | `report_templates.use` | every account | use templates; create, edit and delete one's own |
 | `report_templates.share` | every account | share one's own with the workspace |
-| `report_templates.manage` | OWNER, ADMIN, custom roles that grant it | stop the sharing of anybody's template |
+| `report_templates.manage` | OWNER, ADMIN, custom roles that grant it | stop the sharing of anybody's template; share one's own that holds an AI field, and change that field while it is shared |
 
 Only the owner edits a template. Built-in templates (`BuiltIn.go`) are read-only; anybody may duplicate them. A template
 of another workspace, or a private one of another member, answers 404.
@@ -104,7 +104,17 @@ An item of type `ai` is a line assembled from facts of the exam:
 `prompt` is the author's request, at most 500 characters. The request and the label are refused when they hold a character that
 is not printed (control, zero-width, direction mark, line separator), a full date, a date with the name of its month, a health
 insurance or social insurance number, a long number, a number after the name of a record, an e-mail address, a telephone
-number, a postal code, or a name after a title or after "patient:". A name that stands alone is not detected. `inputs` are
+number, a postal code, or a name after a title or after "patient:". They are read in one writing (accents, full-width digits,
+spaces that do not break, dashes) and stored with composed accents.
+
+A name that stands alone is looked for in the request, which is what the model receives. No list knows every name, so the rule
+is the other way round (`entity/AIName.go`): a capitalised word of three letters or more that does not start a sentence, or a
+word of four letters or more in capitals anywhere, is refused unless it is a known clinical word, eponym, acronym or model
+name. The answer is 422 with `{"field", "reason": "name", "word"}`; the author removes the name, or writes the word in lower
+case. It misses a name in lower case, a name alone at the start of a sentence, a very short name, and a person who bears a
+known word (Bazett). The request is checked again each time before it is sent.
+
+`inputs` are
 element ids of the registry, at most 40; without them the field reads every element the sections of the report write, with the
 same limit (a template that would read more is refused, nothing is cut). At most 5 fields in a template.
 
@@ -113,12 +123,16 @@ of this report, is not read. Its field does not exist, its elements are not read
 template writes only there is listed in `missing` ("section not in this report").
 
 The request is stored with the template, so only the owner of a template sets it; nobody edits a built-in template, and none
-has an AI field. Changing an AI field (request, label or inputs) of a **shared** template needs `report_templates.share`, like
-sharing it, and is logged in MedLog as `ai_prompt_changed` beside `updated`.
+has an AI field. Every member who uses a shared template sends its request to the model, and every account may share, so
+**sharing** a template that holds an AI field (in a hidden section too) needs `report_templates.manage`. So does changing what
+the model reads in a **shared** one: the request, label or inputs of a field, or the elements, conditions and questions around
+it. Without it the answer is 403 `REPORT_TEMPLATE_AI_SHARE`. The change is logged in MedLog as `ai_prompt_changed` beside
+`updated`. Taking every AI field out needs no more than being the owner. A template that was shared, or saved in another
+version, between the check and the write is refused with 409 `REPORT_TEMPLATE_CHANGED`.
 
 An AI field joins a template as a field of its own. The Conclusion of `.coro` stays computed (`diseased_vessel_count`,
 `syntax_band`, no model) and is the default; an author adds an AI field for what the computed fields do not give. It reads
-what the resolver reads: the diagnostic phase only. Templates do not read post-PCI results of a model yet: the PCI section of `.coro` holds only what the user ticks.
+what the resolver reads: the diagnostic phase only. A text with a result of an angiogram says so, in its `cautions`. Templates do not read post-PCI results of a model yet: the PCI section of `.coro` holds only what the user ticks.
 
 ### What the model can and cannot do
 
@@ -151,7 +165,7 @@ added on one side fails both.
 ### One report, one text
 
 `render` never calls the model: it returns the line empty, with `state: "ai_field"`, `aiField` (the id) and `aiBasis`. The
-basis names what a text of that field is written from in this report: the version of the template, the field as stored, and
+basis names what a text of that field is written from in this report: the exam, the version of the template, the field as stored, and
 for each element it reads the line in both languages and the run it comes from. The viewer calls
 `POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate` with `{studyInstanceUID, language, basis, answers}`: the basis of
 the sentence it shows and the answers of that report. api-pacs reads the exam again as `render` does; when the basis is no

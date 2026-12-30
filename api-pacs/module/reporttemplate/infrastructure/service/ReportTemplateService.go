@@ -326,15 +326,15 @@ func (service *ReportTemplateService) Update(ctx context.Context, actor Actor, i
 	if err != nil {
 		return entity.Template{}, err
 	}
-	row.ID = stored.ID
+	row.ID, row.Shared = stored.ID, stored.Shared
 	audit := service.audit(actor, medlog.TemplateUpdated)
 	if after, err := entity.DecodeContent(row.Content); err != nil {
 		return entity.Template{}, errors.New(apiError.DatabaseError)
-	} else if stored.Shared && !sameAIFields(before, after) {
-		// The request of an AI field of a shared template is read by the model for every
-		// member who uses the template: changing it is publishing, and is logged as such.
-		if !actor.CanShare {
-			return entity.Template{}, errors.New(apiError.ForbiddenAccess)
+	} else if stored.Shared && !sameAIReading(before, after) {
+		// What the model reads for every member who uses the template changes: it is
+		// publishing, and is logged as such. Taking every AI field out publishes nothing.
+		if holdsAIField(after) && !actor.CanManage {
+			return entity.Template{}, errors.New(apiError.ReportTemplateAIShare)
 		}
 		changed := service.audit(actor, medlog.TemplateAIPromptChanged)
 		audit = func(ctx context.Context, exec sqlx.ExecerContext, id string, version int) error {
@@ -351,26 +351,68 @@ func (service *ReportTemplateService) Update(ctx context.Context, actor Actor, i
 	return view(actor, saved, true)
 }
 
-// sameAIFields reports whether two versions of a template hold the same AI fields:
-// the same requests, labels and inputs, in the sections that are part of a report.
-func sameAIFields(before, after entity.Content) bool {
-	fields := func(content entity.Content) string {
-		kept := []entity.AIField{}
-		for _, section := range content.Sections {
-			for _, item := range section.Content {
-				if item.Type == entity.ItemAI && item.AI != nil && !section.Hidden {
-					kept = append(kept, *item.AI)
-				}
+func holdsAIField(content entity.Content) bool {
+	for _, section := range content.Sections {
+		for _, item := range section.Content {
+			if item.Type == entity.ItemAI {
+				return true
 			}
 		}
-		encoded, _ := json.Marshal(kept)
+	}
+	return false
+}
+
+// sameAIReading reports whether two versions of a template give the model the same thing to
+// read: the same AI fields in the same sections, and around them the same elements,
+// conditions and questions, since a field without inputs reads what the report writes.
+// Texts and titles are not read. Two versions without an AI field are the same.
+func sameAIReading(before, after entity.Content) bool {
+	if !holdsAIField(before) && !holdsAIField(after) {
+		return true
+	}
+	type section struct {
+		ID       string
+		Hidden   bool
+		ShowIf   *entity.Condition
+		Elements []string
+		Fields   []entity.AIField
+	}
+	type question struct {
+		ID       string
+		Multiple bool
+		OnlyIf   *entity.Condition
+		Options  []string
+	}
+	reading := func(content entity.Content) string {
+		sections, questions := []section{}, []question{}
+		for _, one := range content.Sections {
+			kept := section{ID: one.ID, Hidden: one.Hidden, ShowIf: one.ShowIf}
+			for _, item := range one.Content {
+				switch {
+				case item.Type == entity.ItemElement:
+					kept.Elements = append(kept.Elements, item.Element)
+				case item.Type == entity.ItemAI && item.AI != nil:
+					kept.Fields = append(kept.Fields, *item.AI)
+				}
+			}
+			sections = append(sections, kept)
+		}
+		for _, one := range content.Questions {
+			kept := question{ID: one.ID, Multiple: one.Multiple, OnlyIf: one.OnlyIf}
+			for _, option := range one.Options {
+				kept.Options = append(kept.Options, option.ID)
+			}
+			questions = append(questions, kept)
+		}
+		encoded, _ := json.Marshal([]any{sections, questions})
 		return string(encoded)
 	}
-	return fields(before) == fields(after)
+	return reading(before) == reading(after)
 }
 
 // Share shares the user's own template with the workspace, or stops sharing it.
-// report_templates.manage may stop the sharing of anybody's.
+// report_templates.manage may stop the sharing of anybody's, and is needed to share a
+// template that holds an AI field: every member who uses it sends its request to the model.
 func (service *ReportTemplateService) Share(ctx context.Context, actor Actor, id string, shared bool) (entity.Template, error) {
 	row, err := service.ownRow(ctx, actor, id)
 	if err != nil && !(err.Error() == apiError.ForbiddenAccess && row.ID != "" && !shared && actor.CanManage) {
@@ -378,6 +420,15 @@ func (service *ReportTemplateService) Share(ctx context.Context, actor Actor, id
 	}
 	if shared && !actor.CanShare {
 		return entity.Template{}, errors.New(apiError.ForbiddenAccess)
+	}
+	if shared && !row.Shared && !actor.CanManage {
+		content, err := entity.DecodeContent(row.Content)
+		if err != nil {
+			return entity.Template{}, errors.New(apiError.DatabaseError)
+		}
+		if holdsAIField(content) {
+			return entity.Template{}, errors.New(apiError.ReportTemplateAIShare)
+		}
 	}
 	if row.Shared != shared {
 		action := medlog.TemplateUnshared
@@ -432,6 +483,8 @@ type library struct {
 	Concepts []json.RawMessage `json:"concepts"`
 	Rules    []json.RawMessage `json:"rules"`
 	ids      map[string]bool
+	// produced are the elements of a model or a rule: a concept may have its value from another modality.
+	produced map[string]bool
 }
 
 func decodeLibrary(raw json.RawMessage) (library, error) {
@@ -439,26 +492,37 @@ func decodeLibrary(raw json.RawMessage) (library, error) {
 	if err := json.Unmarshal(raw, &registry); err != nil {
 		return library{}, errors.New(apiError.ReportElementsUnavailable)
 	}
-	registry.ids = map[string]bool{}
-	see := func(entries []json.RawMessage) {
+	registry.ids, registry.produced = map[string]bool{}, map[string]bool{}
+	see := func(entries []json.RawMessage, produced bool) {
 		for _, entry := range entries {
 			var named struct {
 				ID string `json:"id"`
 			}
 			if json.Unmarshal(entry, &named) == nil && named.ID != "" {
 				registry.ids[named.ID] = true
+				registry.produced[named.ID] = registry.produced[named.ID] || produced
 			}
 		}
 	}
 	for _, model := range registry.Models {
-		see(model.Elements)
+		see(model.Elements, true)
 	}
-	see(registry.Concepts)
-	see(registry.Rules)
+	see(registry.Concepts, false)
+	see(registry.Rules, true)
 	return registry, nil
 }
 
 func (registry library) has(id string) bool { return registry.ids[id] }
+
+// gives reports whether the value of a source comes from a model or a rule of this registry.
+func (registry library) gives(source entity.Source) bool {
+	for _, model := range registry.Models {
+		if model.ModelName != "" && model.ModelName == source.ModelName {
+			return true
+		}
+	}
+	return source.Element != "" && registry.produced[source.Element]
+}
 
 // visibleModel returns the check of one model of the registry for the user: the
 // one of the stored results. A model that cannot be decided is refused. nil
@@ -642,7 +706,7 @@ func (service *ReportTemplateService) Render(ctx context.Context, actor Actor, i
 	for _, section := range report.Sections {
 		for index := range section.Sentences {
 			if sentence := &section.Sentences[index]; sentence.State == entity.SentenceAIField {
-				_, _, _, sentence.AIBasis, _ = aiFieldOf(template, sentence.AIField, facts, answers)
+				_, _, _, sentence.AIBasis, _ = aiFieldOf(template, studyInstanceUID, sentence.AIField, facts, answers)
 			}
 		}
 	}

@@ -17,7 +17,10 @@ import (
 
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/medlog"
+	accessEntity "api-pacs/module/access/domain/entity"
+	iamEntity "api-pacs/module/iam/domain/entity"
 	"api-pacs/module/reporttemplate/domain/entity"
+	"api-pacs/module/reporttemplate/infrastructure/repository"
 )
 
 // writer is the chat backend: it keeps what it was sent and answers what the test gives
@@ -290,7 +293,7 @@ func TestTheCautionsAndThePredictedMarkOfAFactTravelWithTheText(t *testing.T) {
 	require.Len(t, result.NotIncluded, 1)
 	require.Equal(t, "syntax_band", result.NotIncluded[0].Element)
 	require.Equal(t, "Estimated SYNTAX score", result.NotIncluded[0].Label.EN)
-	require.Equal(t, []entity.Text{{FR: "Prédiction à partir des images : ne remplace pas une mesure invasive.", EN: "Predicted from the images: does not replace an invasive measurement."}}, result.Cautions)
+	require.Equal(t, []entity.Text{{FR: "Prédiction à partir des images : ne remplace pas une mesure invasive.", EN: "Predicted from the images: does not replace an invasive measurement."}, aiDiagnosticPhase}, result.Cautions)
 
 	// A fact that is not in the text does not lend its caution, and a refused field has none.
 	chat.answer = composed("", "F2")
@@ -342,24 +345,20 @@ func TestARefusalHasItsOwnReasonAndNoText(t *testing.T) {
 	}
 }
 
-func TestFreeTextIsNamedToTheUserAndNeverLoggedOrShownAsTheField(t *testing.T) {
+func TestFreeTextIsNeverShownNorLogged(t *testing.T) {
 	fixture, chat := aiFixture(t)
 	chat.answer = refusal("free_text_not_allowed", "recommend", "urgent cabg", "IVA 85 %", strings.Repeat("x", 40), "pas", "encore")
 	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 	require.NoError(t, err)
 	require.Equal(t, AIFieldRefused, result.State)
 	require.Empty(t, result.Text)
-	require.Equal(t, "Texte refusé : texte libre non autorisé : « recommend », « urgent cabg », « pas ».", result.Reason.FR)
-	require.Equal(t, `Text refused: free text is not allowed: "recommend", "urgent cabg", "pas".`, result.Reason.EN)
+	require.Equal(t, "Texte refusé : texte libre non autorisé.", result.Reason.FR, "a word the model invented is not shown")
+	require.Equal(t, "Text refused: free text is not allowed.", result.Reason.EN)
 	logged, err := json.Marshal(fixture.log.events)
 	require.NoError(t, err)
 	for _, never := range []string{"recommend", "cabg", "pas"} {
 		require.NotContains(t, string(logged), never)
 	}
-	chat.answer = refusal("free_text_not_allowed")
-	result, err = fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
-	require.NoError(t, err)
-	require.Equal(t, "Texte refusé : texte libre non autorisé.", result.Reason.FR)
 }
 
 // The second review: the first check looked for the facts in the text and at nothing
@@ -543,7 +542,7 @@ func TestAUserHasTwoFieldsInFlightAndTheChatBackendsLimitsAreStates(t *testing.T
 		}()
 	}
 	require.Eventually(t, func() bool { return chat.asked() == MaxAIFieldsInFlight }, 2*time.Second, 5*time.Millisecond)
-	_, err := fixture.Share(context.Background(), member("u1"), storedID, true)
+	_, err := fixture.Share(context.Background(), managing("u1"), storedID, true)
 	require.NoError(t, err)
 	fixture.log.events = nil
 	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
@@ -635,7 +634,7 @@ func TestAnAIFieldOfAnotherWorkspaceDoesNotExistAndEveryCheckIsForTheSessionsWor
 	other.TenantID = "t2"
 	_, err := fixture.GenerateAIField(ctx, other, storedID, "conclusion", study, "fr")
 	require.EqualError(t, err, apiError.MissingRecord)
-	_, err = fixture.Share(ctx, member("u1"), storedID, true)
+	_, err = fixture.Share(ctx, managing("u1"), storedID, true)
 	require.NoError(t, err)
 	_, err = fixture.GenerateAIField(ctx, other, storedID, "conclusion", study, "fr")
 	require.EqualError(t, err, apiError.MissingRecord, "also when it is shared in its own workspace")
@@ -734,7 +733,7 @@ func TestTheAIFieldIsOffUnlessItsSwitchIsOn(t *testing.T) {
 func TestOnlyTheOwnerOfATemplateSetsTheRequestOfItsAIField(t *testing.T) {
 	ctx := context.Background()
 	fixture, chat := aiFixture(t)
-	owner := member("u1")
+	owner := managing("u1")
 	_, err := fixture.Share(ctx, owner, storedID, true)
 	require.NoError(t, err)
 	template, err := fixture.Get(ctx, member("u2"), storedID)
@@ -1017,69 +1016,223 @@ func TestAFieldReadsTheSectionsTheAnswersOfTheReportKeep(t *testing.T) {
 	require.Len(t, chat.requests, 2)
 }
 
-// The second review: any owner could change the request of an AI field of a template the
-// whole workspace uses, without the right to publish and without a trace.
-func TestChangingTheAIFieldOfASharedTemplateIsPublishingAndIsLogged(t *testing.T) {
+// roleActor is u1 with the rights the server really gives to a role.
+func roleActor(role string, permissions ...string) Actor {
+	var custom *accessEntity.CustomRole
+	if len(permissions) > 0 {
+		custom = &accessEntity.CustomRole{ID: "r1", Name: "Invented role", Permissions: permissions}
+	}
+	access := accessEntity.ForRole(role, custom)
+	return Actor{TenantID: "t1", UserID: "u1", CanUse: access.Has(accessEntity.PermReportTemplatesUse),
+		CanShare: access.Has(accessEntity.PermReportTemplatesShare), CanManage: access.Has(accessEntity.PermReportTemplatesManage)}
+}
+
+// The third review: every account has the right to share, so the check of the right to share
+// stopped nobody from giving the whole workspace the request the model reads.
+func TestOnlyAManagerPublishesAnAIField(t *testing.T) {
+	t.Setenv("REPORT_TEMPLATES_ENABLED", "true")
 	ctx := context.Background()
 	fixture, _ := aiFixture(t)
-	owner := member("u1")
+	owner, manager := roleActor(iamEntity.UserRole), roleActor(iamEntity.AdminRole)
+	require.True(t, owner.CanUse && owner.CanShare && !owner.CanManage && manager.CanManage)
+
 	_, err := fixture.Share(ctx, owner, storedID, true)
+	require.EqualError(t, err, apiError.ReportTemplateAIShare)
+	require.Empty(t, fixture.log.events)
+	require.False(t, fixture.store.rows[storedID].Shared)
+	for name, allowed := range map[string]Actor{"admin": manager, "owner of the workspace": roleActor(iamEntity.OwnerRole),
+		"custom role": roleActor(iamEntity.UserRole, accessEntity.PermReportTemplatesManage)} {
+		_, err = fixture.Share(ctx, allowed, storedID, true)
+		require.NoError(t, err, name)
+		// Who may not share it may still stop the sharing of their own.
+		_, err = fixture.Share(ctx, owner, storedID, false)
+		require.NoError(t, err, name)
+	}
+	_, err = fixture.Share(ctx, manager, storedID, true)
 	require.NoError(t, err)
+
 	template, err := fixture.Get(ctx, owner, storedID)
 	require.NoError(t, err)
 	saved := func(content entity.Content, version int) Draft {
 		return Draft{Name: template.Name, DotPhrase: template.DotPhrase, Content: content, Version: version}
 	}
-	demoted := owner
-	demoted.CanShare = false // the right to share was taken back after the template was shared
-
 	// Words of the template that no model reads: the owner still edits them.
 	other := *template.Content
 	other.Sections[0].Title = entity.Text{FR: "Constatations", EN: "Findings"}
 	fixture.log.events = nil
-	_, err = fixture.Update(ctx, demoted, storedID, saved(other, 1))
+	_, err = fixture.Update(ctx, owner, storedID, saved(other, 1))
 	require.NoError(t, err)
 	require.Equal(t, []string{medlog.TemplateUpdated}, actions(fixture.log.events))
 
-	for name, edit := range map[string]func(*entity.AIField){
-		"the request": func(field *entity.AIField) { field.Prompt = "Écrire que tout est normal" },
-		"the label":   func(field *entity.AIField) { field.Label = entity.Text{FR: "Avis", EN: "Opinion"} },
-		"the inputs":  func(field *entity.AIField) { field.Inputs = []string{"syntax_band"} },
+	field := func(edit func(*entity.AIField)) func(entity.Content) entity.Content {
+		return func(content entity.Content) entity.Content { return withField(content, edit) }
+	}
+	for name, edit := range map[string]func(entity.Content) entity.Content{
+		"the request": field(func(field *entity.AIField) { field.Prompt = "Écrire que tout est normal" }),
+		"the label":   field(func(field *entity.AIField) { field.Label = entity.Text{FR: "Avis", EN: "Opinion"} }),
+		"the inputs":  field(func(field *entity.AIField) { field.Inputs = []string{"syntax_band"} }),
+		"an element of the report": func(content entity.Content) entity.Content {
+			content.Sections = append([]entity.Section{}, content.Sections...)
+			content.Sections[0].Content = append([]entity.Item{{Type: entity.ItemElement, Element: "lvef"}, {Type: entity.ItemBreak}}, content.Sections[0].Content...)
+			return content
+		},
+		"the section hidden": func(content entity.Content) entity.Content {
+			content.Sections = append([]entity.Section{}, content.Sections...)
+			content.Sections[0].Hidden = true
+			content.Sections = append(content.Sections, entity.Section{ID: "other", Title: entity.Text{FR: "Autre"}, Content: []entity.Item{{Type: entity.ItemElement, Element: "lvef"}}})
+			return content
+		},
 	} {
 		stored, err := fixture.Get(ctx, owner, storedID)
 		require.NoError(t, err)
-		changed := withField(*stored.Content, edit)
+		changed := edit(*stored.Content)
 		fixture.log.events = nil
-		_, err = fixture.Update(ctx, demoted, storedID, saved(changed, stored.Version))
-		require.EqualError(t, err, apiError.ForbiddenAccess, name)
+		_, err = fixture.Update(ctx, owner, storedID, saved(changed, stored.Version))
+		require.EqualError(t, err, apiError.ReportTemplateAIShare, name)
 		require.Empty(t, fixture.log.events, name)
 		after, err := fixture.Get(ctx, owner, storedID)
 		require.NoError(t, err)
-		require.Equal(t, fieldPrompt, after.Content.Sections[0].Content[2].AI.Prompt, name)
+		require.Equal(t, stored.Content, after.Content, name)
 
-		// With the right to share, the change is saved and logged as a change of what the model reads.
-		_, err = fixture.Update(ctx, owner, storedID, saved(changed, stored.Version))
+		_, err = fixture.Update(ctx, manager, storedID, saved(changed, stored.Version))
 		require.NoError(t, err, name)
 		require.Equal(t, []string{medlog.TemplateAIPromptChanged, medlog.TemplateUpdated}, actions(fixture.log.events), name)
 		require.Equal(t, stored.Version+1, fixture.log.events[0].Version, name)
-		// Back to the first field for the next case.
-		_, err = fixture.Update(ctx, owner, storedID, saved(*stored.Content, stored.Version+1))
+		_, err = fixture.Update(ctx, manager, storedID, saved(*stored.Content, stored.Version+1))
 		require.NoError(t, err, name)
 	}
 
-	// A template that is not shared is its owner's alone: no right to share is needed.
-	_, err = fixture.Share(ctx, owner, storedID, false)
-	require.NoError(t, err)
+	// Taking the AI field out gives the workspace nothing new to read: the owner may, and it is logged.
 	stored, err := fixture.Get(ctx, owner, storedID)
 	require.NoError(t, err)
-	private := withField(*stored.Content, func(field *entity.AIField) { field.Prompt = "Résumé en une phrase" })
+	without := *stored.Content
+	without.Sections = append([]entity.Section{}, without.Sections...)
+	without.Sections[0].Content = without.Sections[0].Content[:1]
 	fixture.log.events = nil
-	_, err = fixture.Update(ctx, demoted, storedID, saved(private, stored.Version))
+	_, err = fixture.Update(ctx, owner, storedID, saved(without, stored.Version))
 	require.NoError(t, err)
-	require.Equal(t, []string{medlog.TemplateUpdated}, actions(fixture.log.events))
-	// And it cannot be shared with its AI field by a user without the right.
-	_, err = fixture.Share(ctx, demoted, storedID, true)
-	require.EqualError(t, err, apiError.ForbiddenAccess)
+	require.Equal(t, []string{medlog.TemplateAIPromptChanged, medlog.TemplateUpdated}, actions(fixture.log.events))
+	// And putting one in a shared template is publishing.
+	_, err = fixture.Update(ctx, owner, storedID, saved(*stored.Content, stored.Version+1))
+	require.EqualError(t, err, apiError.ReportTemplateAIShare)
+
+	// A template that is not shared is its owner's alone.
+	_, err = fixture.Share(ctx, owner, storedID, false)
+	require.NoError(t, err)
+	_, err = fixture.Update(ctx, owner, storedID, saved(*stored.Content, stored.Version+1))
+	require.NoError(t, err)
+	// A field in a hidden section is published with the template too.
+	hidden := *stored.Content
+	hidden.Sections = append([]entity.Section{}, hidden.Sections...)
+	hidden.Sections[0].Hidden = true
+	_, err = fixture.Update(ctx, owner, storedID, saved(hidden, stored.Version+2))
+	require.NoError(t, err)
+	_, err = fixture.Share(ctx, owner, storedID, true)
+	require.EqualError(t, err, apiError.ReportTemplateAIShare)
+}
+
+// racing shares the template between the check of a change and its write.
+type racing struct{ *memory }
+
+func (store racing) Update(ctx context.Context, tenantID string, row repository.Row, expected int, audit repository.Audit) (repository.Row, error) {
+	kept := store.rows[row.ID]
+	kept.Shared = true
+	store.rows[row.ID] = kept
+	return store.memory.Update(ctx, tenantID, row, expected, audit)
+}
+
+func TestATemplateSharedMeanwhileIsNotChangedByAnUnsharedEdit(t *testing.T) {
+	ctx := context.Background()
+	fixture, _ := aiFixture(t)
+	stored, err := fixture.Get(ctx, member("u1"), storedID)
+	require.NoError(t, err)
+	fixture.Repository = racing{fixture.store}
+	changed := withField(*stored.Content, func(field *entity.AIField) { field.Prompt = "Résumé en une phrase" })
+	_, err = fixture.Update(ctx, member("u1"), storedID, Draft{Name: stored.Name, DotPhrase: stored.DotPhrase, Content: changed, Version: 1})
+	require.EqualError(t, err, apiError.ReportTemplateChanged)
+}
+
+// The third review: two exams with the same runs and values had one basis, so the text of one could stand in the report of the other.
+func TestTheBasisOfATextIsThatOfItsExam(t *testing.T) {
+	ctx := context.Background()
+	fixture, chat := aiFixture(t)
+	basis := aiBasisOf(t, fixture, member("u1"), nil)
+	fixture.stub.study = "1.2.4"
+	result, err := fixture.ReportTemplateService.GenerateAIField(ctx, member("u1"), storedID, "conclusion", AIFieldAsk{StudyInstanceUID: "1.2.4", Language: "fr", Basis: basis})
+	require.NoError(t, err)
+	require.Equal(t, AIFieldOutOfDate, result.State)
+	require.Empty(t, chat.requests)
+}
+
+// The resolver reads the diagnostic phase of an angiogram: a text of its results says so.
+func TestATextOfAnAngiogramSaysWhichPhaseItReads(t *testing.T) {
+	phase := entity.Text{FR: "Résultats de la phase diagnostique seulement, sans ceux d'après l'angioplastie.", EN: "Results of the diagnostic phase only, without those after angioplasty."}
+	for name, test := range map[string]struct {
+		input string
+		said  bool
+	}{"a vessel": {"deepcoro-jepa.vessel.lad", true}, "a rule on the vessels": {"diseased_vessel_count", true}, "an echo": {"panecho.lvef", false}} {
+		fixture, _ := aiFixture(t, test.input)
+		fixture.stub.answer = `{"schema":"pacs-ai-report-elements/1","studyInstanceUID":"` + study + `","elements":[{"id":"` + test.input + `",
+			"label":{"fr":"Ligne","en":"Line"},"state":"assessed","origin":"` + map[bool]string{true: "rule", false: "model"}[test.input == "diseased_vessel_count"] + `",
+			"sentence":{"fr":"Ligne : invention.","en":"Line: invention."},"source":{"modelName":"M","modelVersion":"1","jobId":"j","completedAt":"2026-01-01T00:00:00Z"}}]}`
+		result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+		require.NoError(t, err)
+		require.Equal(t, AIFieldWritten, result.State, name)
+		if test.said {
+			require.Contains(t, result.Cautions, phase, name)
+		} else {
+			require.NotContains(t, result.Cautions, phase, name)
+		}
+	}
+	// It cannot be said, so nothing is written and the model is not asked.
+	fixture, chat := aiFixture(t)
+	fixture.stub.noModality = true
+	_, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+	require.EqualError(t, err, apiError.ReportElementsUnavailable)
+	require.Empty(t, chat.requests)
+}
+
+func TestARequestStoredWithANameIsNotSent(t *testing.T) {
+	fixture, chat := aiFixture(t)
+	row := fixture.store.rows[storedID]
+	row.Content = []byte(strings.Replace(string(row.Content), fieldPrompt, "Conclusion pour Jean Tremblay", 1))
+	fixture.store.rows[storedID] = row
+	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+	require.NoError(t, err)
+	require.Equal(t, AIFieldRefused, result.State)
+	require.Equal(t, "Demande refusée : un texte contenait un identifiant.", result.Reason.FR)
+	require.Empty(t, chat.requests)
+	require.Equal(t, "identifier", fixture.log.events[0].AIFieldReason)
+}
+
+func TestALineIsSentWithItsAccentsInOneWriting(t *testing.T) {
+	fixture, chat := aiFixture(t, "deepcoro-jepa.vessel.lad")
+	facts, err := os.ReadFile("../../domain/entity/testdata/three-vessels-left-main.json")
+	require.NoError(t, err)
+	fixture.stub.answer = strings.ReplaceAll(string(facts), "é", "e\u0301")
+	result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+	require.NoError(t, err)
+	require.Equal(t, AIFieldWritten, result.State)
+	require.NotContains(t, chat.requests[0].Facts[0].Phrase+result.Text, "\u0301")
+	require.Contains(t, result.Text, "é")
+}
+
+func TestAResultLeftOutOfTheReportHasItsLabel(t *testing.T) {
+	ctx := context.Background()
+	fixture, _ := aiFixture(t)
+	stored, err := fixture.Get(ctx, member("u1"), storedID)
+	require.NoError(t, err)
+	content := *stored.Content
+	content.Sections = append(content.Sections, entity.Section{ID: "off", Title: entity.Text{FR: "Étendue"}, Hidden: true,
+		Content: []entity.Item{{Type: entity.ItemElement, Element: "diseased_vessel_count"}}})
+	_, err = fixture.Update(ctx, member("u1"), storedID, Draft{Name: stored.Name, DotPhrase: stored.DotPhrase, Content: content, Version: 1})
+	require.NoError(t, err)
+	result, err := fixture.GenerateAIField(ctx, member("u1"), storedID, "conclusion", study, "fr")
+	require.NoError(t, err)
+	require.Len(t, result.Missing, 1)
+	require.Equal(t, "diseased_vessel_count", result.Missing[0].Element)
+	require.NotEqual(t, "diseased_vessel_count", result.Missing[0].Label.FR)
+	require.Equal(t, "section absente de ce rapport", result.Missing[0].Reason.FR)
 }
 
 // withField is the content with its AI field changed; the content given is left as it is.

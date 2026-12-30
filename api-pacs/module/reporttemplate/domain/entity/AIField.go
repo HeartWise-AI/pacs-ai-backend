@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // An AI field is a line of a report assembled from facts of the exam. A fact is a line
@@ -45,13 +47,17 @@ func AIFieldsEnabled() bool {
 // they are stored, shown to every reader of a shared template and sent to the chat model
 // at each use. An address, a telephone number, a social insurance number, a postal code,
 // a name after a title or after "patient:", a date with the name of its month, a number
-// after the name of a record. They miss a name that stands alone.
+// after the name of a record. A name that stands alone is looked for by aiPossibleName.
 var aiIdentifierPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`),
 	regexp.MustCompile(`(?:\+?1[ .-]?)?\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b`),
+	regexp.MustCompile(`\(\d{3}\) ?\d{3}[ .-]?\d{4}\b`),
 	regexp.MustCompile(`\b\d{3}[ -]\d{3}[ -]\d{3}\b`),
 	regexp.MustCompile(`(?i)\b[a-z]\d[a-z][ -]?\d[a-z]\d\b`),
-	regexp.MustCompile(`(?:\b(?i:mme|mlle|monsieur|madame|mrs|dr|dre|docteur|docteure|prof)\b\.?|\bM\.) +\p{Lu}[\p{L}'’-]+`),
+	regexp.MustCompile(`(?:\b(?i:mme|mlle|monsieur|madame|mrs|dr|dre|docteur|docteure|prof)\b\.?|\bM\.) +\p{Lu}[\p{L}'-]+`),
+	// In lower case only after a title that is nothing else; "MR" is a regurgitation or a resonance.
+	regexp.MustCompile(`\b(?:(?i:mme|mlle|mrs)|[Dd]re?|Mr|Ms|Miss)\b\.? +\p{L}{2,}`),
+	regexp.MustCompile(`(?i:\b(?:nom|name))\s*:\s*\p{L}`),
 	regexp.MustCompile(`(?i:\b(?:patient|patiente|nom|name))\s*:\s*\p{Lu}`),
 	regexp.MustCompile(`(?i)\b\d{1,2}(?:er)? (?:janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre|january|february|march|april|may|june|july|august|september|october|november|december)\b`),
 	regexp.MustCompile(`(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}(?:st|nd|rd|th)?,? (?:19|20)\d{2}\b`),
@@ -59,6 +65,7 @@ var aiIdentifierPatterns = []*regexp.Regexp{
 }
 
 func aiHoldsIdentifier(text string) bool {
+	text = aiPlain(text)
 	for _, pattern := range append(append([]*regexp.Regexp{}, identifierPatterns...), aiIdentifierPatterns...) {
 		if pattern.MatchString(text) {
 			return true
@@ -93,7 +100,8 @@ func (field *AIField) check(name string) error {
 			return invalid(name+".label", ReasonIdentifier)
 		}
 	}
-	field.Prompt = strings.TrimSpace(field.Prompt)
+	field.Label = Text{FR: norm.NFC.String(field.Label.FR), EN: norm.NFC.String(field.Label.EN)}
+	field.Prompt = norm.NFC.String(strings.TrimSpace(field.Prompt))
 	if field.Prompt == "" {
 		return invalid(name+".prompt", ReasonRequired)
 	}
@@ -110,6 +118,9 @@ func (field *AIField) check(name string) error {
 	}
 	if aiHoldsIdentifier(field.Prompt) {
 		return invalid(name+".prompt", ReasonIdentifier)
+	}
+	if word, named := aiPossibleName(field.Prompt); named {
+		return &InvalidError{Field: name + ".prompt", Reason: ReasonName, Word: word}
 	}
 	if err := checkCount(name+".inputs", len(field.Inputs), MaxAIInputs); err != nil {
 		return err
