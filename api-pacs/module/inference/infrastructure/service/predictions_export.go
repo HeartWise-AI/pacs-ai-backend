@@ -109,7 +109,7 @@ func predictionExportLine(exam repositoryTypes.PredictionExamRow, execution type
 		trimmedPointerValue(execution.ModelVersion),
 		predictionTriggerLabel(execution.Trigger),
 		launchedBy,
-		string(execution.State),
+		predictionExportStatus(execution),
 		duration,
 		"",
 		predictionReason(execution),
@@ -121,6 +121,16 @@ func predictionExportLine(exam repositoryTypes.PredictionExamRow, execution type
 		line[index] = CSVSafeCell(line[index])
 	}
 	return line
+}
+
+// predictionExportStatus is the state of the model, which says of a result
+// made on a part of the exam that it is provisional: the file is read
+// without the page that marks it.
+func predictionExportStatus(execution types.PredictionExecution) string {
+	if execution.ExamCoverage.IsProvisional() && execution.Status == entity.InferenceIngestionProcessingJobStatusCompleted {
+		return string(execution.State) + " (provisional: partial exam)"
+	}
+	return string(execution.State)
 }
 
 // ExportPredictions writes one CSV line per model run of the exams of the

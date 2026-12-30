@@ -195,6 +195,8 @@ func newViewerRunFixture(t *testing.T) *viewerRunFixture {
 			ModelID: "deepcoro-jepa", ModelName: "DeepCORO-JEPA", Version: "1.3.0", SupportedDicomModalities: []string{"XA"},
 		}},
 		inferenceContainerReadinessPollInterval: time.Millisecond,
+		// The model has no fact about partial exams (partial_exam.go).
+		ModelFacts: func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) { return nil, nil },
 	}
 	return fixture
 }

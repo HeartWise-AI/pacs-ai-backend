@@ -265,7 +265,9 @@ func exportResultFields(raw json.RawMessage) (json.RawMessage, bool) {
 func exportJobMatches(job types.StudyServiceJob, tenantID, jobID string, row *repositoryTypes.PredictionExecutionRow) bool {
 	// A run of another procedure phase (post-PCI) is not the model's
 	// diagnostic reading: its predictions are never exported as such.
+	// Nor is a reading made on a part of the exam (a provisional result).
 	return job.Diagnostic() &&
+		!entity.RecordedExamCoverage(row.RunID, row.ExamCoverage).IsProvisional() && !entity.ShownExamCoverage(nil, job.ExamCoverage).IsProvisional() &&
 		strings.TrimSpace(job.JobID) == jobID &&
 		trimmedPointerValue(job.TenantID) == tenantID &&
 		strings.TrimSpace(job.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) &&
@@ -483,6 +485,12 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 		for index := range rows {
 			row := &rows[index]
 			if row.StudyInstanceUID != uid || (allowModelName != nil && !allowModelName(row.ModelName)) {
+				continue
+			}
+			// A run on a part of an exam is no line of a research file: the
+			// file is read without the page that marks it provisional, and
+			// the run on the whole exam is the model's reading.
+			if entity.RecordedExamCoverage(row.RunID, row.ExamCoverage).IsProvisional() {
 				continue
 			}
 			if len(selected) >= remaining {

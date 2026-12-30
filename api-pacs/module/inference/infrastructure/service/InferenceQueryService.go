@@ -47,6 +47,9 @@ type InferenceQueryService struct {
 	// with label changes so study-service logs them on the right run. Nil
 	// forwards none.
 	MedLogRuns StudyServiceJobExecutionResolver
+	// ExamCoverageRecords reads what the executions of an exam were sent of
+	// it: the record a result is final or provisional by. Nil reads none.
+	ExamCoverageRecords ExamCoverageRecordReader
 	// ModelReportRenderer re-renders stored results through model containers.
 	ModelReportRenderer dockerInferenceTypes.ModelReportRendererInterface
 	// UpstreamInputsDeriver previews the values a model computes from other
@@ -664,6 +667,7 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Conte
 		}
 
 		studies = append(studies, types.WorklistStudyStatus{
+			ExamCoverage:      status.ExamCoverage,
 			StudyInstanceUID:  status.StudyInstanceUID,
 			IngestionStatus:   status.IngestionStatus,
 			RetrievalState:    status.RetrievalState,
@@ -885,6 +889,7 @@ func (service *InferenceQueryService) processingRunExecutionResult(ctx context.C
 		Result:           append(json.RawMessage(nil), job.ResultJSON...),
 		SelectedViews:    normalizeSelectedViews(job.SelectedViews),
 		RunPhase:         resultRunPhase(execution, job.StudyServiceJob),
+		ExamCoverage:     entity.ShownExamCoverage(entity.RecordedExamCoverage(runID, execution.ExamCoverage), job.ExamCoverage),
 	}, currentName, nil
 }
 
@@ -955,6 +960,9 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			StartedAt:    execution.StartedAt,
 			CompletedAt:  execution.CompletedAt,
 			UpdatedAt:    execution.UpdatedAt,
+			// As stored on the execution before it was sent: no other
+			// record says whether its result is final.
+			ExamCoverage: entity.RecordedExamCoverage(trimmedPointerValue(execution.ProcessingRunID), execution.ExamCoverage),
 		})
 	}
 

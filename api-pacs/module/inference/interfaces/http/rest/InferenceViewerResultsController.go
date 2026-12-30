@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -243,6 +244,17 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 				Status: http.StatusBadRequest, Success: false, ErrorCode: apiError.PhaseRequired,
 				Message: "The procedure phase of the selected series is required.",
 				Data:    map[string]interface{}{"phases": phases},
+			}
+			refusal.JSON(w)
+			return
+		}
+		var notEnough *serviceTypes.NotEnoughSeriesStoredError
+		if errors.As(err, &notEnough) {
+			// The two numbers: the viewer words the refusal with them.
+			refusal := viewmodels.HTTPResponseVM{
+				Status: http.StatusConflict, Success: false, ErrorCode: apiError.NotEnoughSeriesStored,
+				Message: fmt.Sprintf("The exam is not complete: the model needs %d stored series and %d are stored.", notEnough.Needed, notEnough.Stored),
+				Data:    map[string]interface{}{"needed": notEnough.Needed, "stored": notEnough.Stored},
 			}
 			refusal.JSON(w)
 			return

@@ -463,6 +463,8 @@ func buildPredictionExecution(
 			execution.IsCancellableBeforeCompute(studyServiceJobMissing),
 		CancelledAt: row.CancelledAt, RunCreatedAt: row.RunCreatedAt, CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt, StartedAt: row.StartedAt, CompletedAt: row.CompletedAt,
+		// As stored on the execution before it was sent (partial_exam.go).
+		ExamCoverage: entity.RecordedExamCoverage(row.RunID, row.ExamCoverage),
 	}
 	if requester := trimmedPointerValue(row.RequestedByUserID); requester != "" {
 		result.RequestedByUserID = &requester

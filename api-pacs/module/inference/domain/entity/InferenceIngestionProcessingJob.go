@@ -163,7 +163,11 @@ type InferenceIngestionProcessingJob struct {
 	// ProcedurePhase is the procedure phase of the execution ("diagnostic",
 	// "post_pci"); empty reads as diagnostic. Set when the execution is
 	// created: a viewer run on chosen series is of the phase the user declared.
-	ProcedurePhase    string `db:"procedure_phase"`
+	ProcedurePhase string `db:"procedure_phase"`
+	// ExamCoverage says what of its exam the run was sent (ExamCoverage):
+	// the result of the execution is final only if it says "whole". Nil:
+	// the execution was made while runs on a partial exam were off.
+	ExamCoverage      *ExamCoverage `db:"exam_coverage"`
 	Status            InferenceIngestionProcessingJobStatus
 	StudyServiceJobID *string                                        `db:"study_service_job_id"`
 	ErrorMessage      *string                                        `db:"error_message"`

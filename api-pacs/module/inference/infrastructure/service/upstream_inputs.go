@@ -42,7 +42,8 @@ const (
 	upstreamRefusalNotCompleted = "not_completed"
 	upstreamRefusalNotAllowed   = "not_allowed"
 	upstreamRefusalUnavailable  = "unavailable"
-	// upstreamRefusalWrongPhase: the run is not of the diagnostic phase. The
+	// upstreamRefusalWrongPhase: the run is not of the diagnostic phase, or
+	// was made on a part of its exam (a provisional result). The
 	// model never gets this code: the request is refused (UpstreamPhaseRefused).
 	upstreamRefusalWrongPhase = "wrong_phase"
 	upstreamModelInfoTimeout  = 5 * time.Second
@@ -154,6 +155,14 @@ func (service *InferenceQueryService) ResolveUpstreamResults(
 			// Only the diagnostic run of an exam is an upstream input: the
 			// stored result of another phase (post-PCI) is never passed on.
 			log.Printf("[Upstream inputs] tenant_id=%s role=%s job_id=%s not a diagnostic run, refused", tenantID, roleName, job.StudyServiceJobID)
+			resolved[roleName] = dockerInferenceTypes.UpstreamResult{JobID: job.StudyServiceJobID, Error: upstreamRefusalWrongPhase}
+			continue
+		}
+		if job.ExamCoverage.IsProvisional() {
+			// Nor is a reading made on a part of the exam: a model must not
+			// compute from a provisional result. Refused as a run of
+			// another phase is: the whole request, never silently.
+			log.Printf("[Upstream inputs] tenant_id=%s role=%s job_id=%s made on a partial exam, refused", tenantID, roleName, job.StudyServiceJobID)
 			resolved[roleName] = dockerInferenceTypes.UpstreamResult{JobID: job.StudyServiceJobID, Error: upstreamRefusalWrongPhase}
 			continue
 		}

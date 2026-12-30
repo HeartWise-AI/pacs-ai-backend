@@ -8,6 +8,7 @@ import (
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
 
@@ -89,6 +90,25 @@ type CreateStudyProcessingRun struct {
 	RunOrigin string
 }
 
+// NotEnoughSeriesStoredError refuses a run on an exam that is not complete
+// for a model that may run on a partial exam: it says how many wholly
+// stored series the model needs and how many there are.
+type NotEnoughSeriesStoredError struct {
+	Needed int `json:"needed"`
+	Stored int `json:"stored"`
+}
+
+func (*NotEnoughSeriesStoredError) Error() string { return apiError.NotEnoughSeriesStored }
+
+// PartialExamDispatch is the part of POST /ingest/study for a run on an
+// exam that is not complete: the wholly stored series the model may read,
+// and how many of them must show one of the views it takes.
+type PartialExamDispatch struct {
+	SeriesInstanceUIDs   []string `json:"series_instance_uids"`
+	MinimumEligibleViews int      `json:"minimum_eligible_views"`
+	EligibleViews        []string `json:"eligible_views,omitempty"`
+}
+
 type CreateStudyProcessingRunResult struct {
 	Run        entity.InferenceIngestionProcessingRun
 	Executions []entity.InferenceIngestionProcessingJob
@@ -130,6 +150,11 @@ type BuildStudyServiceDispatchRequestInput struct {
 	// RunPhase is the procedure phase the user declared for those series;
 	// empty lets study-service decide.
 	RunPhase string
+	// PartialExam: the run is on an exam that is not complete.
+	PartialExam *PartialExamDispatch
+	// ExamCoverage is what the execution was given before it is sent; nil
+	// while runs on a partial exam are off.
+	ExamCoverage *entity.ExamCoverage
 }
 
 type DispatchStudyRequest struct {
@@ -152,6 +177,12 @@ type DispatchStudyRequest struct {
 	SeriesInstanceUIDs []string `json:"series_instance_uids,omitempty"`
 	// The phase the user declared for the picked series; not sent when empty.
 	DeclaredRunPhase
+	// PartialExam is sent for a run on an exam that is not complete.
+	PartialExam *PartialExamDispatch `json:"partial_exam,omitempty"`
+	// ExamCoverage says what the run is sent of its exam; study-service
+	// keeps it on the job and in the stored result. Sent with every run
+	// while runs on a partial exam are enabled, never otherwise.
+	ExamCoverage *entity.ExamCoverageWire `json:"exam_coverage,omitempty"`
 }
 
 type DispatchStudyResponse struct {
@@ -160,7 +191,10 @@ type DispatchStudyResponse struct {
 	ProcessingRunID       *string `json:"processing_run_id"`
 	ProcessingExecutionID *string `json:"processing_execution_id"`
 	RerunOf               *string `json:"rerun_of"`
-	StatusCode            int     `json:"-"`
+	// ExamCoverage is the coverage of the job that answers; absent from a
+	// study-service that does not know it.
+	ExamCoverage *entity.ExamCoverageWire `json:"exam_coverage"`
+	StatusCode   int                      `json:"-"`
 }
 
 type StudyServiceJob struct {
@@ -185,6 +219,10 @@ type StudyServiceJob struct {
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback; null on other jobs
 	// and from a study-service that does not send it.
 	RetryOfJobID *string `json:"retry_of_job_id"`
+
+	// ExamCoverage is the coverage study-service keeps on the job, as it
+	// was sent with the dispatch; absent when the job has none.
+	ExamCoverage *entity.ExamCoverageWire `json:"exam_coverage"`
 
 	// RunPhase is the job's procedure phase and PhasePlan the plan it ran
 	// with (GET /jobs/{id} run_phase, phase_plan); absent from a
@@ -281,6 +319,19 @@ type StudyServiceLatestResult struct {
 
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback.
 	RetryOfJobID *string `json:"retryOfJobId"`
+
+	// ExamCoverage is the coverage study-service keeps on the job (under
+	// either spelling of the key); absent when the job has none.
+	ExamCoverage      *entity.ExamCoverageWire `json:"examCoverage,omitempty"`
+	ExamCoverageSnake *entity.ExamCoverageWire `json:"exam_coverage,omitempty"`
+}
+
+// SaidExamCoverage is the coverage study-service says of the result.
+func (result StudyServiceLatestResult) SaidExamCoverage() *entity.ExamCoverageWire {
+	if result.ExamCoverage != nil {
+		return result.ExamCoverage
+	}
+	return result.ExamCoverageSnake
 }
 
 // StudyServiceLatestResults is the study-service latest-results envelope.
@@ -389,6 +440,9 @@ type WorklistNotification struct {
 	ExecutionID string                                       `json:"executionId,omitempty"`
 	ModelName   string                                       `json:"modelName,omitempty"`
 	Status      entity.InferenceIngestionProcessingJobStatus `json:"status,omitempty"`
+	// ExamCoverage: what the result the row shows was made on; one that
+	// does not say "whole" is provisional. Absent as on the REST status.
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
 	// Audience is server-only routing metadata. It travels between gateway
 	// instances inside the Redis envelope and is never serialised to browsers.
 	Audience WorklistNotificationAudience `json:"-"`

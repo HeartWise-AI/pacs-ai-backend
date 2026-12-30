@@ -78,6 +78,9 @@ type CreateInferenceIngestionProcessingExecution struct {
 	// ProcedurePhase is the phase the user declared for a viewer run on
 	// chosen series; empty is the diagnostic phase.
 	ProcedurePhase string
+	// ExamCoverage is what the execution is born with while runs on a
+	// partial exam are enabled; nil stores none (entity.ExamCoverage).
+	ExamCoverage *entity.ExamCoverage
 }
 
 // ExecutionProcedurePhase is the phase an execution is stored with.
@@ -95,6 +98,27 @@ type ClaimExecutionForDispatch struct {
 	// Token is the claimant's own mark, new for every claim: it is stored
 	// with the claim, and only the one who holds it ends the claim.
 	Token string
+}
+
+// PartialExamExecution is an execution of a model in a run on an exam that
+// was not wholly stored, with what became of it.
+type PartialExamExecution struct {
+	ExecutionID     string               `db:"execution_id"`
+	ProcessingRunID string               `db:"processing_run_id"`
+	ExamCoverage    *entity.ExamCoverage `db:"exam_coverage"`
+	Status          string               `db:"status"`
+	SkipReasonCode  string               `db:"skip_reason_code"`
+	// Sent: study-service has a job for it.
+	Sent bool `db:"sent"`
+}
+
+// ExecutionExamCoverage is what one execution of an exam was sent of it
+// (ListStudyExamCoverage).
+type ExecutionExamCoverage struct {
+	ExecutionID       string               `db:"execution_id"`
+	ProcessingRunID   string               `db:"processing_run_id"`
+	StudyServiceJobID string               `db:"study_service_job_id"`
+	ExamCoverage      *entity.ExamCoverage `db:"exam_coverage"`
 }
 
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.
@@ -401,6 +425,9 @@ type WorklistStudyStatus struct {
 	StartedAt         *time.Time                                             `db:"started_at"`
 	CompletedAt       *time.Time                                             `db:"completed_at"`
 	UpdatedAt         time.Time                                              `db:"updated_at"`
+	// ExamCoverage is what the result shown was made on; nil: no result,
+	// or one made with runs on a partial exam off.
+	ExamCoverage *entity.ExamCoverage `db:"exam_coverage"`
 }
 
 // WorklistStudyStatusPage carries limit+1 pagination information without a

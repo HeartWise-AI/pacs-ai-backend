@@ -234,7 +234,7 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 				ON j.processing_run_id = r.id AND j.tenant_id = :tenant_id
 				AND j.procedure_phase = 'diagnostic'
 			WHERE TRUE` + latestFilters + `
-			ORDER BY r.study_instance_uid, j.model_name, r.run_number DESC, j.created_at DESC, j.id DESC
+			ORDER BY r.study_instance_uid, j.model_name, ` + shownExecutionOrderSQL("r", "j") + `
 		),
 		exams AS (
 			SELECT latest.study_instance_uid,
@@ -296,7 +296,7 @@ const predictionExecutionColumns = `
 	r.created_at AS run_created_at, r.cancelled_at,
 	j.id AS execution_id, j.model_name, j.model_version, j.modality, j.status,
 	j.study_service_job_id, j.error_message, j.skip_reason_code, j.skip_reason_message,
-	j.started_at, j.completed_at, j.created_at, j.updated_at,
+	j.started_at, j.completed_at, j.created_at, j.updated_at, j.exam_coverage,
 	c.status AS candidate_status`
 
 const predictionExecutionJoins = `
@@ -338,17 +338,22 @@ func (repository *InferencePredictionsRepository) ListPredictionExecutions(_ con
 	where := `
 	WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = ANY(:study_instance_uids)` + filters
 
+	// Each execution says what it was sent of its exam, and the newest
+	// execution of a model is never one on a part of the exam when one
+	// that is not exists (shownExecutionOrderSQL), whatever the switch
+	// says now.
+	columns := predictionExecutionColumns
 	var query string
 	if data.LatestOnly {
 		query = `SELECT * FROM (
-			SELECT DISTINCT ON (r.study_instance_uid, j.model_name)` + predictionExecutionColumns + `,
+			SELECT DISTINCT ON (r.study_instance_uid, j.model_name)` + columns + `,
 				(COUNT(*) OVER (PARTITION BY r.study_instance_uid, j.model_name) - 1) AS earlier_runs` +
 			predictionExecutionJoins + where + `
-			ORDER BY r.study_instance_uid, j.model_name, r.run_number DESC, j.created_at DESC, j.id DESC
+			ORDER BY r.study_instance_uid, j.model_name, ` + shownExecutionOrderSQL("r", "j") + `
 		) latest
 		ORDER BY latest.study_instance_uid, latest.model_name`
 	} else {
-		query = `SELECT` + predictionExecutionColumns + `, 0 AS earlier_runs` + predictionExecutionJoins + where + `
+		query = `SELECT` + columns + `, 0 AS earlier_runs` + predictionExecutionJoins + where + `
 		ORDER BY r.study_instance_uid, r.run_number DESC, j.created_at ASC, j.id ASC`
 	}
 	if err := repository.PostgresSQLDBHandlerInterface.Query(query, args, &rows); err != nil {
@@ -365,7 +370,8 @@ func (repository *InferencePredictionsRepository) ListPredictionModelHistory(_ c
 		return nil, errors.New(apiError.InvalidPayload)
 	}
 	rows := make([]types.PredictionExecutionRow, 0)
-	err := repository.PostgresSQLDBHandlerInterface.Query(`SELECT`+predictionExecutionColumns+`, 0 AS earlier_runs`+predictionExecutionJoins+`
+	columns := predictionExecutionColumns
+	err := repository.PostgresSQLDBHandlerInterface.Query(`SELECT`+columns+`, 0 AS earlier_runs`+predictionExecutionJoins+`
 		WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = :study_instance_uid AND j.model_name = :model_name
 		ORDER BY r.run_number DESC, j.created_at DESC, j.id DESC
 		LIMIT :limit OFFSET :offset`, map[string]interface{}{

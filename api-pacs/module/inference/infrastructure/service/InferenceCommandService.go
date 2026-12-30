@@ -87,6 +87,15 @@ type InferenceCommandService struct {
 	// executions of automatic runs older than this; zero disables it.
 	AutoRunExpireAfter     time.Duration
 	RequireProcessingRunID bool
+	// ModelFacts reads the facts of a job's model; nil reads them from the
+	// model container (partial_exam.go).
+	ModelFacts func(ctx context.Context, job entity.InferenceIngestionJob) (map[string]interface{}, error)
+	// ContainerRunning reports whether a container runs now, starting
+	// nothing; nil asks Docker (containerIsRunning).
+	ContainerRunning func(ctx context.Context, containerID string) bool
+	// PartialExamRuns keeps the runs started on a partial exam; nil: none
+	// is ever started (partial_exam.go).
+	PartialExamRuns PartialExamRunStore
 	// AllowedImageNamespace limits the images AddInferenceModel may run: a
 	// comma-separated list of registry namespaces (MODEL_ALLOWED_IMAGE_NAMESPACES).
 	// Empty means modelupgrade.DefaultAllowedImageNamespace.
@@ -476,6 +485,8 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 			ModelName:    modelName,
 			ModelVersion: nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
 			Modality:     nonEmptyStringPointer(plannedModality),
+			// Nil while runs on a partial exam are off.
+			ExamCoverage: examCoverageAtBirth(),
 		})
 		dispatchTargets = append(dispatchTargets, processingRunDispatchTarget{
 			job: job, candidate: candidate, requestID: executionID,
@@ -911,6 +922,20 @@ func (service *InferenceCommandService) publishCommittedWorklistNotification(
 		ModelName:         transition.Execution.ModelName,
 		Status:            transition.Execution.Status,
 		Audience:          service.resolveWorklistNotificationAudience(ctx, transition.Run),
+	}
+	// What the work list row then shows is said with it: a result that is
+	// not one on the whole exam is provisional (partial_exam.go).
+	notification.ExamCoverage = worklistExamCoverage(transition.Run, transition.Execution)
+	if onAPartOfTheExam(transition.Run, transition.Execution) {
+		publish, notify := service.partialRunIsAnnounced(ctx, transition)
+		if !publish {
+			return
+		}
+		if !notify {
+			// The model was not started on the partial exam, and will be on
+			// a fuller one: the status goes out, nobody is notified.
+			notification.Audience = types.WorklistNotificationAudience{Resolved: true}
+		}
 	}
 	if err := service.PublishWorklistNotification(ctx, notification); err != nil {
 		log.Printf(
@@ -2072,7 +2097,7 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				continue
 			}
 			if strings.TrimSpace(trimmedPointerValue(target.StudyServiceJobID)) == "" {
-				if examCompleteGateEnabled() && service.candidateWaitsForItsExam(ctx, run, candidate) {
+				if examCompleteGateEnabled() && !run.IsPartialExam() && service.candidateWaitsForItsExam(ctx, run, candidate) {
 					// Its exam is being retrieved, or waited for until it is
 					// complete. The retrieval worker ends that wait itself,
 					// with a start or a failure (examGateMaxWait): the
@@ -2709,10 +2734,11 @@ func (service *InferenceCommandService) retrieveQueuedIngestionCandidate(ctx con
 	retrievalResult, err := service.retrieveStableCandidate(ctx, job, candidate)
 	if err != nil {
 		log.Println("[Ingestion retrieval worker] cannot retrieve queued ingestion candidate:", err)
+		service.lastPartialRun(ctx, job, candidate)
 		markErr := service.InferenceCommandRepositoryInterface.MarkCandidateFailedWithContext(repositoryTypes.UpdateCandidateRetrievalState{
 			ID:                 candidate.ID,
 			LastRetrievalState: stringPointer("error"),
-			LastRetrievalError: stringPointer(err.Error()),
+			LastRetrievalError: stringPointer(err.Error() + service.partialResultNote(ctx, job, candidate)),
 		})
 		if markErr != nil {
 			log.Println("[Ingestion retrieval worker] cannot persist retrieval error for ingestion candidate:", markErr)
@@ -2730,6 +2756,11 @@ func (service *InferenceCommandService) retrieveQueuedIngestionCandidate(ctx con
 		if queuedFor < examGateMaxWait() {
 			log.Printf("[Ingestion retrieval worker] exam not complete yet; candidate stays queued candidate_id=%s study=%s reason=%s queued_for=%s",
 				candidate.ID, logredact.UID(candidate.StudyInstanceUID), trimmedPointerValue(retrievalResult.LastRetrievalError), queuedFor.Round(time.Second))
+			// A model whose facts allow it runs on the series that are
+			// complete; the candidate keeps waiting for the complete exam.
+			if _, partialErr := service.startPartialRun(ctx, job, candidate, false); partialErr != nil {
+				log.Printf("[Partial exam] cannot decide a run on the exam as it is candidate_id=%s err=%v", candidate.ID, partialErr)
+			}
 			// What it waits for is kept on the candidate, where the lists of
 			// candidates show it. It is not an error: the error stays empty.
 			retrievalNotBefore.Store(candidate.ID, time.Now().Add(retrievalLookAgainAfter))
@@ -2744,12 +2775,29 @@ func (service *InferenceCommandService) retrieveQueuedIngestionCandidate(ctx con
 		// Waited long enough: the candidate fails, which the work list shows.
 		retrievalResult.Outcome = candidateRetrievalOutcomeFailure
 		retrievalResult.LastRetrievalState = stringPointer(string(candidateRetrievalOutcomeFailure))
+		service.lastPartialRun(ctx, job, candidate)
 		_, lastFacts, _ := service.examCompleteness(ctx, candidateExamQuery(job, candidate.StudyInstanceUID))
 		retrievalResult.LastRetrievalError = stringPointer(
-			examIncompleteDescription(trimmedPointerValue(retrievalResult.LastRetrievalError), lastFacts))
+			examIncompleteDescription(trimmedPointerValue(retrievalResult.LastRetrievalError), lastFacts) +
+				service.partialResultNote(ctx, job, candidate))
+	} else if retrievalResult.Outcome == candidateRetrievalOutcomeFailure || retrievalResult.Outcome == candidateRetrievalOutcomeTimeout {
+		// The move failed or ran out of time: the exam will not be complete.
+		service.lastPartialRun(ctx, job, candidate)
+		// The error is left as it is when there is nothing to add.
+		if note := service.partialResultNote(ctx, job, candidate); note != "" {
+			retrievalResult.LastRetrievalError = stringPointer(trimmedPointerValue(retrievalResult.LastRetrievalError) + note)
+		}
 	}
 
 	return service.persistCandidateRetrievalResult(ctx, job, candidate, retrievalResult)
+}
+
+// lastPartialRun is startPartialRun for a candidate that is about to be
+// closed as failed: nothing more of its exam is waited for.
+func (service *InferenceCommandService) lastPartialRun(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) {
+	if _, err := service.startPartialRun(ctx, job, candidate, true); err != nil {
+		log.Printf("[Partial exam] cannot decide a last run on the exam as it is candidate_id=%s err=%v", candidate.ID, err)
+	}
 }
 
 // finishOrQueueStableCandidate decides for a candidate that stopped changing
@@ -3239,6 +3287,11 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 	if readinessErr == nil {
 		readinessErr = service.ensureResolvedInferenceContainerReady(ctx, resolvedJob)
 	}
+	if readinessErr == nil {
+		// The container is awake: its rule for a partial exam is read and
+		// kept for when it sleeps (partial_exam.go).
+		service.seedPartialExamRule(ctx, resolvedJob)
+	}
 	if readinessErr != nil {
 		err := readinessErr
 		ObserveStudyServiceDispatchAttempt("permanent_error", 0)
@@ -3253,6 +3306,22 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 		return err
 	}
 
+	// What the run is sent is written on its execution before anything is
+	// sent (partial_exam.go): without it the run is not sent.
+	coverage, partialJobIDs, coverageErr := service.examCoverageForDispatch(ctx, candidate, job, processingRunID, selectionOf(selection))
+	if coverageErr != nil {
+		ObserveStudyServiceDispatchAttempt("permanent_error", 0)
+		if persistErr := service.persistDispatchFailure(candidate.ID, coverageErr); persistErr != nil {
+			log.Printf("[Ingestion dispatch] cannot persist exam coverage failure candidate_id=%s ingestion_job_id=%s request_id=%s err=%v",
+				candidate.ID, job.ID, requestID, persistErr,
+			)
+		}
+		service.recordKnownProcessingExecutionDispatchFailure(
+			ctx, candidate, job, processingRunID, committedExecutionID, coverageErr,
+		)
+		return coverageErr
+	}
+
 	dispatchRequest, err := service.BuildStudyServiceDispatchRequest(ctx, types.BuildStudyServiceDispatchRequestInput{
 		IngestionJob:          resolvedJob,
 		Candidate:             candidate,
@@ -3262,6 +3331,8 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 		RequestID:             &requestID,
 		SeriesInstanceUIDs:    selectionOf(selection).SeriesInstanceUIDs,
 		RunPhase:              selectionOf(selection).RunPhase,
+		PartialExam:           selectionOf(selection).PartialExam,
+		ExamCoverage:          coverage,
 	})
 	if err != nil {
 		ObserveStudyServiceDispatchAttempt("permanent_error", 0)
@@ -3275,6 +3346,9 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 		)
 		return err
 	}
+	// What the request says of the exam is what the execution says, whoever
+	// built the request.
+	dispatchRequest.ExamCoverage = examCoverageWire(coverage)
 
 	// Each attempt holds the execution from the pending check until its answer
 	// is recorded. The wait before the next attempt holds nothing, so a user can
@@ -3323,7 +3397,14 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 		cancel()
 
 		if dispatchErr == nil {
-			if correlationErr := validateManualDispatchResponseCorrelation(dispatchRequest, dispatchResponse); correlationErr != nil {
+			correlationErr := validateManualDispatchResponseCorrelation(dispatchRequest, dispatchResponse)
+			if correlationErr == nil {
+				// The job that answers is the one of this run: of the kind
+				// that was sent, and never the job of a run on a part of
+				// the exam for the run on the whole of it.
+				correlationErr = validateExamCoverageResponse(dispatchRequest, dispatchResponse, partialJobIDs)
+			}
+			if correlationErr != nil {
 				ObserveStudyServiceDispatchAttempt("permanent_error", attemptDuration)
 				if persistErr := service.persistDispatchFailure(candidate.ID, correlationErr); persistErr != nil {
 					log.Printf("[Ingestion dispatch] cannot persist manual response correlation failure candidate_id=%s ingestion_job_id=%s request_id=%s err=%v",

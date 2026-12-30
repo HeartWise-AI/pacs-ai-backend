@@ -337,6 +337,33 @@ func (repository *InferenceQueryRepository) ListWorklistStudyStatuses(data types
 		args["results_viewer"] = data.PrivateFrom.UserID
 	}
 
+	// The run shown is chosen by one rule (the SQL form of
+	// service.resultToShow): a run of a model on a part of the exam
+	// (partial_exam.go; the automatic one, or one a user asked from the
+	// viewer) is shown only for an exam that has no other run;
+	// among such runs one that is open comes first, then one that gave a
+	// result (a run study-service did not start replaces no result), then
+	// the newest. The row then says what the result it shows was made on.
+	// It is read whatever the switch says now (provisionalExecutionSQL): a
+	// stored provisional result stays one.
+	const coverageColumn = `
+	(SELECT shown.exam_coverage FROM ingestion_processing_jobs shown
+	 WHERE shown.processing_run_id = runs.id AND shown.tenant_id = :tenant_id
+	   AND shown.status = 'completed' AND shown.exam_coverage IS NOT NULL
+	 ORDER BY (shown.exam_coverage->>'kind' IS DISTINCT FROM 'whole') DESC, shown.created_at, shown.id
+	 LIMIT 1) AS exam_coverage,`
+	onAPart := `EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs part
+			WHERE part.processing_run_id = selected_run.id AND part.tenant_id = :tenant_id
+			  AND ` + provisionalExecutionSQL("selected_run", "part") + `)`
+	partialRunsLast := onAPart + ` ASC,
+		`
+	partialRunsOrder := `
+		(` + onAPart + ` AND EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs gave
+			WHERE gave.processing_run_id = selected_run.id AND gave.tenant_id = :tenant_id
+			  AND gave.status = 'completed')) DESC,`
+
 	stmt := fmt.Sprintf(`
 WITH latest_candidates AS (
 	SELECT DISTINCT ON (candidates.study_instance_uid)
@@ -373,7 +400,7 @@ SELECT
 	COALESCE(counts.active_models, 0) AS active_models,
 	runs.version,
 	runs.started_at,
-	runs.completed_at,
+	runs.completed_at,%s
 	GREATEST(candidates.updated_at, COALESCE(runs.updated_at, candidates.updated_at)) AS updated_at
 FROM latest_candidates candidates
 LEFT JOIN LATERAL (
@@ -385,7 +412,7 @@ LEFT JOIN LATERAL (
 			SELECT 1 FROM ingestion_processing_jobs phase_jobs
 			WHERE phase_jobs.processing_run_id = selected_run.id
 				AND phase_jobs.procedure_phase <> 'diagnostic')
-	ORDER BY (selected_run.phase <> 'TERMINAL') DESC,
+	ORDER BY %s(selected_run.phase <> 'TERMINAL') DESC,%s
 		selected_run.run_number DESC,
 		selected_run.created_at DESC,
 		selected_run.id DESC
@@ -406,7 +433,7 @@ LEFT JOIN LATERAL (
 	WHERE jobs.processing_run_id = runs.id
 ) counts ON runs.id IS NOT NULL
 ORDER BY updated_at DESC, candidates.study_instance_uid ASC
-LIMIT :limit OFFSET :offset`, studyFilter)
+LIMIT :limit OFFSET :offset`, studyFilter, coverageColumn, partialRunsLast, partialRunsOrder)
 
 	if err := repository.PostgresSQLDBHandlerInterface.Query(stmt, args, &statuses); err != nil {
 		log.Println(err)

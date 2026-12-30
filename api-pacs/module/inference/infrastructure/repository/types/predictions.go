@@ -124,6 +124,8 @@ type PredictionExecutionRow struct {
 	// EarlierRuns counts the older executions of the same model on the exam;
 	// it is filled by the latest-per-model query only.
 	EarlierRuns int `db:"earlier_runs"`
+	// ExamCoverage is what the execution was sent of its exam.
+	ExamCoverage *entity.ExamCoverage `db:"exam_coverage"`
 }
 
 // ListPredictionExecutions selects executions of a set of exams.

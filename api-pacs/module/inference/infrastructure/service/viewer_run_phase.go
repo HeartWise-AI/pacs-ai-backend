@@ -25,6 +25,8 @@ import (
 type dispatchSelection struct {
 	SeriesInstanceUIDs []string
 	RunPhase           string
+	// PartialExam: a run on an exam that is not complete (partial_exam.go).
+	PartialExam *types.PartialExamDispatch
 }
 
 // selectionOf is the selection of a dispatch, the zero one when none is given.

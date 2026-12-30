@@ -88,6 +88,11 @@ type WorklistStudyStatus struct {
 	StartedAt   *time.Time `json:"startedAt"`
 	CompletedAt *time.Time `json:"completedAt"`
 	UpdatedAt   time.Time  `json:"updatedAt"`
+	// ExamCoverage: what the result the row shows was made on
+	// (entity.ExamCoverage): one that does not say "whole" is provisional.
+	// Absent when the run shown has no completed execution that says, and
+	// always while runs on a partial exam are off.
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
 }
 
 // WorklistStudyStatusPage is the authoritative REST snapshot used for initial
@@ -135,6 +140,11 @@ type ProcessingRunExecutionSummary struct {
 	StartedAt    *time.Time                                        `json:"startedAt"`
 	CompletedAt  *time.Time                                        `json:"completedAt"`
 	UpdatedAt    time.Time                                         `json:"updatedAt"`
+	// ExamCoverage is what the execution was sent of its exam, as stored
+	// on it before it was sent (entity.ExamCoverage). Its result is final
+	// only if it says "whole". Absent: made while runs on a partial exam
+	// were off.
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
 }
 
 // ProcessingRunWaitingReason tells a client why an active run is not computing.
@@ -194,6 +204,8 @@ type ProcessingRunExecutionResult struct {
 	// diagnostic one: the one stored at dispatch, else the one the job says
 	// (a run reclassified later). Absent for a diagnostic result.
 	RunPhase string `json:"runPhase,omitempty"`
+	// ExamCoverage: see ProcessingRunExecutionSummary.
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
 }
 
 // StudyProcessingRunHistoryPage returns complete runs newest first.

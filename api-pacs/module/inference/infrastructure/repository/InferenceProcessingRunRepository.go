@@ -649,8 +649,9 @@ func (repository *InferenceProcessingRunRepository) CreateProcessingRunPlan(ctx 
 		return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
 	}
 
-	if data.Run.RunTrigger == entity.InferenceIngestionProcessingRunTriggerViewerRequest {
-		// Single-model viewer runs coexist with study-wide runs but never with
+	if data.Run.RunTrigger == entity.InferenceIngestionProcessingRunTriggerViewerRequest || entity.IsPartialExamRunID(data.Run.ID) {
+		// Single-model runs (of the viewer, and of a model on an exam that is
+		// not complete yet) coexist with study-wide runs but never with
 		// another active execution of the same model for the same study.
 		if err = ensureNoActiveModelExecution(ctx, tx, data); err != nil {
 			return types.CreateInferenceIngestionProcessingRunPlanResult{}, err
@@ -864,10 +865,12 @@ const diagnosticRunsOnly = `AND NOT EXISTS (
 			  AND phase_jobs.procedure_phase <> 'diagnostic')`
 
 // viewerRunExclusion keeps study-wide run lookups independent of single-model
-// runs: those of the viewer and the retries of skipped studies. The text cast
-// avoids depending on the enum value at parse time.
+// runs: those of the viewer, the retries of skipped studies and the runs of
+// a model on an exam that is not complete yet (no run has such an id while
+// those are off). The text cast avoids depending on the enum value at parse
+// time.
 // CAST, not "::": selectStudyRun is a named query, where sqlx turns "::" into ":".
-const viewerRunExclusion = "AND CAST(run_trigger AS text) <> 'VIEWER_REQUEST' AND id NOT LIKE 'skip-retry-%'"
+const viewerRunExclusion = "AND CAST(run_trigger AS text) <> 'VIEWER_REQUEST' AND id NOT LIKE 'skip-retry-%' AND id NOT LIKE 'partial-exam-%'"
 
 // staleUndispatchedExecution matches a pending execution that was never sent to
 // study-service and that the processing reconciler has already reported as
@@ -967,15 +970,29 @@ func insertProcessingRunPlan(ctx context.Context, tx *sqlx.Tx, data types.Create
 	executions := make([]entity.InferenceIngestionProcessingJob, 0, len(data.Executions))
 	for _, expected := range data.Executions {
 		var execution entity.InferenceIngestionProcessingJob
-		if err = tx.GetContext(ctx, &execution, `
+		arguments := []interface{}{expected.ID, run.ID, expected.CandidateID, run.TenantID, expected.ModelName,
+			expected.ModelVersion, expected.Modality, entity.InferenceIngestionProcessingJobStatusPending,
+			types.ExecutionProcedurePhase(expected.ProcedurePhase)}
+		statement := `
 			INSERT INTO ingestion_processing_jobs (
 				id, processing_run_id, candidate_id, tenant_id, model_name,
 				model_version, modality, status, procedure_phase
 			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			RETURNING *
-		`, expected.ID, run.ID, expected.CandidateID, run.TenantID, expected.ModelName,
-			expected.ModelVersion, expected.Modality, entity.InferenceIngestionProcessingJobStatusPending,
-			types.ExecutionProcedurePhase(expected.ProcedurePhase)); err != nil {
+		`
+		if expected.ExamCoverage != nil {
+			// Only with runs on a partial exam enabled: the execution is
+			// born with what it was sent, or with the unknown coverage.
+			statement = `
+			INSERT INTO ingestion_processing_jobs (
+				id, processing_run_id, candidate_id, tenant_id, model_name,
+				model_version, modality, status, procedure_phase, exam_coverage
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, CAST($10 AS jsonb))
+			RETURNING *
+		`
+			arguments = append(arguments, *expected.ExamCoverage)
+		}
+		if err = tx.GetContext(ctx, &execution, statement, arguments...); err != nil {
 			return types.CreateInferenceIngestionProcessingRunPlanResult{}, processingRunError(err)
 		}
 		executions = append(executions, execution)
