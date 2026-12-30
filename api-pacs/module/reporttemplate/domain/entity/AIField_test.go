@@ -400,7 +400,7 @@ func TestALetterOfAGradeOrAModeIsNotAnInitial(t *testing.T) {
 	require.False(t, aiHoldsIdentifier("Intervalle PR prolongé, CD moyenne sévère, IM modérée."))
 }
 
-// The same two lists are in the tests of the chat backend (test_template_ai_fields.py).
+// The same three lists are in the tests of the chat backend (test_template_ai_fields.py).
 func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *testing.T) {
 	for _, text := range []string{
 		"ddn 14 03 1954", "dob 03 14 1954", "DDN : 14 03 1954", "examen du 14 03 1954", "03/14/1954", "surname: tremblay", "prenom : jean", "Prénom : jean",
@@ -409,6 +409,10 @@ func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *
 		"MRN=40213", "ICM-40417", "dossier - 40213", "dossier no 40213", "patient ID: 40417", "patient id=40417", "ID : 40417", "MRN_40213", "MRN\u201340213",
 		"DOB=14/03/54", "DDN-14/03/54", "Date de naissance : 1954 03 14", "Date of birth: 1954 03 14", "Née le 14 03 54", "examen du 2026 03 14", "1954/03/14",
 		"Dr. j. tremblay", "mme j. tremblay", "Dr J. P. tremblay", "M. J. tremblay", "J. tremblay", "par J. tremblay", "Mrs. Smith", "Miss Smith", "Roy, J. Tremblay",
+		"M. J.-P. tremblay", "J.-P. tremblay", "pour J.-P. tremblay", "dr. j.-p. tremblay", "Mr J.-P. tremblay", "M. j. tremblay", "pour j. tremblay",
+		"pour J. de la roche", "pour J P tremblay", "de j.p. tremblay", "for J.P.", "m. Tremblay", "mr. Tremblay", "ms. Tremblay", "mr tremblay", "Mr de la roche",
+		"Dr Ross", "docteur simpson", "ICM40417", "MRN40213", "mrn 402", "MRN: M40213", "MRN M402", "dossier A-40213", "dossier A-402", "dossier du patient 402",
+		"patient 4041", "DOB14/03/54", "D.O.B. 14/03/54", "40417",
 	} {
 		require.True(t, AIPromptRefused("Conclusion pour "+text), text)
 		require.True(t, aiHoldsIdentifier("Conclusion pour "+text), text)
@@ -419,9 +423,27 @@ func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *
 		"CCS I. FEVG : ~55 %.", "BAV I. Rythme sinusal.", "Lead I. Sinus rhythm.", "ST elevation in lead I. Sinus rhythm.", "Dérivation I. Rythme sinusal.",
 		"Dérivations aVL, I. Rythme sinusal.", "Troponine 34 ng/L. Lire le tracé.", "Hb 120 g/L. FEVG : ~55 %.", "Température 38,5 °C. Rythme sinusal.",
 		"Stanford B. LVEF ~55%", "Rentrop I. FEVG ~55 %", "Rapport E/A. FEVG : ~55 %.", "Mitral regurgitation: I. LVEF ~55%", "do not miss left main disease",
-		"Model may miss occlusions.", "mRS score", "E. coli", "SYNTAX 22-32", "record the LVEF",
+		"Model may miss occlusions.", "mRS score", "E. coli", "SYNTAX 22-32", "record the LVEF", "the patient's LVEF", "Résumé de l'état des vaisseaux", "sténose de D1 et d'OM1",
 	} {
 		require.False(t, aiHoldsIdentifier(text), text)
+		_, named := aiNameAfterFor(text)
+		require.False(t, named, text)
+	}
+	// Words after "pour", "for", "de" or "of" that no list has: only in a text that a person typed.
+	for _, text := range []string{"Conclusion pour tremblay", "Conclusion for tremblay", "Résumé de tremblay", "Findings of tremblay", "Résumé du patient tremblay",
+		"Conclusion pour jean-paul tremblay"} {
+		require.True(t, AIPromptRefused(text), text)
+		require.False(t, aiHoldsIdentifier(text), text)
+	}
+	require.False(t, aiHoldsIdentifier("Images of sarcoidosis. Épaississement de feuillets. Probabilité : 0,0312345678."))
+	for _, text := range []string{"514.5551234", "+1.5145551234", "1.2.840.113619.2.55.3.604688", "40213377"} {
+		require.True(t, aiHoldsIdentifier(text), text)
+	}
+	for _, text := range []string{"One sentence for the surgeon", "Conclusion for the referring physician.", "Parle seulement de l'IVA, pour l'infirmière de la salle.",
+		"Résume la maladie coronarienne en une phrase : vaisseaux atteints, sévérité, tronc commun.", "Two short sentences a resident can read out loud.",
+		"Résumer les dépistages de l'ECG en une phrase, les résultats anormaux d'abord.", "Conclusion pour le médecin traitant, sans pourcentage.",
+		"Degree of each lesion, worst first.", "Liste de chaque vaisseau atteint, puis la FEVG."} {
+		require.False(t, AIPromptRefused(text), text)
 	}
 }
 
@@ -457,7 +479,7 @@ func TestACoronaryTextIsWrittenFromEveryResultWithASevereLesion(t *testing.T) {
 	}
 	require.Empty(t, check("F1"))
 	for _, left := range []AIFact{vessel("left_main", "severe", 50), vessel("lad", "critical", 95), vessel("rca", "occluded", 100),
-		{Phrase: Text{FR: "x"}, Count: &AICount{Vessels: []string{"rca"}}}} {
+		{Phrase: Text{FR: "x"}, Count: &AICount{Vessels: []string{"rca"}}}, {Phrase: Text{FR: "IVA : occlusion proximale"}, Vessel: "lad"}} {
 		sent["F4"] = left
 		require.Equal(t, AITextLesionLeftOut, check("F1"))
 		require.Empty(t, check("F1", "F4"))
@@ -473,6 +495,7 @@ func TestACountThatCannotBeIsNotSent(t *testing.T) {
 	for value, details := range map[string]string{"1": `{"vessels":["rca"],"leftMain":true}`, "0": `{"vessels":[],"leftMain":true}`, "2": `{"vessels":["lad","lad"]}`} {
 		require.Nil(t, count(value, details), details)
 	}
+	require.Nil(t, count("1", `{"vessels":["lad"],"leftMain":true,"possibleNotCounted":["lcx"]}`), "a vessel that is not counted is not one that the left main counts for")
 }
 
 func TestACharacterThatIsNotSeenIsRefused(t *testing.T) {

@@ -878,6 +878,15 @@ func TestTheChatBackendIsCalledWithTheServiceTokenForAUserOfAWorkspace(t *testin
 		require.Equal(t, state.want, got)
 	}
 
+	// A text that says only what the exam does not have is written from no result.
+	status, answer = http.StatusOK, `{"status":"written","text":"Sans résultat : Tronc commun, IVA, Cx et CD.","facts":[],"writtenBy":"ai","promptVersion":"8","model":"m"}`
+	without := request
+	without.Missing = []FieldMissing{{Label: "Tronc commun"}, {Label: "IVA"}, {Label: "Cx"}, {Label: "CD"}}
+	got, err := chat.Write(context.Background(), caller, without)
+	require.NoError(t, err)
+	require.Equal(t, "Sans résultat : Tronc commun, IVA, Cx et CD.", got.Text)
+	require.Empty(t, entity.CheckAIText(got.Text, got.Facts, nil, "fr", []string{"Tronc commun", "IVA", "Cx", "CD"}))
+
 	// Anything else is not an answer: the field is unavailable, and nothing of it is kept.
 	for index, bad := range []struct {
 		status int

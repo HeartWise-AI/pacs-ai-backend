@@ -148,18 +148,19 @@ func aiCountOf(fact Fact) *AICount {
 		seen[vessel] = true
 		count.Uncounted = append(count.Uncounted, vessel)
 	}
-	if count.LeftMain && !(seen["lad"] && seen["lcx"]) || count.LeftMain && slices.Contains(count.Uncounted, "left_main") {
+	if count.LeftMain && !(slices.Contains(count.Vessels, "lad") && slices.Contains(count.Vessels, "lcx")) || count.LeftMain && slices.Contains(count.Uncounted, "left_main") {
 		return nil // a diseased left main counts as LAD and LCx
 	}
 	return count
 }
 
-// severe reports whether the fact finds a severe, critical or occluded segment, or counts a diseased vessel.
+// severe reports whether the fact finds a severe, critical or occluded segment, counts a diseased vessel, or is the line of
+// a vessel of which no degree could be read: it may find one, and the chat backend writes it as it is.
 func (fact AIFact) severe() bool {
 	if fact.Count != nil {
 		return len(fact.Count.Vessels) > 0 || fact.Count.LeftMain
 	}
-	return slices.ContainsFunc(fact.Segments, func(segment AISegment) bool {
+	return fact.Vessel != "" && len(fact.Segments) == 0 || slices.ContainsFunc(fact.Segments, func(segment AISegment) bool {
 		return segment.Severity == "severe" || segment.Severity == "critical" || segment.Severity == "occluded"
 	})
 }

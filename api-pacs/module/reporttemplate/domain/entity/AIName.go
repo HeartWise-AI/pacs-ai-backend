@@ -58,6 +58,52 @@ var aiKnownWords = foldedWords(`
 	physiologie predicted dominant dominante flow flux perfusion culprit coupable collaterale collaterales collateral collaterals territoire territory
 `)
 
+// Words of a request in lower case, for aiNameAfterFor alone: one with a capital inside a sentence is still taken for a name.
+// The chat backend has the same words (template_fields/words.py).
+var aiMoreWords = foldedWords(`
+	abnormalities abnormality about absence absent absente absentes absents absolu acces actuel actuelle add adult adulte afficher after ai aigu
+	aigue ainsi ajoute ajouter algorithm algorithme all am analyse analysis angina angine anomalie anomalies any apex apical apicale apres are
+	arrhythmia arythmie aspect assessed assessment aucun aucune aureus automatique autre autres avant avoid background basal basale base be
+	beaucoup been before below besoin between bilan both but cadence calcifie calcified calcifiee calcium calibre can car cardiologie
+	cardiologist cardiologists cardiologue cardiologues cardiology care cas case cause ce ces cet cette ceux chacun chacune chaque chirurgie
+	chirurgien chronic chronique clair claire class classe clear clearly clinical clinician clinicians clinicien cliniciens clinique coli comme
+	comment comparaison compare comparer comparison complet complete comprehensive concerned confiance confidence consultation context contexte
+	control controle copie copy correspondant courbe cto data date dates debit decision default defaut degree degrees deja depistage depistages
+	deroulement detail details detection did discharge discussion do doctor document does donc donnees dont down draft duration duree each
+	eccentric ecris effort element elements elevation elle elles emergency encore ensemble entire entre epidermidis equipe essential essentiel
+	est etait etat ete etre eux every eviter evolution excellent excentrique existing expert explanation explication facon famille family fields
+	fin final finale flags follow following fond format forme found free frequence frequency future garde general generale generalist
+	generaliste global globale grande grands great gros group groupe groupes growth had haut haute have he health high hopital hospital
+	hyperemia hyperemie hypokinesia hypokinesie i il ils image imagerie images imaging importance important importante incidence incidences
+	infirmier infirmiere information informations injection injections insertion intensite intensity interest interet internal interne
+	interpretation interventional interventionnel interventionniste inversee inversion inverted is isolated it its jamais je jour jours keep key
+	l langage language langue laquelle large lead leads lecteur lecture length lequel lesquelles lesquels leur leurs level levels like lire
+	liste long longue longueur lorsque low lower lui mais majeure make maniere manquant manquants many may me medecin medecins medical medicale
+	medicaments medication meme method methode mets mise missing mode moins monitoring more most multiple muscle must myocarde myocardial
+	myocardium nature ne ni niveau niveaux nos notre nous nouveau nouvelle nurse nurses objectif old omettre omit ones ont operateur operator
+	order ordre organe other others our out over overall paragraph paragraphe paragraphes parle parler part partie parties parts passage
+	pathologie pathology periode petit petite peu physician physicians plain plaque plaques plus point points position possible possibles
+	presence presentation presente previous prise probable problem probleme procedures professional professionnel prognosis prolapse prolapsus
+	prolonge prolonged prolongee pronostic prose qualite quality quand que quelques question questions qui rapide ras rate ray rays read reader
+	readers reading recent recente redige rediger reduced reduction reference references referent referring relevant remarque reperfusion
+	reserve resident residents resistance rest reste retour retrecissement rupture sa sain salle same se secondaire sed selon sensibilite serie
+	series ses several sexe she shortest should sign signal signe signes signs simple simples single situation size small so soin soins son sont
+	sous speak specialist specialiste specialty spectre statement statements status statut style subject such suite suivant suivi sujet
+	summaries support suppression surface surgeon surgeons surgery surveillance surveiller survie symptom symptome symptomes symptoms synthesis
+	system systeme table tableau taille team technician technologist tell temps terme termes terms test tests than that their them themes these
+	they third this those time tissu ton tone too tool total totale totales toujours tous tout toute toutes trace traces traitant traitement
+	traitements treating treatment tres triage trop trouble troubles tubes under unknown up urgence urgences usage usual utile utilise vague
+	valvulopathy very view views vigilance vos votre vous vue vues ward was we were what who whole width will within would y you young your zone
+	zones
+`)
+
+// Known words that are also the name of a person: after a title they are one.
+var aiSurnames = foldedWords(`
+	bazett fridericia framingham hodges mobitz wenckebach brugada wellens osborn killip forrester simpson teichholz bernoulli carpentier wilkins
+	medina rentrop ellis gensini duke fontan ross rastelli mustard senning glenn fallot ebstein marfan takotsubo barlow kerley chiari eustache
+	lown sokolow lyon cornell
+`)
+
 func foldedWords(list string) map[string]bool {
 	words := map[string]bool{}
 	for _, word := range strings.Fields(list) {
@@ -150,5 +196,6 @@ func aiPlain(text string) string {
 // name or a character that is not seen.
 func AIPromptRefused(prompt string) bool {
 	_, named := aiPossibleName(prompt)
-	return named || AIUnprinted(prompt) || aiHoldsIdentifier(prompt)
+	_, afterFor := aiNameAfterFor(prompt)
+	return named || afterFor || AIUnprinted(prompt) || aiHoldsIdentifier(prompt)
 }

@@ -190,7 +190,7 @@ func (writer *ChatFieldWriter) Write(ctx context.Context, caller FieldCaller, re
 	}
 	switch answer.Status {
 	case AIFieldWritten:
-		if strings.TrimSpace(answer.Text) == "" || len(answer.Facts) == 0 || answer.Reason != "" ||
+		if strings.TrimSpace(answer.Text) == "" || (len(answer.Facts) == 0 && len(request.Missing) == 0) || answer.Reason != "" ||
 			(answer.WrittenBy != AIFieldByAI && answer.WrittenBy != AIFieldByRule) {
 			return FieldAnswer{}, errors.New("unreadable answer")
 		}
