@@ -470,10 +470,11 @@ type queuedMove struct {
 	modalityID string
 	request    map[string]interface{}
 	parts      []movePart
+	followUp   bool
 }
 
 // waiting lists the background moves that may be sent now, oldest first and,
-// within one retrieve, the first series first.
+// within one retrieve, the first series first. Follow-up moves come last.
 func (t *moveTracker) waiting() []queuedMove {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -489,12 +490,15 @@ func (t *moveTracker) waiting() []queuedMove {
 			continue
 		}
 		entries = append(entries, entry{
-			queuedMove: queuedMove{jobID: id, modalityID: move.modalityID, request: move.request, parts: append([]movePart(nil), move.parts...)},
+			queuedMove: queuedMove{jobID: id, modalityID: move.modalityID, request: move.request, parts: append([]movePart(nil), move.parts...), followUp: requestFollowUp(move.request) > 0},
 			queuedAt:   move.queuedAt,
 			priority:   move.priority,
 		})
 	}
 	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].followUp != entries[j].followUp {
+			return entries[j].followUp
+		}
 		if !entries[i].queuedAt.Equal(entries[j].queuedAt) {
 			return entries[i].queuedAt.Before(entries[j].queuedAt)
 		}
@@ -570,12 +574,13 @@ func (t *moveTracker) active() []string {
 
 // unfinishedForStudy reports whether a move of a series of the study, sent to
 // Orthanc or waiting for a slot, has no final state yet. With series given,
-// only moves of those count.
+// only moves of those count. A follow-up that waits does not
+// (follow_up_moves.go).
 func (t *moveTracker) unfinishedForStudy(studyInstanceUID string, seriesInstanceUIDs []string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, move := range t.moves {
-		if move.done {
+		if move.done || move.waitingFollowUp() {
 			continue
 		}
 		for _, part := range move.parts {

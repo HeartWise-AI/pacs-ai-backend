@@ -90,6 +90,9 @@ type StudyStoredFacts struct {
 	// MovesActive: a move of a series of the study, sent or waiting, started
 	// by the viewer or in the background, has no final state yet.
 	MovesActive bool
+	// FollowUps is how many times series that came late were fetched in the
+	// last day (follow_up_moves.go).
+	FollowUps int
 	// Upload is set by the service that knows uploads: UploadFinished for a
 	// finished upload of the asking tenant, UploadUnderWay while an upload
 	// of the study is receiving images or being deleted, UploadSettling for
