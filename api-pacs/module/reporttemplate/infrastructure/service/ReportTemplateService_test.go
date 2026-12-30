@@ -101,13 +101,15 @@ type results struct {
 	provisional    map[string]bool
 	provisionalErr error
 	provisionalOf  *[]string
+	// The exam is known to have a PCI.
+	pci bool
 }
 
-func (stub results) ProvisionalResults(_ context.Context, tenantID, studyInstanceUID string, jobIDs []string) (map[string]bool, error) {
+func (stub results) ProvisionalResults(_ context.Context, tenantID, studyInstanceUID string, jobIDs []string) (map[string]bool, bool, error) {
 	if stub.provisionalOf != nil {
 		*stub.provisionalOf = append(append(*stub.provisionalOf, tenantID, studyInstanceUID), jobIDs...)
 	}
-	return stub.provisional, stub.provisionalErr
+	return stub.provisional, stub.pci, stub.provisionalErr
 }
 
 func (stub results) RequireStudyVisible(_ context.Context, tenantID, _ string) error {
