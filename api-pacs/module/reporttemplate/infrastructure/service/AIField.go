@@ -285,6 +285,7 @@ func aiNotWrittenText(codes []string) (entity.Text, bool) {
 var aiUnavailableReasons = map[string]entity.Text{
 	"timeout":        {FR: "Le modèle n'a pas répondu à temps. Réessayez, ou écrivez le champ.", EN: "The model did not answer in time. Try again, or write the field."},
 	"not_configured": {FR: "Rédaction par IA non configurée sur ce serveur.", EN: "AI writing is not set up on this server."},
+	"not_written":    {FR: "Le texte n'a pas pu être écrit à partir des résultats. Écrivez le champ.", EN: "The text could not be written from the results. Write the field."},
 }
 
 var (

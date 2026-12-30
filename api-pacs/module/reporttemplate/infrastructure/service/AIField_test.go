@@ -499,7 +499,8 @@ func TestAModelThatDoesNotAnswerOrAUseThatCannotBeLoggedLeavesTheFieldEmpty(t *t
 
 	// The chat backend's own states for a model that did not answer.
 	for reason, words := range map[string]string{"timeout": "The model did not answer in time. Try again, or write the field.",
-		"model_error": "AI writing is unavailable. Try again, or write the field.", "not_configured": "AI writing is not set up on this server."} {
+		"model_error": "AI writing is unavailable. Try again, or write the field.", "not_configured": "AI writing is not set up on this server.",
+		"not_written": "The text could not be written from the results. Write the field."} {
 		fixture, chat = aiFixture(t)
 		code := reason
 		chat.answer = func(FieldRequest) FieldAnswer {

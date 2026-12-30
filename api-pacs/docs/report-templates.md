@@ -150,10 +150,16 @@ The chat backend (cardio-agent `backend/src/template_fields`):
 3. checks the text: every number, vessel, segment, side, degree, denial and statement about the whole must follow from the
    results, and every word must be one the results or a short clinical vocabulary allow. Acute or chronic, symptoms, cause,
    history, a stent or an intervention no result reports, advice and treatment are refused, also when the request asks for
-   them; `cautions` then says which part is not written;
+   them; `cautions` then says which part is not written. A sentence that can be read in two ways must be true in both, else it
+   is refused. A text about the coronary arteries names every severe, critical or occluded vessel and a diseased left main,
+   whatever the request;
 4. adds what is missing or provisional when the text does not say it;
-5. gives the model one more attempt with the reasons of a refusal, then writes the text by rule. `writtenBy` is `ai` or
-   `rule`: a text by rule is shown as such, never as a text of the AI.
+5. asks the model, in a separate call that sees only the results and the text, whether each statement is supported, whether
+   anything is contradicted and whether a severe finding is left out. This second reading can only refuse: a doubt, no answer in
+   time or an answer in another form is a refusal. It has the same identifier check and the same 45 s in all;
+6. gives the model one more attempt with the reasons of a refusal, then writes the text by rule. `writtenBy` is `ai` or
+   `rule`: a text by rule is shown as such, never as a text of the AI. It names every diseased vessel, the left main and what is
+   missing; when it cannot, the state is `unavailable` and says that the text could not be written.
 
 api-pacs looks at the text again without those rules (`entity.CheckAIText`): plain prose on one line, no identifier, no number
 that was not sent, only results that were sent. A text that fails is not shown (`unavailable`).
