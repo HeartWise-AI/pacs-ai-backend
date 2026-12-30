@@ -112,13 +112,14 @@ type PartialExamExecution struct {
 	Sent bool `db:"sent"`
 }
 
-// ExecutionExamCoverage is what one execution of an exam was sent of it
-// (ListStudyExamCoverage).
+// ExecutionExamCoverage is what one execution of an exam was sent of it, and
+// its procedure phase (ListStudyExamCoverage).
 type ExecutionExamCoverage struct {
 	ExecutionID       string               `db:"execution_id"`
 	ProcessingRunID   string               `db:"processing_run_id"`
 	StudyServiceJobID string               `db:"study_service_job_id"`
 	ExamCoverage      *entity.ExamCoverage `db:"exam_coverage"`
+	ProcedurePhase    string               `db:"procedure_phase"`
 }
 
 // CreateInferenceIngestionProcessingRunPlan creates a run and its expected executions as one unit.

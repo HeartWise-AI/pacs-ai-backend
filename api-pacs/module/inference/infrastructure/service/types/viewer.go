@@ -28,6 +28,8 @@ const (
 	AllRunPhases = "all"
 	// DefaultRunPhase is the phase of a run that names none.
 	DefaultRunPhase = "diagnostic"
+	// PostPCIRunPhase is the phase of a run on the images from after a PCI.
+	PostPCIRunPhase = "post_pci"
 )
 
 // StudyLatestModelResult joins one study-service latest result with the

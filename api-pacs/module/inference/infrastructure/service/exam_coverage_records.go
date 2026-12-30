@@ -24,6 +24,8 @@ type ExamCoverageRecordReader interface {
 // and by the execution a result names.
 type examCoverageRecords struct {
 	byJob, byExecution map[string]*entity.ExamCoverage
+	// postPCI: a run of the exam was made, or declared by a user, on the images from after a PCI.
+	postPCI bool
 }
 
 // examCoverageRecords loads the records of an exam. An error is the
@@ -47,6 +49,7 @@ func (service *InferenceQueryService) examCoverageRecords(ctx context.Context, t
 		coverage := entity.RecordedExamCoverage(row.ProcessingRunID, row.ExamCoverage)
 		keep(records.byJob, row.StudyServiceJobID, coverage)
 		keep(records.byExecution, row.ExecutionID, coverage)
+		records.postPCI = records.postPCI || strings.TrimSpace(row.ProcedurePhase) == types.PostPCIRunPhase
 	}
 	return records, nil
 }
@@ -72,23 +75,25 @@ func (records examCoverageRecords) with(recorded *entity.ExamCoverage, execution
 // the job, the stricter of the two, as the results of the viewer. The caller has checked
 // that the user may read the exam. An error answers nothing: a result is not taken for
 // final because its record could not be read.
-func (service *InferenceQueryService) ProvisionalResults(ctx context.Context, tenantID, studyInstanceUID string, jobIDs []string) (map[string]bool, error) {
+//
+// pci says that the exam has a PCI, by the same two readings. False: nothing says so.
+func (service *InferenceQueryService) ProvisionalResults(ctx context.Context, tenantID, studyInstanceUID string, jobIDs []string) (provisional map[string]bool, pci bool, err error) {
 	tenantID, studyInstanceUID = strings.TrimSpace(tenantID), strings.TrimSpace(studyInstanceUID)
 	if tenantID == "" || studyInstanceUID == "" {
-		return nil, errors.New(apiError.InvalidPayload)
+		return nil, false, errors.New(apiError.InvalidPayload)
 	}
 	if service.StudyResultsProvider == nil {
-		return nil, errors.New(apiError.InferenceResultServiceUnavailable)
+		return nil, false, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 	records, err := service.examCoverageRecords(ctx, tenantID, studyInstanceUID)
 	if err != nil {
 		log.Printf("[Report templates] exam coverage records failed tenant_id=%s err=%v", tenantID, err)
-		return nil, errors.New(apiError.InferenceResultServiceUnavailable)
+		return nil, false, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 	latest, _, err := service.StudyResultsProvider.GetLatestStudyResults(ctx, tenantID, studyInstanceUID, "", "", types.AllRunPhases)
 	if err != nil {
 		log.Printf("[Report templates] study-service latest-results failed tenant_id=%s err=%v", tenantID, err)
-		return nil, errors.New(apiError.InferenceResultServiceUnavailable)
+		return nil, false, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 	shown := map[string]*entity.ExamCoverage{}
 	hear := func(result types.StudyServiceLatestResult) {
@@ -102,12 +107,12 @@ func (service *InferenceQueryService) ProvisionalResults(ctx context.Context, te
 			hear(run)
 		}
 	}
-	provisional := map[string]bool{}
+	provisional = map[string]bool{}
 	for _, id := range jobIDs {
 		id = strings.TrimSpace(id)
 		if id != "" && entity.StrictestExamCoverage(shown[id], records.of(id, "", "")).IsProvisional() {
 			provisional[id] = true
 		}
 	}
-	return provisional, nil
+	return provisional, records.postPCI || resultsSayPCI(latest, studyInstanceUID), nil
 }

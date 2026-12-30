@@ -132,7 +132,7 @@ version, between the check and the write is refused with 409 `REPORT_TEMPLATE_CH
 
 An AI field joins a template as a field of its own. The Conclusion of `.coro` stays computed (`diseased_vessel_count`,
 `syntax_band`, no model) and is the default; an author adds an AI field for what the computed fields do not give. It reads
-what the resolver reads: the diagnostic phase only. A text with a result of an angiogram says so, in its `cautions`. Templates do not read post-PCI results of a model yet: the PCI section of `.coro` holds only what the user ticks.
+what the resolver reads: the diagnostic phase only. A text with a result of an angiogram always says so, in its `cautions`: "Results of the diagnostic phase only, without those after angioplasty." when the exam is known to have a PCI (a completed or declared post-PCI run, a treated side in a phase plan), "Results of the diagnostic phase only." for every other exam, also when no PCI was seen. Templates do not read post-PCI results of a model yet: the PCI section of `.coro` holds only what the user ticks.
 
 ### What the model receives, and who writes the text
 

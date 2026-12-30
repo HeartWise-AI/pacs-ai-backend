@@ -128,8 +128,9 @@ func (repository *InferenceProcessingRunRepository) PartialExamJobIDs(ctx contex
 // ListStudyExamCoverage returns what the executions of an exam were sent of
 // it, for those that say so or are of a run on a part of the exam: the
 // record a result's finality is decided from, by the study-service job or
-// the execution a reader names. Empty: no execution of the exam says
-// anything, and its results are final as they always were.
+// the execution a reader names. An execution of the post-PCI phase is
+// returned too, with or without a coverage. Empty: no execution of the exam
+// says anything, and its results are final as they always were.
 func (repository *InferenceProcessingRunRepository) ListStudyExamCoverage(ctx context.Context, tenantID, studyInstanceUID string) ([]types.ExecutionExamCoverage, error) {
 	tx, err := repository.PostgresSQLDBHandlerInterface.Begin()
 	if err != nil {
@@ -139,11 +140,12 @@ func (repository *InferenceProcessingRunRepository) ListStudyExamCoverage(ctx co
 	rows := []types.ExecutionExamCoverage{}
 	err = tx.SelectContext(ctx, &rows, `
 		SELECT jobs.id AS execution_id, jobs.processing_run_id,
-		       COALESCE(jobs.study_service_job_id, '') AS study_service_job_id, jobs.exam_coverage
+		       COALESCE(jobs.study_service_job_id, '') AS study_service_job_id, jobs.exam_coverage,
+		       jobs.procedure_phase
 		FROM ingestion_processing_jobs jobs
 		JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id AND runs.tenant_id = jobs.tenant_id
 		WHERE jobs.tenant_id = $1 AND runs.study_instance_uid = $2
-		  AND (jobs.exam_coverage IS NOT NULL OR runs.id LIKE 'partial-exam-%')
+		  AND (jobs.exam_coverage IS NOT NULL OR runs.id LIKE 'partial-exam-%' OR jobs.procedure_phase = 'post_pci')
 	`, tenantID, studyInstanceUID)
 	return rows, processingRunError(err)
 }
