@@ -1703,7 +1703,7 @@ func TestTheRuleIsKeptWheneverTheContainerIsAwake(t *testing.T) {
 		require.Contains(t, store.rules["container-1"][1], `"minimum_series":4`, "and keeps what it read")
 	})
 	t.Run("a stopped container is not asked", func(t *testing.T) {
-		fixture, store := partialViewerFixture(t, coronaryFacts, partialAngiogram(4, 6))
+		fixture, store := partialViewerFixture(t, coronaryFacts, withoutVideos(partialAngiogram(4, 6)))
 		delete(store.rules, "container-1")
 		fixture.service.ContainerRunning = func(context.Context, string) bool { return false }
 
@@ -1861,14 +1861,15 @@ func TestAViewerRunIsRefusedWithTheSeriesNeededAndStored(t *testing.T) {
 
 // Review: a viewer run that will be refused for its exam wakes no
 // container. Whether the model has a rule is known without asking it; a
-// model that is not known to have one is refused as before, unasked.
+// model that is not known to have one is refused unasked, unless the exam is
+// an angiogram with a video stored (growing_exam.go).
 func TestAViewerRunRefusedForItsExamDoesNotWakeTheModel(t *testing.T) {
 	for name, known := range map[string]func(*fakePartialRuns){
 		"the model was never read":           func(store *fakePartialRuns) { delete(store.rules, "container-1") },
 		"the model is known to have no rule": func(store *fakePartialRuns) { store.rules["container-1"] = [2]string{"1.3.0", "null"} },
 	} {
 		t.Run(name, func(t *testing.T) {
-			fixture, store := partialViewerFixture(t, coronaryFacts, partialAngiogram(5, 6))
+			fixture, store := partialViewerFixture(t, coronaryFacts, withoutVideos(partialAngiogram(5, 6)))
 			known(store)
 			// Its container is stopped: it is not started to be asked.
 			fixture.service.ContainerRunning = func(context.Context, string) bool { return false }
@@ -1940,16 +1941,40 @@ func TestAViewerRunCountsTheSeriesOfTheModalityItIsFor(t *testing.T) {
 	require.Empty(t, fixture.dispatchCalls)
 }
 
-// A model without the fact, and a run on picked series, are refused as
-// before on an exam that is not complete; the timeout is not for a run a
+// withoutVideos is the exam with its series of another modality: none is a
+// video that a run on a growing angiogram could read.
+func withoutVideos(facts orthancAPITypes.StudyStoredFacts) orthancAPITypes.StudyStoredFacts {
+	for index := range facts.SeriesFacts {
+		facts.SeriesFacts[index].Modality = "SR"
+	}
+	return facts
+}
+
+// A model without the fact runs on the stored videos of a growing angiogram
+// (growing_exam.go), and its result is never said to be of the whole exam. A
+// run on picked series is refused as before; the timeout is not for a run a
 // user asks.
-func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeriesAreAsBefore(t *testing.T) {
+func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeries(t *testing.T) {
 	t.Run("no fact", func(t *testing.T) {
 		fixture, _ := partialViewerFixture(t, nil, partialAngiogram(5, 6))
 
 		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
-		require.EqualError(t, err, apiError.StudyNotCompleteLocally)
+		require.NoError(t, err)
+		request := <-fixture.dispatchCalls
+		require.Len(t, request.PartialExam.SeriesInstanceUIDs, 5)
+		require.Equal(t, 1, request.PartialExam.MinimumEligibleViews)
+		require.Equal(t, "partial", request.ExamCoverage.Kind)
+	})
+	t.Run("a model found to have a rule once awake follows it", func(t *testing.T) {
+		fixture, store := partialViewerFixture(t, coronaryFacts, partialAngiogram(3, 6))
+		delete(store.rules, "container-1")
+		looks := 0
+		fixture.service.ContainerRunning = func(context.Context, string) bool { looks++; return looks > 1 }
+
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+
+		require.EqualError(t, err, "NOT_ENOUGH_SERIES_STORED")
 		require.Empty(t, fixture.plans)
 	})
 	t.Run("the switch is off", func(t *testing.T) {
@@ -1958,9 +1983,9 @@ func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeriesAreAsBefore(t *tes
 
 		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
-		require.EqualError(t, err, apiError.StudyNotCompleteLocally)
+		require.NoError(t, err)
+		require.Nil(t, (<-fixture.dispatchCalls).PartialExam)
 		require.Empty(t, store.noted, "the facts are not read")
-		require.Zero(t, store.touched())
 	})
 	t.Run("picked series that are not all stored", func(t *testing.T) {
 		exam := partialAngiogram(5, 6)
