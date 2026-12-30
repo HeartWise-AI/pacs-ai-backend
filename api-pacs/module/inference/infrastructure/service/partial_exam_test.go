@@ -2070,6 +2070,46 @@ func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeries(t *testing.T) {
 	})
 }
 
+// A run a clinician asked for on the stored part of an exam never stands for
+// the automatic one: whatever it gave, and whether the model has a rule or
+// not, the complete exam is then sent as a run and a job of its own. While the
+// clinician's run is made, the automatic one waits. (Which result is shown:
+// TestTheResultToShow.)
+func TestTheCompleteExamIsRunAfterAClinicianRanTheModelOnAPartOfIt(t *testing.T) {
+	for facts, block := range map[string]map[string]interface{}{"a model with a rule": coronaryFacts, "a model without one": {"intended_use": "x"}} {
+		for _, ended := range []entity.InferenceIngestionProcessingJobStatus{completed, entity.InferenceIngestionProcessingJobStatusFailed} {
+			t.Run(facts+", "+string(ended), func(t *testing.T) {
+				fixture := newPartialFixture(t, block, partialExam(5, 6, 0))
+				t.Setenv("PARTIAL_EXAM_AUTOMATIC_RUNS", "false")
+				_, err := fixture.state.CreateProcessingRunPlan(context.Background(), repositoryTypes.CreateInferenceIngestionProcessingRunPlan{
+					Run: repositoryTypes.CreateInferenceIngestionProcessingRun{ID: "run-viewer", TenantID: "tenant-a", StudyInstanceUID: gateStudy, RunTrigger: entity.InferenceIngestionProcessingRunTriggerViewerRequest},
+					Executions: []repositoryTypes.CreateInferenceIngestionProcessingExecution{{
+						ID: "execution-viewer", CandidateID: fixture.stored().ID, ModelName: fixture.job.ModelName,
+						ExamCoverage: &entity.ExamCoverage{Kind: "partial", Reason: "viewer"},
+					}},
+				})
+				require.NoError(t, err)
+				fixture.state.viewerRunsModel = map[string]bool{fixture.job.ModelName: true}
+				fixture.exam(partialExam(6, 6, 0))
+				fixture.workerPass()
+				fixture.requireNoModelStarted()
+
+				viewerRun, early, earlyJob := fixture.state.runs["run-viewer"], fixture.state.executions["execution-viewer"], "job-viewer"
+				viewerRun.Phase, early.Status, early.StudyServiceJobID = entity.InferenceIngestionProcessingRunPhaseTerminal, ended, &earlyJob
+				fixture.state.runs["run-viewer"], fixture.state.executions["execution-viewer"] = viewerRun, early
+				fixture.state.viewerRunsModel = nil
+				fixture.workerPass()
+
+				request := fixture.sent()
+				require.Nil(t, request.PartialExam)
+				require.Equal(t, "whole", request.ExamCoverage.Kind)
+				require.NotEqual(t, "run-viewer", *request.ProcessingRunID)
+				require.NotEqual(t, earlyJob, *fixture.executionOfRun(*request.ProcessingRunID).StudyServiceJobID)
+			})
+		}
+	}
+}
+
 // With PARTIAL_EXAM_ENABLED alone no run starts by itself on a part of an
 // exam, whatever the model's rule and the time that passed, also when the
 // exam is given up; the run on the complete exam is made as always.
