@@ -70,6 +70,17 @@ func (entry viewerModelEntry) version() string {
 	return ""
 }
 
+// modelName is the model the registration holds, as far as it is known.
+func (entry viewerModelEntry) modelName() string {
+	if entry.info != nil && strings.TrimSpace(entry.info.ModelName) != "" {
+		return strings.TrimSpace(entry.info.ModelName)
+	}
+	if deployment := currentIngestionDeployment(entry.model); deployment != nil {
+		return strings.TrimSpace(deployment.ModelName)
+	}
+	return ""
+}
+
 func (entry viewerModelEntry) artifactModelID() string {
 	if entry.info != nil && strings.TrimSpace(entry.info.ModelID) != "" {
 		return strings.TrimSpace(entry.info.ModelID)
@@ -213,6 +224,13 @@ func (directory viewerModelDirectory) matchName(modelName, modelVersion string, 
 		return nil
 	}
 
+	// The registration of a retired model may hold its replacement by now: a
+	// stored result of the retired model is not given the replacement's identity.
+	retired := modelIsRetired(modelName)
+	holdsAnother := func(entry viewerModelEntry) bool {
+		known := entry.modelName()
+		return retired && known != "" && !same(known, modelName)
+	}
 	jobRefs := map[string]struct{}{}
 	for _, job := range directory.jobs {
 		if same(strings.TrimSpace(job.ModelName), modelName) {
@@ -243,7 +261,7 @@ func (directory viewerModelDirectory) matchName(modelName, modelVersion string, 
 		var first *viewerModelEntry
 		for index := range directory.entries {
 			entry := &directory.entries[index]
-			if !tier(*entry) {
+			if !tier(*entry) || holdsAnother(*entry) {
 				continue
 			}
 			if modelVersion != "" && entry.version() == modelVersion {
@@ -425,6 +443,7 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 	for _, result := range latest.Results {
 		status := strings.TrimSpace(result.Status)
 		if strings.TrimSpace(result.JobID) == "" || strings.TrimSpace(result.ModelName) == "" ||
+			entity.ModelIsHidden(result.ModelName) ||
 			(status != "" && !strings.EqualFold(status, studyServiceStatusCompleted)) {
 			continue
 		}
@@ -631,7 +650,7 @@ func (service *InferenceQueryService) GetStudyJobReport(ctx context.Context, dat
 	}
 	if !found || strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != studyInstanceUID ||
-		trimmedPointerValue(job.TenantID) != tenantID {
+		trimmedPointerValue(job.TenantID) != tenantID || entity.ModelIsHidden(job.ModelName) {
 		return types.ModelReport{}, errors.New(apiError.MissingRecord)
 	}
 	directory := service.newRequestModelDirectory(tenantID)
@@ -670,7 +689,7 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 	}
 	if !found || strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != studyInstanceUID ||
-		trimmedPointerValue(job.TenantID) != tenantID {
+		trimmedPointerValue(job.TenantID) != tenantID || entity.ModelIsHidden(job.ModelName) {
 		return types.StudyJobResult{}, errors.New(apiError.MissingRecord)
 	}
 	if err := service.authorizeResultModel(ctx, tenantID, job.ModelName, trimmedPointerValue(job.ModelVersion), data.AllowModel); err != nil {
@@ -718,6 +737,11 @@ func (service *InferenceQueryService) renderStoredResultIn(ctx context.Context, 
 	// A container known to serve another model name would refuse the report:
 	// do not start it.
 	if entry == nil || (entry.info != nil && strings.TrimSpace(entry.info.ModelName) != "" && !sameModelName(entry.info.ModelName, modelName)) {
+		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
+	}
+	// A retired model still renders its stored results while its container
+	// runs, and is never started for it: the stored values are shown.
+	if !entry.running && modelIsRetired(modelName) {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
 	endUse, ok := service.beginModelUse(strings.TrimSpace(entry.model.ContainerID))

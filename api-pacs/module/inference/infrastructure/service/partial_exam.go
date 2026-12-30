@@ -791,7 +791,7 @@ const partialExamRunOrigin = "partial-exam"
 // failed, or it waited the longest time allowed): no run on the complete
 // exam will follow, so a model with a timeout rule runs now on what is there.
 func (service *InferenceCommandService) startPartialRun(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, closing bool) (bool, error) {
-	if !partialExamAutomaticRunsEnabled() {
+	if !partialExamAutomaticRunsEnabled() || modelIsRetired(job.ModelName) {
 		return false, nil
 	}
 	rule := service.partialExamRuleOf(ctx, job)

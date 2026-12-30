@@ -337,6 +337,21 @@ func (repository *InferenceQueryRepository) ListWorklistStudyStatuses(data types
 		args["results_viewer"] = data.PrivateFrom.UserID
 	}
 
+	// A run made of hidden models only is no run here, and those of the others
+	// are counted without them.
+	studyFilter += hiddenCandidatesFilter("candidates", args)
+	shownRuns := hiddenRunsFilter("selected_run", args)
+	hiddenColumns, hiddenCount, shownExecutions := "", "", ""
+	if hiddenModelsArgument(args) {
+		hiddenColumns = `
+	COALESCE(counts.hidden_models, 0) AS hidden_models,
+	(runs.cancelled_at IS NOT NULL) AS run_user_cancelled,`
+		hiddenCount = `
+		(SELECT CAST(COUNT(*) AS int) FROM ingestion_processing_jobs hidden_jobs
+		 WHERE hidden_jobs.processing_run_id = runs.id AND ` + modelHiddenSQL("hidden_jobs") + `) AS hidden_models,`
+		shownExecutions = hiddenModelsFilter("jobs", args)
+	}
+
 	// The run shown is chosen by one rule (the SQL form of
 	// service.resultToShow): a run of a model on a part of the exam
 	// (partial_exam.go; the automatic one, or one a user asked from the
@@ -346,10 +361,10 @@ func (repository *InferenceQueryRepository) ListWorklistStudyStatuses(data types
 	// the newest. The row then says what the result it shows was made on.
 	// It is read whatever the switch says now (provisionalExecutionSQL): a
 	// stored provisional result stays one.
-	const coverageColumn = `
+	coverageColumn := `
 	(SELECT shown.exam_coverage FROM ingestion_processing_jobs shown
 	 WHERE shown.processing_run_id = runs.id AND shown.tenant_id = :tenant_id
-	   AND shown.status = 'completed' AND shown.exam_coverage IS NOT NULL
+	   AND shown.status = 'completed' AND shown.exam_coverage IS NOT NULL` + hiddenModelsFilter("shown", args) + `
 	 ORDER BY (shown.exam_coverage->>'kind' IS DISTINCT FROM 'whole') DESC, shown.created_at, shown.id
 	 LIMIT 1) AS exam_coverage,`
 	onAPart := `EXISTS (
@@ -400,7 +415,7 @@ SELECT
 	COALESCE(counts.active_models, 0) AS active_models,
 	runs.version,
 	runs.started_at,
-	runs.completed_at,%s
+	runs.completed_at,%s%s
 	GREATEST(candidates.updated_at, COALESCE(runs.updated_at, candidates.updated_at)) AS updated_at
 FROM latest_candidates candidates
 LEFT JOIN LATERAL (
@@ -411,7 +426,7 @@ LEFT JOIN LATERAL (
 		AND NOT EXISTS (
 			SELECT 1 FROM ingestion_processing_jobs phase_jobs
 			WHERE phase_jobs.processing_run_id = selected_run.id
-				AND phase_jobs.procedure_phase <> 'diagnostic')
+				AND phase_jobs.procedure_phase <> 'diagnostic')%s
 	ORDER BY %s(selected_run.phase <> 'TERMINAL') DESC,%s
 		selected_run.run_number DESC,
 		selected_run.created_at DESC,
@@ -419,7 +434,7 @@ LEFT JOIN LATERAL (
 	LIMIT 1
 ) runs ON TRUE
 LEFT JOIN LATERAL (
-	SELECT
+	SELECT%s
 		CAST(COUNT(jobs.id) AS int) AS expected_models,
 		CAST(COUNT(*) FILTER (WHERE jobs.status = 'pending') AS int) AS pending_models,
 		CAST(COUNT(*) FILTER (WHERE jobs.status = 'queued') AS int) AS queued_models,
@@ -430,10 +445,10 @@ LEFT JOIN LATERAL (
 		CAST(COUNT(*) FILTER (WHERE jobs.status = 'cancelled') AS int) AS cancelled_models,
 		CAST(COUNT(*) FILTER (WHERE jobs.status IN ('pending', 'queued', 'running')) AS int) AS active_models
 	FROM ingestion_processing_jobs jobs
-	WHERE jobs.processing_run_id = runs.id
+	WHERE jobs.processing_run_id = runs.id%s
 ) counts ON runs.id IS NOT NULL
 ORDER BY updated_at DESC, candidates.study_instance_uid ASC
-LIMIT :limit OFFSET :offset`, studyFilter, coverageColumn, partialRunsLast, partialRunsOrder)
+LIMIT :limit OFFSET :offset`, studyFilter, coverageColumn, hiddenColumns, shownRuns, partialRunsLast, partialRunsOrder, hiddenCount, shownExecutions)
 
 	if err := repository.PostgresSQLDBHandlerInterface.Query(stmt, args, &statuses); err != nil {
 		log.Println(err)

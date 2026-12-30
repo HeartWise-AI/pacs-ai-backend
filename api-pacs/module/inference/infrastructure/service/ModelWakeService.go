@@ -133,7 +133,9 @@ type WakeRequest struct {
 	UserID         string
 	RegistrationID string
 	ModelID        string
-	ModelGPUMiB    int
+	// ModelName is the model-info name: a retired model is not woken.
+	ModelName   string
+	ModelGPUMiB int
 }
 
 // WakeResult reports the container state after the request.
@@ -220,6 +222,9 @@ func (service *ModelWakeService) requiredMiB(model entity.InferenceModel, reques
 func (service *ModelWakeService) Wake(ctx context.Context, request WakeRequest) (WakeResult, error) {
 	if strings.TrimSpace(request.TenantID) == "" || strings.TrimSpace(request.RegistrationID) == "" {
 		return WakeResult{}, errors.New(apiError.InvalidPayload)
+	}
+	if retired := RetiredModel(request.ModelName); retired != nil {
+		return WakeResult{}, retired
 	}
 	if service.Models == nil || service.Docker == nil {
 		return WakeResult{}, errors.New(apiError.InferenceUpgradeUnavailable)

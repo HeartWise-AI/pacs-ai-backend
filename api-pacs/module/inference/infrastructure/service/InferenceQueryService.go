@@ -664,6 +664,9 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Conte
 
 	studies := make([]types.WorklistStudyStatus, 0, len(repositoryPage.Studies))
 	for _, status := range repositoryPage.Studies {
+		if status.HiddenModels > 0 && status.RunID != nil {
+			status = shownWithoutHiddenModels(status)
+		}
 		attentionReasons := status.AttentionReasons
 		if attentionReasons == nil {
 			attentionReasons = entity.InferenceIngestionProcessingRunAttentionReasons{}
@@ -709,6 +712,22 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Conte
 			HasMore: repositoryPage.HasMore,
 		},
 	}, nil
+}
+
+// shownWithoutHiddenModels gives a run that also held a hidden model the state
+// of its other models, those it is counted by.
+func shownWithoutHiddenModels(status repositoryTypes.WorklistStudyStatus) repositoryTypes.WorklistStudyStatus {
+	phase, outcome := entity.ShownProcessingRunState(entity.InferenceIngestionProcessingRunExecutionCounts{
+		Expected: status.ExpectedModels, Pending: status.PendingModels, Queued: status.QueuedModels, Running: status.RunningModels,
+		Completed: status.CompletedModels, Failed: status.FailedModels, Skipped: status.SkippedModels, Cancelled: status.CancelledModels,
+	}, status.RunUserCancelled)
+	status.Phase, status.Outcome = &phase, outcome
+	if status.ActiveModels == 0 {
+		run := entity.InferenceIngestionProcessingRun{AttentionRequired: status.AttentionRequired, AttentionReasons: status.AttentionReasons}
+		run.DropAttentionResolvedByCancellation(nil)
+		status.AttentionRequired, status.AttentionReasons = run.AttentionRequired, run.AttentionReasons
+	}
+	return status
 }
 
 func normalizeStudyInstanceUIDs(values []string) ([]string, bool) {
@@ -779,7 +798,9 @@ func (service *InferenceQueryService) GetStudyProcessingRunHistory(ctx context.C
 
 	runs := make([]types.ProcessingRunDetail, 0, len(repositoryPage.Runs))
 	for _, run := range repositoryPage.Runs {
-		runs = append(runs, buildProcessingRunDetail(run, executionsByRunID[run.ID]))
+		if shownRun, shown, ok := entity.WithoutHiddenModels(run, executionsByRunID[run.ID]); ok {
+			runs = append(runs, buildProcessingRunDetail(shownRun, shown))
+		}
 	}
 
 	return types.StudyProcessingRunHistoryPage{
@@ -812,6 +833,10 @@ func (service *InferenceQueryService) GetProcessingRunDetail(ctx context.Context
 		return types.ProcessingRunDetail{}, err
 	}
 
+	run, executions, shown := entity.WithoutHiddenModels(run, executions)
+	if !shown {
+		return types.ProcessingRunDetail{}, errors.New(apiError.MissingRecord)
+	}
 	detail := buildProcessingRunDetail(run, executions)
 	service.describeStudyGrowingWait(run, executions, &detail)
 	return detail, nil
@@ -845,6 +870,9 @@ func (service *InferenceQueryService) processingRunExecutionResult(ctx context.C
 	execution, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecutionByID(ctx, tenantID, runID, executionID)
 	if err != nil {
 		return types.ProcessingRunExecutionResult{}, "", err
+	}
+	if entity.ModelIsHidden(execution.ModelName) {
+		return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.MissingRecord)
 	}
 	if err := directory.authorize(ctx, execution.ModelName, trimmedPointerValue(execution.ModelVersion), data.AllowModel); err != nil {
 		return types.ProcessingRunExecutionResult{}, "", err

@@ -175,6 +175,8 @@ const (
 	ModelWakeRateLimited string = "MODEL_WAKE_RATE_LIMITED"
 	// ModelGoingToSleep refuses a prediction on a woken model that auto-sleep is stopping.
 	ModelGoingToSleep string = "MODEL_GOING_TO_SLEEP"
+	// ModelRetired refuses a run or a wake of a model the site retired (RETIRED_MODELS).
+	ModelRetired string = "MODEL_RETIRED"
 	// ReportTemplateInvalid refuses a report template; the answer names the field and the reason.
 	ReportTemplateInvalid string = "REPORT_TEMPLATE_INVALID"
 	// ReportDotPhraseTaken refuses a dot phrase another of the user's templates, a shared one or a built-in one has.
