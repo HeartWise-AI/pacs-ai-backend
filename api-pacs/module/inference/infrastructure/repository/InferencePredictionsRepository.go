@@ -417,6 +417,7 @@ func (repository *InferencePredictionsRepository) ListPredictionLaunchers(_ cont
 // arguments. The time expression is exactly the one of the
 // idx_ingestion_processing_jobs_tenant_activity index (migration 000013) so
 // the range is served by (tenant_id, COALESCE(completed_at, started_at)).
+// A provisional result is not counted: the one of the whole exam is.
 func buildCountReturnedReportsQuery(data types.CountReturnedReports) (string, map[string]interface{}) {
 	query := `
 		SELECT j.model_name,
@@ -427,6 +428,7 @@ func buildCountReturnedReportsQuery(data types.CountReturnedReports) (string, ma
 		WHERE j.tenant_id = :tenant_id
 		  AND CAST(j.status AS text) = 'completed'
 		  AND j.procedure_phase = 'diagnostic'
+		  AND (j.exam_coverage IS NULL OR j.exam_coverage->>'kind' = 'whole')
 		  AND COALESCE(j.completed_at, j.started_at) >= :from
 		  AND COALESCE(j.completed_at, j.started_at) < :to
 		GROUP BY 1, 2, 3

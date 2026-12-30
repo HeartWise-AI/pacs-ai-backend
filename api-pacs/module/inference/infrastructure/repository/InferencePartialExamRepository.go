@@ -100,7 +100,7 @@ func (repository *InferenceProcessingRunRepository) WholeExamExecutionExists(ctx
 		  AND jobs.procedure_phase = 'diagnostic'
 		  AND runs.id NOT LIKE 'partial-exam-%'
 		  AND (jobs.exam_coverage IS NULL OR jobs.exam_coverage->>'kind' = 'whole'
-		       OR jobs.exam_coverage->>'reason' = 'unknown')
+		       OR (jobs.exam_coverage->>'reason' = 'unknown' AND CAST(jobs.status AS text) <> 'completed'))
 		  AND CAST(jobs.status AS text) IN ('pending', 'queued', 'running', 'completed')
 	`, tenantID, studyInstanceUID, modelName)
 	return found > 0, processingRunError(err)

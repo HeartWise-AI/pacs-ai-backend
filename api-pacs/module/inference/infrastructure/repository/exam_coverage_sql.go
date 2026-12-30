@@ -14,12 +14,16 @@ package repository
 //
 // An execution that still waits to be sent with the coverage it was born
 // with is not known to be on a part of the exam: it takes its coverage when
-// it is sent. Once sent, an unknown coverage is provisional.
+// it is sent. Nor is one that ended without having been sent (cancelled, or
+// its model could not be started): it read nothing, and its failure is that
+// of the run it belongs to. Once sent, an unknown coverage is provisional.
 func provisionalExecutionSQL(run, job string) string {
 	return `(` + run + `.id LIKE 'partial-exam-%' OR (` + job + `.exam_coverage IS NOT NULL
 		AND ` + job + `.exam_coverage->>'kind' IS DISTINCT FROM 'whole'
 		AND NOT (COALESCE(` + job + `.exam_coverage->>'reason', '') = 'unknown'
-			AND CAST(` + job + `.status AS text) = 'pending')))`
+			AND (CAST(` + job + `.status AS text) = 'pending'
+				OR (` + job + `.study_service_job_id IS NULL
+					AND CAST(` + job + `.status AS text) IN ('failed', 'cancelled', 'skipped'))))))`
 }
 
 // shownExecutionOrderSQL orders the executions of one model on one exam so

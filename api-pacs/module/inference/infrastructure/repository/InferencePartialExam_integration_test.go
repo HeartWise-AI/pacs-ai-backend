@@ -364,6 +364,55 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, &whole, taken)
 
+	// A later run on the whole exam that ended before it was sent (it was
+	// cancelled, or its model could not be started) is a run on the whole
+	// exam that failed, not one on a part of it: the row and the page show
+	// it, and a run on a part of the exam does not come before it.
+	for index, status := range []string{"cancelled", "failed"} {
+		runID := "partial-run-unsent-" + status
+		_, err = plan(runID, study, "partial-cand", entity.InferenceIngestionProcessingRunTriggerManualReprocess, entity.UnknownExamCoverage())
+		require.NoError(t, err)
+		_, err = database.Exec(`UPDATE ingestion_processing_runs SET run_number = $2 WHERE id = $1`, runID, 80+index)
+		require.NoError(t, err)
+		endRun(runID, status, "", "FAILED")
+		require.Equal(t, runID, *row(study).RunID)
+		require.Equal(t, runID, latest().RunID)
+		wholeStands, _, err = repository.PartialRunStanding(ctx, tenant, study, "partial-exam-0004")
+		require.NoError(t, err)
+		require.True(t, wholeStands)
+	}
+
+	// The count of returned reports leaves out the provisional results.
+	counted, err := predictions.CountReturnedReports(ctx, types.CountReturnedReports{TenantID: tenant, From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+	require.NoError(t, err)
+	require.Len(t, counted, 1)
+	var final int64
+	require.NoError(t, database.Get(&final, `SELECT COUNT(*) FROM ingestion_processing_jobs WHERE tenant_id = $1 AND status = 'completed' AND exam_coverage->>'kind' = 'whole'`, tenant))
+	require.EqualValues(t, final, counted[0].CompletedCount)
+	require.Positive(t, final)
+
+	// study-service runs a skipped job again: a job on a part of the exam
+	// opens no run here, which would read as one on the whole exam; one on
+	// the whole exam does, also when a run on a part of it came since.
+	retry := func(jobID, retried string) types.OpenSkipRetryRunResult {
+		opened, err := repository.OpenSkipRetryRun(ctx, types.OpenSkipRetryRun{TenantID: tenant, StudyInstanceUID: otherStudy,
+			CandidateID: "partial-cand-2", StudyServiceJobID: jobID, RetryOfJobID: retried, ExecutionID: jobID + "-exec"})
+		require.NoError(t, err)
+		return opened
+	}
+	_, err = database.Exec(`UPDATE ingestion_processing_jobs SET study_service_job_id = 'ss-part-skipped' WHERE processing_run_id = 'partial-viewer-deferred'`)
+	require.NoError(t, err)
+	require.Equal(t, "the retried execution is on a part of the exam", retry("ss-part-again", "ss-part-skipped").Reason)
+	_, err = plan("partial-run-skipped", otherStudy, "partial-cand-2", entity.InferenceIngestionProcessingRunTriggerManualReprocess, &whole)
+	require.NoError(t, err)
+	_, err = database.Exec(`UPDATE ingestion_processing_jobs SET study_service_job_id = 'ss-whole-skipped' WHERE processing_run_id = 'partial-run-skipped'`)
+	require.NoError(t, err)
+	endRun("partial-run-skipped", "skipped", "PREREQUISITE_NOT_MET", "NO_RESULT")
+	_, err = plan("partial-viewer-after", otherStudy, "partial-cand-2", entity.InferenceIngestionProcessingRunTriggerViewerRequest, partial(4, "viewer"))
+	require.NoError(t, err)
+	endRun("partial-viewer-after", "completed", "", "SUCCESS")
+	require.True(t, retry("ss-whole-again", "ss-whole-skipped").Created)
+
 	// The clock: unchanged while the number of complete series is the same,
 	// started over when it changes; old clocks are removed.
 	unchanged, err := repository.NotePartialExamProgress(ctx, tenant, "partial-cand", "ModelA", 2)

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -18,7 +20,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"api-pacs/infrastructures/providers/api/dockerinference"
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
+	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	"api-pacs/module/inference/domain/entity"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
@@ -463,6 +467,7 @@ func newPartialFixture(t *testing.T, modelFacts map[string]interface{}, exam ort
 	}
 	fixture.service.ProcessingDispatcherInterface = fixture.dispatcher
 	t.Setenv("PARTIAL_EXAM_ENABLED", "true")
+	t.Setenv("PARTIAL_EXAM_AUTOMATIC_RUNS", "true")
 	fixture.service.ModelFacts = func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) {
 		fixture.factsRead++
 		return modelFacts, nil
@@ -967,7 +972,8 @@ func TestWithTheSwitchOffEveryModelWaitsForTheWholeExam(t *testing.T) {
 			require.False(t, partialExamEnabled())
 			require.Nil(t, examCoverageAtBirth())
 			require.Nil(t, fixture.service.partialExamRuleOf(context.Background(), fixture.job))
-			require.False(t, fixture.service.modelMayRunOnAPartialExam(context.Background(), fixture.job.ContainerID, fixture.job.ModelVersion))
+			require.False(t, partialExamAutomaticRunsEnabled())
+			require.Equal(t, partialExamRuleUnknown, fixture.service.modelPartialExamRule(context.Background(), fixture.job.ContainerID, fixture.job.ModelVersion))
 			started, err := fixture.service.startPartialRun(context.Background(), fixture.job, candidate, true)
 			require.NoError(t, err)
 			require.False(t, started)
@@ -1403,7 +1409,7 @@ func TestTheRuleOfAModelIsKnownWhileItsContainerSleeps(t *testing.T) {
 	rule = fixture.service.partialExamRuleOf(ctx, fixture.job)
 	require.NotNil(t, rule)
 	require.Equal(t, 4, rule.MinimumSeries)
-	require.True(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
+	require.Equal(t, partialExamRuleKnown, fixture.service.modelPartialExamRule(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
 	// And the model runs on its partial exam while its container sleeps.
 	partialExamRules.Clear()
 	fixture.exam(partialExam(4, 6, 0))
@@ -1420,9 +1426,9 @@ func TestTheRuleOfAModelIsKnownWhileItsContainerSleeps(t *testing.T) {
 	partialExamRules.Clear()
 	delete(fixture.store.rules, fixture.job.ContainerID)
 	require.Nil(t, fixture.service.partialExamRuleOf(ctx, fixture.job))
-	require.False(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
+	require.Equal(t, partialExamRuleUnknown, fixture.service.modelPartialExamRule(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
 	fixture.store.rules[fixture.job.ContainerID] = [2]string{fixture.job.ModelVersion, "null"}
-	require.False(t, fixture.service.modelMayRunOnAPartialExam(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
+	require.Equal(t, partialExamRuleNone, fixture.service.modelPartialExamRule(ctx, fixture.job.ContainerID, fixture.job.ModelVersion))
 }
 
 type withStudyWideRun struct{ *realtimeWorklistE2EState }
@@ -1955,8 +1961,9 @@ func withoutVideos(facts orthancAPITypes.StudyStoredFacts) orthancAPITypes.Study
 // run on picked series is refused as before; the timeout is not for a run a
 // user asks.
 func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeries(t *testing.T) {
+	noRule := map[string]interface{}{"intended_use": "x"}
 	t.Run("no fact", func(t *testing.T) {
-		fixture, _ := partialViewerFixture(t, nil, partialAngiogram(5, 6))
+		fixture, _ := partialViewerFixture(t, noRule, partialAngiogram(5, 6))
 
 		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
@@ -1966,15 +1973,64 @@ func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeries(t *testing.T) {
 		require.Equal(t, 1, request.PartialExam.MinimumEligibleViews)
 		require.Equal(t, "partial", request.ExamCoverage.Kind)
 	})
-	t.Run("a model found to have a rule once awake follows it", func(t *testing.T) {
-		fixture, store := partialViewerFixture(t, coronaryFacts, partialAngiogram(3, 6))
-		delete(store.rules, "container-1")
-		looks := 0
-		fixture.service.ContainerRunning = func(context.Context, string) bool { looks++; return looks > 1 }
+	// Only a model whose facts were read and have no rule runs on whatever
+	// is stored. One that could not be asked, or whose rule cannot be read,
+	// is refused as before, and its container is not started.
+	malformed := map[string]interface{}{"input_requirements": map[string]interface{}{"partial_exam": map[string]interface{}{"minimum_series": 0.0}}}
+	notAnObject := map[string]interface{}{"input_requirements": "2 series"}
+	for name, change := range map[string]func(*viewerRunFixture, *fakePartialRuns){
+		"its container is stopped": func(fixture *viewerRunFixture, _ *fakePartialRuns) {
+			fixture.service.ContainerRunning = func(context.Context, string) bool { return false }
+		},
+		"its facts cannot be read": func(fixture *viewerRunFixture, _ *fakePartialRuns) {
+			fixture.service.ContainerRunning = func(context.Context, string) bool { return true }
+			fixture.service.ModelFacts = func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) {
+				return nil, errors.New("no answer")
+			}
+		},
+		"its rule cannot be read": func(fixture *viewerRunFixture, _ *fakePartialRuns) {
+			fixture.service.ContainerRunning = func(context.Context, string) bool { return true }
+			fixture.service.ModelFacts = func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) {
+				return malformed, nil
+			}
+		},
+		"its requirements are not an object": func(fixture *viewerRunFixture, _ *fakePartialRuns) {
+			fixture.service.ContainerRunning = func(context.Context, string) bool { return true }
+			fixture.service.ModelFacts = func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) {
+				return notAnObject, nil
+			}
+		},
+		"the rule kept of it cannot be read": func(_ *viewerRunFixture, store *fakePartialRuns) {
+			store.rules["container-1"] = [2]string{"1.3.0", string(partialExamBlock(malformed))}
+		},
+		"the requirements kept of it cannot be read": func(_ *viewerRunFixture, store *fakePartialRuns) {
+			store.rules["container-1"] = [2]string{"1.3.0", string(partialExamBlock(notAnObject))}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture, _ := partialViewerFixture(t, nil, partialAngiogram(5, 6))
+			change(fixture, fixture.service.PartialExamRuns.(*fakePartialRuns))
+			fixture.service.DockerInferenceAPIInterface.(*viewerModelInfoAPI).err = errors.New("the model was asked about itself")
+
+			// Twice: the answer kept of the first is no looser.
+			for range 2 {
+				_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
+				require.EqualError(t, err, apiError.StudyNotCompleteLocally)
+			}
+			require.Empty(t, fixture.plans)
+			require.Empty(t, fixture.quota.reserved)
+		})
+	}
+	// The only video is half stored: refused before the model is woken.
+	t.Run("no wholly stored series", func(t *testing.T) {
+		exam := partialAngiogram(0, 6)
+		exam.SeriesFacts[0].Announced, exam.SeriesFacts[0].Stored, exam.LocalInstances = 2, 1, 1
+		fixture, _ := partialViewerFixture(t, noRule, exam)
+		fixture.service.DockerInferenceAPIInterface.(*viewerModelInfoAPI).err = errors.New("the model was asked about itself")
 
 		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
-		require.EqualError(t, err, "NOT_ENOUGH_SERIES_STORED")
+		require.EqualError(t, err, apiError.StudyNotCompleteLocally)
 		require.Empty(t, fixture.plans)
 	})
 	t.Run("the switch is off", func(t *testing.T) {
@@ -1984,8 +2040,12 @@ func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeries(t *testing.T) {
 		_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
 		require.NoError(t, err)
-		require.Nil(t, (<-fixture.dispatchCalls).PartialExam)
+		request := <-fixture.dispatchCalls
+		require.Nil(t, request.PartialExam)
+		require.Nil(t, request.ExamCoverage)
+		require.Nil(t, fixture.plans[0].Executions[0].ExamCoverage)
 		require.Empty(t, store.noted, "the facts are not read")
+		require.Zero(t, store.writes)
 	})
 	t.Run("picked series that are not all stored", func(t *testing.T) {
 		exam := partialAngiogram(5, 6)
@@ -2008,4 +2068,114 @@ func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeries(t *testing.T) {
 		require.EqualError(t, err, apiError.StudyStillBeingUploaded)
 		require.Empty(t, store.noted, "refused before the model and its facts are asked")
 	})
+}
+
+// With PARTIAL_EXAM_ENABLED alone no run starts by itself on a part of an
+// exam, whatever the model's rule and the time that passed, also when the
+// exam is given up; the run on the complete exam is made as always.
+func TestNoAutomaticRunOnAPartOfTheExamWithoutItsOwnSwitch(t *testing.T) {
+	fixture := newPartialFixture(t, coronaryFacts, partialExam(5, 6, 0))
+	t.Setenv("PARTIAL_EXAM_AUTOMATIC_RUNS", "")
+	fixture.store.unchanged = time.Hour
+	require.True(t, partialExamEnabled())
+
+	fixture.workerPass()
+	started, err := fixture.service.startPartialRun(context.Background(), fixture.job, fixture.stored(), true)
+
+	require.NoError(t, err)
+	require.False(t, started)
+	fixture.requireNoModelStarted()
+	require.Empty(t, fixture.state.runs)
+
+	fixture.exam(partialExam(6, 6, 0))
+	fixture.workerPass()
+	request := fixture.sent()
+	require.Nil(t, request.PartialExam)
+	require.Equal(t, "whole", request.ExamCoverage.Kind)
+
+	t.Setenv("PARTIAL_EXAM_AUTOMATIC_RUNS", "true")
+	t.Setenv("PARTIAL_EXAM_ENABLED", "false")
+	require.False(t, partialExamAutomaticRunsEnabled(), "it needs the first switch")
+}
+
+// A container that could not be asked while it slept is asked as soon as it
+// is awake for a dispatch, not a minute later.
+func TestTheRuleIsReadAtTheFirstWakeAfterAFailedLook(t *testing.T) {
+	fixture := newPartialFixture(t, coronaryFacts, partialExam(6, 6, 0))
+	read := fixture.service.ModelFacts
+	fixture.service.ModelFacts = func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) {
+		return nil, errors.New("the container is stopped")
+	}
+	require.Nil(t, fixture.service.partialExamRuleOf(context.Background(), fixture.job))
+
+	fixture.service.ModelFacts = read
+	fixture.service.seedPartialExamRule(context.Background(), fixture.job)
+
+	require.Contains(t, fixture.store.rules[fixture.job.ContainerID][1], `"minimum_series":4`)
+}
+
+// factsContainer is one running model container, by its name.
+type factsContainer struct {
+	dockerTypes.DockerSDKInterface
+	name string
+}
+
+func (sdk *factsContainer) GetContainerInfo(context.Context, string) (dockerTypes.GetContainerInfoResult, error) {
+	return dockerTypes.GetContainerInfoResult{Name: "/" + sdk.name, Lifecycle: dockerTypes.LifecycleRunning}, nil
+}
+
+type modelAddress netip.AddrPort
+
+func (address modelAddress) ModelAddress(context.Context, string) (netip.AddrPort, error) {
+	return netip.AddrPort(address), nil
+}
+
+// The facts as a model's container serves them (CathEF-CLIP 1.0.8, its texts
+// shortened), read by the client the application uses: the rule is beside the
+// languages, not in them.
+func TestTheRuleIsReadFromTheFactsAsAContainerServesThem(t *testing.T) {
+	const texts = `"en":{"Summary":{"Model_Developer":"x"},"Uses_and_directions":{"Intended_use":"x"}},"automaticRunLabels":["DIAGNOSTIC"],"qc":{"version":"1.0.0","requiredViews":["Left Coronary"],"modalities":["XA"]}`
+	for name, test := range map[string]struct {
+		data  string
+		state partialExamRuleState
+	}{
+		"CathEF-CLIP 1.0.8":     {`{` + texts + `,"input_requirements":{"partial_exam":{"minimum_series":2,"eligible_views":["Left Coronary"]}}}`, partialExamRuleKnown},
+		"no requirements":       {`{` + texts + `}`, partialExamRuleNone},
+		"a rule not understood": {`{` + texts + `,"input_requirements":{"partial_exam":{"minimum":2}}}`, partialExamRuleUnknown},
+		"not an object":         {`{` + texts + `,"input_requirements":[2]}`, partialExamRuleUnknown},
+		"not a facts document":  {`{}`, partialExamRuleUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				require.Equal(t, "/api/inference/model-facts", request.URL.Path)
+				_, _ = response.Write([]byte(`{"success":true,"message":"Model facts retrieved successfully","data":` + test.data + `}`))
+			}))
+			defer server.Close()
+			t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
+			t.Setenv("PARTIAL_EXAM_ENABLED", "true")
+			partialExamRules.Clear()
+			defer partialExamRules.Clear()
+			store := &fakePartialRuns{rules: map[string][2]string{}}
+			client := &dockerinference.DockerInferenceAPI{Addresses: modelAddress(netip.MustParseAddrPort(server.Listener.Addr().String()))}
+			service := &InferenceCommandService{PartialExamRuns: store, DockerSDKInterface: &factsContainer{name: "cathef-clip"}, DockerInferenceAPIInterface: client}
+
+			require.Equal(t, test.state, service.modelPartialExamRule(context.Background(), "container-facts", "1.0.8"))
+
+			// Known again from what was kept, once the container sleeps.
+			partialExamRules.Clear()
+			if test.data != "{}" {
+				service.DockerSDKInterface = nil
+				require.Equal(t, test.state, service.modelPartialExamRule(context.Background(), "container-facts", "1.0.8"))
+			}
+			if test.state == partialExamRuleKnown {
+				facts, err := client.GetModelFacts(context.Background(), "cathef-clip")
+				require.NoError(t, err)
+				rule := parsePartialExamRule(map[string]interface{}{"input_requirements": facts.InputRequirements})
+				require.Equal(t, &partialExamRule{MinimumSeries: 2, EligibleViews: []string{"Left Coronary"}}, rule)
+				encoded, err := json.Marshal(facts)
+				require.NoError(t, err)
+				require.NotContains(t, string(encoded), "minimum_series", "the public model-facts answer is unchanged")
+			}
+		})
+	}
 }

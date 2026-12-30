@@ -138,6 +138,8 @@ type retriedExecution struct {
 	RunID      *string                                        `db:"run_id"`
 	RunNumber  int                                            `db:"run_number"`
 	RunTrigger *entity.InferenceIngestionProcessingRunTrigger `db:"run_trigger"`
+	// OnAPart: it was sent on a part of its exam (exam_coverage_sql.go).
+	OnAPart bool `db:"on_a_part"`
 }
 
 // selectRetriedExecution returns the skipped execution the job runs again, or
@@ -146,7 +148,8 @@ func selectRetriedExecution(ctx context.Context, tx *sqlx.Tx, data types.OpenSki
 	var retried retriedExecution
 	err := tx.GetContext(ctx, &retried, `
 		SELECT jobs.model_name, jobs.status,
-			runs.id AS run_id, COALESCE(runs.run_number, 0) AS run_number, runs.run_trigger
+			runs.id AS run_id, COALESCE(runs.run_number, 0) AS run_number, runs.run_trigger,
+			COALESCE(`+provisionalExecutionSQL("runs", "jobs")+`, FALSE) AS on_a_part
 		FROM ingestion_processing_jobs jobs
 		LEFT JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
 		WHERE jobs.candidate_id = $1 AND jobs.tenant_id = $2 AND jobs.study_service_job_id = $3
@@ -167,6 +170,10 @@ func selectRetriedExecution(ctx context.Context, tx *sqlx.Tx, data types.OpenSki
 		}, nil
 	case retried.Status != entity.InferenceIngestionProcessingJobStatusSkipped:
 		return ignored("the retried execution is " + string(retried.Status))
+	case retried.OnAPart:
+		// The run opened here says nothing of the exam, and so reads as one
+		// on the whole of it: never for a job on a part of it.
+		return ignored("the retried execution is on a part of the exam")
 	}
 
 	// The new run gets the highest run number of the study, and so becomes its
@@ -178,6 +185,9 @@ func selectRetriedExecution(ctx context.Context, tx *sqlx.Tx, data types.OpenSki
 		SELECT EXISTS (
 			SELECT 1 FROM ingestion_processing_runs runs
 			WHERE runs.tenant_id = $1 AND runs.study_instance_uid = $2 AND runs.run_number > $3
+			  AND NOT EXISTS (
+			    SELECT 1 FROM ingestion_processing_jobs part
+			    WHERE part.processing_run_id = runs.id AND `+provisionalExecutionSQL("runs", "part")+`)
 			  AND ((runs.id NOT LIKE 'skip-retry-%' AND ($4::timestamptz IS NULL OR runs.created_at >= $4::timestamptz))
 			    OR EXISTS (
 			      SELECT 1 FROM ingestion_processing_jobs jobs
