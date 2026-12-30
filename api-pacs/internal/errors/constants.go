@@ -185,6 +185,8 @@ const (
 	ReportTemplateLimit string = "REPORT_TEMPLATE_LIMIT"
 	// ReportTemplateChanged refuses to save over a version the user has not seen.
 	ReportTemplateChanged string = "REPORT_TEMPLATE_CHANGED"
+	// ReportTemplateAIShare refuses to give the workspace an AI field, or another one, to a user without report_templates.manage.
+	ReportTemplateAIShare string = "REPORT_TEMPLATE_AI_SHARE"
 	// ReportElementUnknown refuses to add an element the registry does not have.
 	ReportElementUnknown string = "REPORT_ELEMENT_UNKNOWN"
 	// ReportElementsUnavailable is returned when study-service cannot answer for the report elements.

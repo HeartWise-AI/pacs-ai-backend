@@ -481,7 +481,8 @@ func (k *kernel) RegisterReportTemplateController() *reportTemplateREST.ReportTe
 	// Without the token nothing is sent: the facts of an exam never leave unauthenticated.
 	chatURL, chatToken := strings.TrimSpace(os.Getenv("ORCHESTRATOR_API_URL")), strings.TrimSpace(os.Getenv("CHAT_FEEDBACK_SERVICE_TOKEN"))
 	if chatURL != "" && chatToken != "" && reportTemplateEntity.AIFieldsEnabled() {
-		client := orchestratorService.NewOrchestratorClient(chatToken, &http.Client{Timeout: 45 * time.Second})
+		// The chat backend answers within 45 s, two calls of the model included.
+		client := orchestratorService.NewOrchestratorClient(chatToken, &http.Client{Timeout: 52 * time.Second})
 		// A POST that is redirected would be repeated elsewhere, or as a GET.
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		service.Fields = &reportTemplateService.ChatFieldWriter{BaseURL: chatURL, Client: client}

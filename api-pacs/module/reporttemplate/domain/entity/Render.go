@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"encoding/json"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,10 @@ type Fact struct {
 	ResolvedFrom  string      `json:"resolvedFrom"`
 	DerivedFrom   []string    `json:"derivedFrom"`
 	Rule          *Text       `json:"rule"`
+	// Value and Details are read for AI fields only (degrees of the vessels, number of
+	// diseased vessels): the report prints the sentence.
+	Value   json.RawMessage `json:"value"`
+	Details json.RawMessage `json:"details"`
 }
 
 // FactSource is the run an element was read from.

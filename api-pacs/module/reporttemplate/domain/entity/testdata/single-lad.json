@@ -15,7 +15,7 @@
    "kind": "sentence",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": {"severity": "not_flagged", "toVerify": false, "segments": [{"segment": "left_main", "percent": 0, "severity": "not_flagged", "toVerify": false}]},
    "sentence": {
     "fr": "Tronc commun : pas de maladie significative.",
     "en": "Left main: no significant disease."
@@ -50,7 +50,7 @@
    "kind": "sentence",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": {"severity": "severe", "toVerify": false, "segments": [{"segment": "prox_lad", "percent": 20, "severity": "mild", "toVerify": false}, {"segment": "mid_lad", "percent": 85, "severity": "severe", "toVerify": false}, {"segment": "dist_lad", "percent": 0, "severity": "not_flagged", "toVerify": false}]},
    "sentence": {
     "fr": "IVA : IVA moyenne sévère ~85 % ; atteinte légère ailleurs.",
     "en": "LAD: mid LAD severe ~85%; mild disease elsewhere."
@@ -85,7 +85,7 @@
    "kind": "sentence",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": {"severity": "not_flagged", "toVerify": false, "segments": [{"segment": "prox_lcx", "percent": 0, "severity": "not_flagged", "toVerify": false}, {"segment": "mid_lcx", "percent": 0, "severity": "not_flagged", "toVerify": false}, {"segment": "om1", "percent": 0, "severity": "not_flagged", "toVerify": false}]},
    "sentence": {
     "fr": "Cx : pas de maladie significative.",
     "en": "LCx: no significant disease."
@@ -120,7 +120,7 @@
    "kind": "sentence",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": {"severity": "mild", "toVerify": false, "segments": [{"segment": "prox_rca", "percent": 20, "severity": "mild", "toVerify": false}, {"segment": "mid_rca", "percent": 0, "severity": "not_flagged", "toVerify": false}, {"segment": "dist_rca", "percent": 0, "severity": "not_flagged", "toVerify": false}]},
    "sentence": {
     "fr": "CD : atteinte légère, sans sténose significative.",
     "en": "RCA: mild disease, no significant stenosis."
@@ -327,7 +327,7 @@
    "kind": "number",
    "unit": null,
    "state": "assessed",
-   "value": null,
+   "value": 1,
    "sentence": {
     "fr": "Maladie coronarienne d'un vaisseau (IVA).",
     "en": "Single-vessel coronary artery disease (LAD)."

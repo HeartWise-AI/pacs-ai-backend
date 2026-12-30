@@ -2,10 +2,14 @@ package service
 
 import (
 	"context"
+	"errors"
+	"log"
 	"strings"
 
+	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
+	"api-pacs/module/inference/infrastructure/service/types"
 )
 
 // ExamCoverageRecordReader reads what the executions of an exam were sent
@@ -61,4 +65,49 @@ func (records examCoverageRecords) with(recorded *entity.ExamCoverage, execution
 		return recorded
 	}
 	return entity.StrictestExamCoverage(recorded, entity.RecordedExamCoverage(trimmedPointerValue(execution.ProcessingRunID), execution.ExamCoverage))
+}
+
+// ProvisionalResults are, of these study-service jobs of one exam, those whose result was
+// read on a part of the exam: by api-pacs's own record or by what study-service says of
+// the job, the stricter of the two, as the results of the viewer. The caller has checked
+// that the user may read the exam. An error answers nothing: a result is not taken for
+// final because its record could not be read.
+func (service *InferenceQueryService) ProvisionalResults(ctx context.Context, tenantID, studyInstanceUID string, jobIDs []string) (map[string]bool, error) {
+	tenantID, studyInstanceUID = strings.TrimSpace(tenantID), strings.TrimSpace(studyInstanceUID)
+	if tenantID == "" || studyInstanceUID == "" {
+		return nil, errors.New(apiError.InvalidPayload)
+	}
+	if service.StudyResultsProvider == nil {
+		return nil, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	records, err := service.examCoverageRecords(ctx, tenantID, studyInstanceUID)
+	if err != nil {
+		log.Printf("[Report templates] exam coverage records failed tenant_id=%s err=%v", tenantID, err)
+		return nil, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	latest, _, err := service.StudyResultsProvider.GetLatestStudyResults(ctx, tenantID, studyInstanceUID, "", "", types.AllRunPhases)
+	if err != nil {
+		log.Printf("[Report templates] study-service latest-results failed tenant_id=%s err=%v", tenantID, err)
+		return nil, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	shown := map[string]*entity.ExamCoverage{}
+	hear := func(result types.StudyServiceLatestResult) {
+		job := strings.TrimSpace(result.JobID)
+		recorded := entity.StrictestExamCoverage(shown[job], records.of(job, trimmedPointerValue(result.ProcessingExecutionID), trimmedPointerValue(result.ProcessingRunID)))
+		shown[job] = entity.ShownExamCoverage(recorded, result.SaidExamCoverage())
+	}
+	for _, result := range latest.Results {
+		hear(result)
+		for _, run := range result.Runs {
+			hear(run)
+		}
+	}
+	provisional := map[string]bool{}
+	for _, id := range jobIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && entity.StrictestExamCoverage(shown[id], records.of(id, "", "")).IsProvisional() {
+			provisional[id] = true
+		}
+	}
+	return provisional, nil
 }

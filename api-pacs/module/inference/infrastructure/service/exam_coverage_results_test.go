@@ -473,3 +473,47 @@ func TestStoredProvisionalExecutionsStayProvisionalOnThePredictionsPageWhateverT
 		})
 	}
 }
+
+// The AI field of a report says that a result is provisional: by the record of the
+// execution or by what study-service says of the job, and never by silence of a reader.
+func TestTheProvisionalResultsAmongTheRunsOfAReport(t *testing.T) {
+	ctx, jobs := context.Background(), []string{"job-1", " job-early ", "job-unknown", ""}
+	service, provider, _ := coverageResults(t, false)
+	records := &coverageRecordsFake{rows: []repositoryTypes.ExecutionExamCoverage{
+		{StudyServiceJobID: "job-early", ExecutionID: "execution-early", ExamCoverage: partialCoverage(4, 6, "early")},
+		{StudyServiceJobID: "job-1", ExecutionID: "execution-1", ExamCoverage: &wholeCovered},
+	}}
+	service.ExamCoverageRecords = records
+	provisional, err := service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"job-early": true}, provisional)
+	require.Equal(t, "tenant-a 1.2.3", records.asked)
+
+	// study-service says it of a job whose record says nothing.
+	records.rows = nil
+	provider.results.Results[0].ExamCoverage = &entity.ExamCoverageWire{Kind: "partial", Reason: "viewer"}
+	provider.results.Results[0].ProcessingRunID = nil
+	for index := range provider.results.Results[0].Runs {
+		provider.results.Results[0].Runs[index].ProcessingRunID = nil
+	}
+	provisional, err = service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
+	require.NoError(t, err)
+	require.Equal(t, map[string]bool{"job-1": true}, provisional)
+
+	records.err = errors.New("no database")
+	_, err = service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
+	require.EqualError(t, err, apiError.InferenceResultServiceUnavailable)
+	_, err = service.ProvisionalResults(ctx, " ", "1.2.3", jobs)
+	require.EqualError(t, err, apiError.InvalidPayload)
+}
+
+type coverageRecordsFake struct {
+	rows  []repositoryTypes.ExecutionExamCoverage
+	err   error
+	asked string
+}
+
+func (fake *coverageRecordsFake) ListStudyExamCoverage(_ context.Context, tenantID, studyInstanceUID string) ([]repositoryTypes.ExecutionExamCoverage, error) {
+	fake.asked = tenantID + " " + studyInstanceUID
+	return fake.rows, fake.err
+}

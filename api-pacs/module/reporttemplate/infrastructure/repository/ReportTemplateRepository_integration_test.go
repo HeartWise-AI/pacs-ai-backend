@@ -208,6 +208,26 @@ func TestVersionsAreKeptAndAStaleSaveIsRefused(t *testing.T) {
 	require.Zero(t, left)
 }
 
+// Whether a template with an AI field may be changed or shared is decided on what was read: a change
+// of it between that decision and the write is refused under the lock.
+func TestAChangeDecidedOnAnotherStateIsRefused(t *testing.T) {
+	ctx := context.Background()
+	repository, _ := newRepository(t)
+	private, err := repository.Create(ctx, "t1", row("a", ".etat"), logged("t1", "a", medlog.TemplateCreated))
+	require.NoError(t, err)
+	shared, err := repository.SetShared(ctx, "t1", private, true, logged("t1", "a", medlog.TemplateShared))
+	require.NoError(t, err)
+	_, err = repository.Update(ctx, "t1", private, 1, logged("t1", "a", medlog.TemplateUpdated))
+	require.EqualError(t, err, apiError.ReportTemplateChanged, "it was shared meanwhile")
+	next, err := repository.Update(ctx, "t1", shared, 1, logged("t1", "a", medlog.TemplateUpdated))
+	require.NoError(t, err)
+	require.True(t, next.Shared)
+	_, err = repository.SetShared(ctx, "t1", shared, false, logged("t1", "a", medlog.TemplateUnshared))
+	require.NoError(t, err, "to stop sharing never waits for the last version")
+	_, err = repository.SetShared(ctx, "t1", shared, true, logged("t1", "a", medlog.TemplateShared))
+	require.EqualError(t, err, apiError.ReportTemplateChanged, "another version was saved meanwhile")
+}
+
 func TestAChangeAndItsEventAreKeptTogether(t *testing.T) {
 	ctx := context.Background()
 	repository, db := newRepository(t)
