@@ -141,15 +141,20 @@ class VerifyModelTests(unittest.TestCase):
                 self.assertIn("replaced by Missing", VERIFY.validate_manifest(models_root / "Old"))
 
     def test_the_deprecated_models_of_the_repository(self):
-        """CathEF (CATH-EF) is deprecated in favour of CathEF-CLIP (owner, 2026-12-29); no other model is."""
+        """The owner's decisions of 2026-12-29 (CathEF) and 2026-12-30 (CardioSyntax, DeepCoro_CLIP_generic); no other model is."""
         models = REPOSITORY_ROOT / "inference-models"
-        self.assertEqual(["CathEF"], [name for name, deprecated in VERIFY.model_names(models).items() if deprecated])
-        detail = VERIFY.validate_manifest(models / "CATH-EF")
-        self.assertIn("DEPRECATED since 2026-12-29, replaced by CathEF-CLIP", detail)
-        self.assertNotIn("DEPRECATED", VERIFY.validate_manifest(models / "CathEF-CLIP"))
-        readme = (models / "CATH-EF" / "README.md").read_text(encoding="utf-8")
-        self.assertTrue(readme.startswith("> **Deprecated since 2026-12-29: use [CathEF-CLIP]"))
-        self.assertIn("| CathEF (`CATH-EF`) | 2026-12-29 | CathEF-CLIP |", (models / "README.md").read_text(encoding="utf-8"))
+        expected = {"CathEF": ("CATH-EF", "2026-12-29", "CathEF-CLIP"),
+                    "CardioSyntax": ("DeepCoro_CLIP/cardio_syntax", "2026-12-30", "DeepCORO-SYNTAX"),
+                    "DeepCoro_CLIP_generic": ("DeepCoro_CLIP/generic", "2026-12-30", "DeepCORO-JEPA")}
+        self.assertEqual(set(expected), {name for name, deprecated in VERIFY.model_names(models).items() if deprecated})
+        table = (models / "README.md").read_text(encoding="utf-8")
+        for name, (folder, since, new) in expected.items():
+            with self.subTest(name):
+                self.assertIn(f"DEPRECATED since {since}, replaced by {new}", VERIFY.validate_manifest(models / folder))
+                self.assertNotIn("DEPRECATED", VERIFY.validate_manifest(models / new))
+                readme = (models / folder / "README.md").read_text(encoding="utf-8")
+                self.assertTrue(readme.startswith(f"> **Deprecated since {since}: use [{new}]"))
+                self.assertIn(f"| {name} (`{folder}`) | {since} | {new} |", table)
 
     def test_manifest_contract_rejects_invalid_concurrency(self):
         manifest = self.valid_manifest()

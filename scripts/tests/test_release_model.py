@@ -368,6 +368,14 @@ class ReleaseModelTests(unittest.TestCase):
         clean.assert_not_called()
         run.assert_not_called()
 
+    def test_cardiosyntax_and_deepcoro_clip_generic_are_deprecated_and_their_neighbours_are_not(self):
+        models = RELEASE.REPOSITORY_ROOT / "inference-models"
+        for folder, new in (("cardio_syntax", "DeepCORO-SYNTAX"), ("generic", "DeepCORO-JEPA")):
+            with self.assertRaisesRegex(RELEASE.ReleaseError, f"is deprecated since 2026-12-30, replaced by {new}"):
+                RELEASE.refuse_deprecated_model(models / "DeepCoro_CLIP" / folder)
+        for current in ("DeepCORO-SYNTAX", "DeepCORO-JEPA", "CathEF-CLIP", "DeepRV-CLIP"):
+            self.assertIsNone(RELEASE.refuse_deprecated_model(models / current))
+
     def test_the_legacy_cathef_is_deprecated_and_cathef_clip_is_not(self):
         models = RELEASE.REPOSITORY_ROOT / "inference-models"
         with self.assertRaisesRegex(RELEASE.ReleaseError, "CathEF is deprecated since 2026-12-29, replaced by CathEF-CLIP"):

@@ -61,7 +61,7 @@ class ModelDeprecationTests(unittest.TestCase):
         self.assertEqual("CathEF-CLIP", model_deprecation.deprecation_of(models / "CATH-EF")["replacedBy"])
         deprecated = [path.parent.parent.name for path in sorted(models.glob("**/data/model_info.json"))
                       if model_deprecation.deprecation_of(path) is not None]
-        self.assertEqual(["CATH-EF"], deprecated)
+        self.assertEqual(["CATH-EF", "cardio_syntax", "generic"], deprecated)
 
     def test_every_tool_reads_the_entry_through_this_module(self):
         """No second implementation: the shell script, the workflow and the Python tools call it."""

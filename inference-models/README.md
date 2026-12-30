@@ -188,6 +188,8 @@ top of the model's README.
 | Deprecated | Since | Use instead |
 |---|---|---|
 | CathEF (`CATH-EF`) | 2026-12-29 | CathEF-CLIP |
+| CardioSyntax (`DeepCoro_CLIP/cardio_syntax`) | 2026-12-30 | DeepCORO-SYNTAX |
+| DeepCoro_CLIP_generic (`DeepCoro_CLIP/generic`) | 2026-12-30 | DeepCORO-JEPA |
 
 ## Before you ship a model image
 

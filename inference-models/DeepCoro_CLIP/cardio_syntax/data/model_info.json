@@ -5,6 +5,11 @@
   "stage": "ai_inference",
   "modality": "Angiogram",
   "version": "1.1.4",
+  "deprecated": {
+    "since": "2026-12-30",
+    "replacedBy": "DeepCORO-SYNTAX",
+    "reason": "Replaced by DeepCORO-SYNTAX; stored CardioSyntax results remain readable."
+  },
   "provenance": {
     "sourceRepository": "HeartWise-AI/pacs-ai-backend",
     "sourceRevision": null,
