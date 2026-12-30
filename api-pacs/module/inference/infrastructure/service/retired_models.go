@@ -18,18 +18,14 @@ import (
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 )
 
-// Models the site retired: RETIRED_MODELS, a comma-separated list of model
-// names (model-info modelName), each with its replacement when it has one:
-//
-//	RETIRED_MODELS=CardioSyntax=DeepCORO-SYNTAX,DeepCoro_CLIP_generic=DeepCORO-JEPA
-//
-// Empty, the default, retires nothing. It is read on every call. A retired
-// model is not offered (available-models list), not woken, and gets no new
-// run by any road; its ingestion job, even running, does nothing; its stored
-// results stay readable. study-service and the chat read the same setting and
-// are switched with this service. A job study-service accepted before ends as
-// it would have (refuseRetiredPreparedRun).
-const retiredModelsVariable = "RETIRED_MODELS"
+// The models the site retired (entity.RetiredModels, setting RETIRED_MODELS).
+// A retired model is not offered (available-models list), not woken, and gets
+// no new run by any road; its ingestion job, even running, does nothing; its
+// stored results stay readable, unless it is hidden: then they are shown
+// nowhere. study-service and the chat read the same setting and are switched
+// with this service. A job study-service accepted before ends as it would have
+// (refuseRetiredPreparedRun).
+const retiredModelsVariable = entity.RetiredModelsVariable
 
 const retiredModelSkipMessage = "The model has been retired at this site"
 
@@ -53,15 +49,8 @@ func (err *ModelRetiredError) Message() string {
 // name is compared as it is written, whatever its case: a former name on the
 // list does not retire the model that was renamed.
 func RetiredModel(modelName string) *ModelRetiredError {
-	setting := os.Getenv(retiredModelsVariable)
-	if strings.TrimSpace(setting) == "" || strings.TrimSpace(modelName) == "" {
-		return nil
-	}
-	for _, item := range strings.Split(setting, ",") {
-		name, replacement, _ := strings.Cut(item, "=")
-		if strings.TrimSpace(name) != "" && strings.EqualFold(strings.TrimSpace(name), strings.TrimSpace(modelName)) {
-			return &ModelRetiredError{Replacement: strings.TrimSpace(replacement)}
-		}
+	if retired := entity.FindRetiredModel(modelName); retired != nil {
+		return &ModelRetiredError{Replacement: retired.Replacement}
 	}
 	return nil
 }

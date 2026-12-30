@@ -428,6 +428,10 @@ type WorklistStudyStatus struct {
 	// ExamCoverage is what the result shown was made on; nil: no result,
 	// or one made with runs on a partial exam off.
 	ExamCoverage *entity.ExamCoverage `db:"exam_coverage"`
+	// HiddenModels counts the executions of the run left out of the counts
+	// (hidden_models_sql.go); RunUserCancelled is then also read.
+	HiddenModels     int  `db:"hidden_models"`
+	RunUserCancelled bool `db:"run_user_cancelled"`
 }
 
 // WorklistStudyStatusPage carries limit+1 pagination information without a

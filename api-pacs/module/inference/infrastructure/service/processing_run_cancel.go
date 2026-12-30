@@ -173,6 +173,9 @@ func processingRunCancelResult(
 	if run.Phase != entity.InferenceIngestionProcessingRunPhaseTerminal && !cancelled {
 		return types.ProcessingRunDetail{}, errors.New(apiError.ProcessingRunNotCancellable)
 	}
+	if shownRun, shown, ok := entity.WithoutHiddenModels(run, executions); ok && len(shown) != len(executions) {
+		detail = buildProcessingRunDetail(shownRun, shown)
+	}
 	return detail, nil
 }
 

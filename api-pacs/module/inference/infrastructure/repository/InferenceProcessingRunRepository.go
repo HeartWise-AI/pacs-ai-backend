@@ -1047,12 +1047,20 @@ func (repository *InferenceProcessingRunRepository) SelectLatestProcessingRun(ct
 // ListProcessingRunHistory returns tenant-scoped runs ordered newest first.
 func (repository *InferenceProcessingRunRepository) ListProcessingRunHistory(ctx context.Context, data types.ListInferenceIngestionProcessingRuns) ([]entity.InferenceIngestionProcessingRun, error) {
 	runs := make([]entity.InferenceIngestionProcessingRun, 0)
+	var arguments interface{} = data
+	args := map[string]interface{}{
+		"tenant_id": data.TenantID, "study_instance_uid": data.StudyInstanceUID, "limit": data.Limit, "offset": data.Offset,
+	}
+	hiddenRuns := hiddenRunsFilter("ingestion_processing_runs", args)
+	if hiddenRuns != "" {
+		arguments = args
+	}
 	err := repository.PostgresSQLDBHandlerInterface.Query(`
 		SELECT * FROM ingestion_processing_runs
 		WHERE tenant_id = :tenant_id AND study_instance_uid = :study_instance_uid
-		`+diagnosticRunsOnly+`
+		`+diagnosticRunsOnly+hiddenRuns+`
 		ORDER BY run_number DESC LIMIT :limit OFFSET :offset
-	`, data, &runs)
+	`, arguments, &runs)
 	return runs, processingRunError(err)
 }
 

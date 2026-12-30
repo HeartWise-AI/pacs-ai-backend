@@ -435,6 +435,7 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 	for _, result := range latest.Results {
 		status := strings.TrimSpace(result.Status)
 		if strings.TrimSpace(result.JobID) == "" || strings.TrimSpace(result.ModelName) == "" ||
+			entity.ModelIsHidden(result.ModelName) ||
 			(status != "" && !strings.EqualFold(status, studyServiceStatusCompleted)) {
 			continue
 		}
@@ -641,7 +642,7 @@ func (service *InferenceQueryService) GetStudyJobReport(ctx context.Context, dat
 	}
 	if !found || strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != studyInstanceUID ||
-		trimmedPointerValue(job.TenantID) != tenantID {
+		trimmedPointerValue(job.TenantID) != tenantID || entity.ModelIsHidden(job.ModelName) {
 		return types.ModelReport{}, errors.New(apiError.MissingRecord)
 	}
 	directory := service.newRequestModelDirectory(tenantID)
@@ -680,7 +681,7 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 	}
 	if !found || strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != studyInstanceUID ||
-		trimmedPointerValue(job.TenantID) != tenantID {
+		trimmedPointerValue(job.TenantID) != tenantID || entity.ModelIsHidden(job.ModelName) {
 		return types.StudyJobResult{}, errors.New(apiError.MissingRecord)
 	}
 	if err := service.authorizeResultModel(ctx, tenantID, job.ModelName, trimmedPointerValue(job.ModelVersion), data.AllowModel); err != nil {
