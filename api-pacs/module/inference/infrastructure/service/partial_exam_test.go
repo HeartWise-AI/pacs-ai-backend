@@ -2219,3 +2219,30 @@ func TestTheRuleIsReadFromTheFactsAsAContainerServesThem(t *testing.T) {
 		})
 	}
 }
+
+// A run on the whole exam is born with a coverage that is not known yet: it is
+// said of none that waits or ended unsent, or each would read as provisional.
+func TestAnUnsentRunIsNotSaidProvisional(t *testing.T) {
+	unknown, part := entity.UnknownExamCoverage(), &entity.ExamCoverage{Kind: "partial", Reason: "viewer"}
+	job := "job-1"
+	for name, testCase := range map[string]struct {
+		runID    string
+		status   entity.InferenceIngestionProcessingJobStatus
+		job      *string
+		coverage *entity.ExamCoverage
+		said     bool
+	}{
+		"waits":                     {"run-1", entity.InferenceIngestionProcessingJobStatusPending, nil, unknown, false},
+		"cancelled unsent":          {"run-1", entity.InferenceIngestionProcessingJobStatusCancelled, nil, unknown, false},
+		"failed after it was sent":  {"run-1", entity.InferenceIngestionProcessingJobStatusFailed, &job, unknown, true},
+		"completed":                 {"run-1", entity.InferenceIngestionProcessingJobStatusCompleted, nil, unknown, true},
+		"on a part, waits":          {"run-1", entity.InferenceIngestionProcessingJobStatusPending, nil, part, true},
+		"an early automatic, waits": {"partial-exam-1", entity.InferenceIngestionProcessingJobStatusPending, nil, unknown, true},
+	} {
+		coverage := sentExamCoverage(testCase.runID, entity.InferenceIngestionProcessingJob{
+			Status: testCase.status, StudyServiceJobID: testCase.job, ExamCoverage: testCase.coverage,
+		})
+		require.Equal(t, testCase.said, coverage.IsProvisional(), name)
+	}
+	require.Nil(t, sentExamCoverage("run-1", entity.InferenceIngestionProcessingJob{Status: entity.InferenceIngestionProcessingJobStatusCompleted}))
+}

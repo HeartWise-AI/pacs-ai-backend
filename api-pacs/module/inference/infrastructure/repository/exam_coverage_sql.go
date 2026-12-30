@@ -37,3 +37,19 @@ func shownExecutionOrderSQL(run, job string) string {
 		(` + provisional + ` AND CAST(` + job + `.status AS text) = 'completed') DESC,
 		` + run + `.run_number DESC, ` + job + `.created_at DESC, ` + job + `.id DESC`
 }
+
+// hasMoreThanProvisionalSQL is TRUE for an exam (study, a column) with an
+// execution on the whole exam, also a failed or skipped one. While one on a
+// part of the exam has a result, an execution on the whole exam counts only
+// once it has ended: until then the exam has a provisional result only.
+// jobFilters narrows the executions (alias j).
+func hasMoreThanProvisionalSQL(study, jobFilters string) string {
+	executions := `SELECT 1 FROM ingestion_processing_runs r
+			JOIN ingestion_processing_jobs j ON j.processing_run_id = r.id AND j.tenant_id = :tenant_id
+				AND j.procedure_phase = 'diagnostic'
+			WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = ` + study + jobFilters + ` AND `
+	provisional := provisionalExecutionSQL("r", "j")
+	return `(EXISTS (` + executions + `NOT ` + provisional + ` AND CAST(j.status AS text) NOT IN ('pending', 'queued', 'running'))
+		OR (EXISTS (` + executions + `NOT ` + provisional + `)
+			AND NOT EXISTS (` + executions + provisional + ` AND CAST(j.status AS text) = 'completed')))`
+}

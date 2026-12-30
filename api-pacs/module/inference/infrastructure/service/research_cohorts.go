@@ -373,6 +373,7 @@ func (service *ResearchCohortService) resolveCohortStudies(ctx context.Context, 
 	if row.Kind == repositoryTypes.ResearchCohortKindStudies {
 		query.exams.RestrictToStudies, query.exams.StudyInstanceUIDs = true, listed
 	}
+	query.exams.LeaveOutProvisional = true
 	studies := []string{}
 	for {
 		page, err := service.Predictions.Repository.ListPredictionExams(ctx, query.exams)

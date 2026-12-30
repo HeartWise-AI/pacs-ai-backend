@@ -1025,6 +1025,17 @@ func onAPartOfTheExam(run entity.InferenceIngestionProcessingRun, execution enti
 	return coverage.IsProvisional() && !(coverage.IsUnknown() && neverSent(execution.Status, execution.StudyServiceJobID))
 }
 
+// sentExamCoverage is the coverage to say of a stored execution
+// (entity.RecordedExamCoverage): nothing for one on the whole exam that waits
+// or ended without having been sent, whose coverage was never known.
+func sentExamCoverage(runID string, execution entity.InferenceIngestionProcessingJob) *entity.ExamCoverage {
+	coverage := entity.RecordedExamCoverage(runID, execution.ExamCoverage)
+	if !entity.IsPartialExamRunID(runID) && coverage.IsUnknown() && neverSent(execution.Status, execution.StudyServiceJobID) {
+		return nil
+	}
+	return coverage
+}
+
 // neverSent reports whether an execution with the coverage it was born with
 // was not sent: it waits, or it ended without a job (provisionalExecutionSQL).
 func neverSent(status entity.InferenceIngestionProcessingJobStatus, studyServiceJobID *string) bool {

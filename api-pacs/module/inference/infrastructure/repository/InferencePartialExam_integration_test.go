@@ -51,6 +51,7 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 	predictions := InferencePredictionsRepository{PostgresSQLDBHandlerInterface: handler}
 
 	const tenant, study, otherStudy = "partial-tenant", "1.2.826.0.1.3680043.8.498.999900010001", "1.2.826.0.1.3680043.8.498.999900010002"
+	const provisionalStudy = "1.2.826.0.1.3680043.8.498.999900010003"
 	cleanup := func() {
 		for _, statement := range []string{
 			`DELETE FROM ingestion_partial_exam_progress WHERE tenant_id = $1`,
@@ -78,7 +79,7 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 			ARRAY['XA'], 1, 60, 3, $2, $3, 'RUNNING', $2, $2)
 	`, tenant, now, now.Add(time.Hour))
 	require.NoError(t, err)
-	for id, uid := range map[string]string{"partial-cand": study, "partial-cand-2": otherStudy} {
+	for id, uid := range map[string]string{"partial-cand": study, "partial-cand-2": otherStudy, "partial-cand-3": provisionalStudy} {
 		_, err = database.Exec(`
 			INSERT INTO ingestion_candidates (
 				id, tenant_id, ingestion_job_id, study_instance_uid, first_seen_at, last_seen_at,
@@ -381,6 +382,36 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, wholeStands)
 	}
+
+	// Research cohorts and the JSON Lines export leave out an exam while its
+	// only result was made on a part of it: also when its run on the whole
+	// exam waits, no longer once that one has ended, whatever it gave.
+	research := func(model string) []string {
+		page, err := predictions.ListPredictionExams(ctx, types.ListPredictionExams{
+			TenantID: tenant, Scope: types.PredictionsScopeAll, ModelName: model, LeaveOutProvisional: true, Limit: 10,
+		})
+		require.NoError(t, err)
+		uids := []string{}
+		for _, exam := range page.Exams {
+			require.Equal(t, len(page.Exams), exam.Total, "the count is of these exams")
+			uids = append(uids, exam.StudyInstanceUID)
+		}
+		return uids
+	}
+	_, err = plan("partial-research-viewer", provisionalStudy, "partial-cand-3", entity.InferenceIngestionProcessingRunTriggerViewerRequest, partial(4, "viewer"))
+	require.NoError(t, err)
+	endRun("partial-research-viewer", "completed", "", "SUCCESS")
+	require.Contains(t, examsWith(types.PredictionsExamStatusAny), provisionalStudy, "the page shows it, marked")
+	require.ElementsMatch(t, []string{study, otherStudy}, research(""))
+	_, err = plan("partial-research-whole", provisionalStudy, "partial-cand-3", entity.InferenceIngestionProcessingRunTriggerAuto, entity.UnknownExamCoverage())
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{study, otherStudy}, research(""), "the run on the whole exam waits")
+	_, err = repository.TakeExecutionExamCoverage(ctx, tenant, "partial-research-whole", "partial-cand-3", "ModelA", whole, true)
+	require.NoError(t, err)
+	endRun("partial-research-whole", "completed", "", "SUCCESS")
+	require.ElementsMatch(t, []string{study, otherStudy, provisionalStudy}, research(""))
+	require.ElementsMatch(t, []string{study, otherStudy, provisionalStudy}, research("ModelA"))
+	require.Empty(t, research("ModelB"))
 
 	// The count of returned reports leaves out the provisional results.
 	counted, err := predictions.CountReturnedReports(ctx, types.CountReturnedReports{TenantID: tenant, From: now.Add(-time.Hour), To: now.Add(time.Hour)})

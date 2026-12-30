@@ -214,6 +214,10 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 		args["search_pattern"] = "%" + escapeLikePattern(search) + "%"
 	}
 
+	if data.LeaveOutProvisional {
+		pageFilters += ` AND ` + hasMoreThanProvisionalSQL("exams.study_instance_uid", latestFilters)
+	}
+
 	query := `
 		WITH exam_keys AS (` + examKeys + `
 		),
@@ -429,6 +433,7 @@ func buildCountReturnedReportsQuery(data types.CountReturnedReports) (string, ma
 		  AND CAST(j.status AS text) = 'completed'
 		  AND j.procedure_phase = 'diagnostic'
 		  AND (j.exam_coverage IS NULL OR j.exam_coverage->>'kind' = 'whole')
+		  AND COALESCE(j.processing_run_id, '') NOT LIKE 'partial-exam-%'
 		  AND COALESCE(j.completed_at, j.started_at) >= :from
 		  AND COALESCE(j.completed_at, j.started_at) < :to
 		GROUP BY 1, 2, 3

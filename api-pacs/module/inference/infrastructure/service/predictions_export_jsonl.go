@@ -357,6 +357,7 @@ func (service *InferencePredictionsService) exportPredictionsJSONL(
 		query.exams.RestrictToStudies, query.exams.StudyInstanceUIDs = cohort.restrict, cohort.studies
 		query.runsCreatedBefore = cohort.frozenAt
 	}
+	query.exams.LeaveOutProvisional = true
 	examQuery := query.exams
 	page, err := service.Repository.ListPredictionExams(ctx, examQuery)
 	if err != nil {
