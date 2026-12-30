@@ -40,6 +40,10 @@ type HeadlineLine struct {
 	lead bool
 	// lvef: an LVEF that is reduced, with its number. function: the same without a number.
 	lvef, function bool
+	// measured is the number of an lvef line that was measured, not estimated.
+	measured Text
+	// graded: the line has the degree of the report, and its note.
+	graded bool
 }
 
 // Headline is the main result of one exam. Text is nil when nothing can be said.
@@ -221,9 +225,9 @@ func knownSyntaxClass(facts headlineFacts, id string) bool {
 
 func knownNumber(facts headlineFacts, id string) bool {
 	var number float64
-	_, printed := facts.number(id)
+	printed, found := facts.number(id)
 	_, unreadable := facts.measuredBeside(id)
-	return printed && !unreadable && facts.value(id, &number) && number > 0 && number <= 100
+	return found && possibleLVEF(printed) && !unreadable && facts.value(id, &number) && number > 0 && number <= 100
 }
 
 func knownScore(facts headlineFacts, id string) bool {
@@ -304,7 +308,11 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 			worst = line
 		}
 	}
+	lvef := headline.leadingLVEF()
 	apart, disagree := known.lvefsApart()
+	if lvef != nil && lvef.measured != (Text{}) && !apart.measured {
+		disagree = false // measured, by the report of a model only: it goes before the estimates
+	}
 	switch {
 	case disagree && apart.reduced && (worst == nil || worst.lvef || worst.function),
 		disagree && worst == nil && nothing != nil && nothing.lvef && !undecided:
@@ -313,8 +321,8 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 			headline.Level = LevelAbnormal
 		}
 	case worst != nil:
-		if worst.lvef { // the same choice as the report: see lvefSources
-			worst = headline.firstLVEF()
+		if worst.lvef {
+			worst = lvef
 		}
 		headline.Text, headline.Level, headline.ModelName = &worst.alone, LevelAbnormal, worst.Source.ModelName
 	case nothing != nil && !undecided:
@@ -323,14 +331,40 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 	return headline
 }
 
-// firstLVEF is the first reduced LVEF of the lines, which are in the order of the models.
-func (headline Headline) firstLVEF() (first *HeadlineLine) {
+// leadingLVEF is the line of a reduced LVEF that the headline takes; nil without one. A measured
+// one goes before an estimate, and the first model of the lines before the next. Among measured
+// lines, or lines of one model, it is the more severe.
+func (headline Headline) leadingLVEF() (best *HeadlineLine) {
 	for index := range headline.Lines {
-		if line := &headline.Lines[index]; line.lvef && (first == nil || line.lead && !first.lead) {
-			first = line
+		line := &headline.Lines[index]
+		if line.lvef && !headline.gradedElsewhere(*line) && (best == nil || line.before(*best)) {
+			best = line
 		}
 	}
-	return first
+	return best
+}
+
+// gradedElsewhere tells whether the report of a model gives the same measured number with its degree.
+func (headline Headline) gradedElsewhere(line HeadlineLine) bool {
+	return line.measured != Text{} && !line.graded && slices.ContainsFunc(headline.Lines, func(other HeadlineLine) bool {
+		return other.graded && other.measured == line.measured
+	})
+}
+
+// before compares two lines of an LVEF, line being the later one.
+func (line HeadlineLine) before(best HeadlineLine) bool {
+	measured := line.measured != Text{}
+	switch {
+	case measured != (best.measured != Text{}):
+		return measured
+	case line.rank != best.rank && (measured || line.Source.ModelName == best.Source.ModelName):
+		return line.rank > best.rank
+	case measured:
+		value, _ := lvefValue(line.measured)
+		lowest, _ := lvefValue(best.measured)
+		return value < lowest
+	}
+	return line.lead && !best.lead
 }
 
 // source is the run of these elements, which are of one model.
@@ -783,6 +817,22 @@ func lvefValue(number Text) (float64, bool) {
 	return value, err == nil
 }
 
+// possibleLVEF tells whether a number can be an LVEF, and is the same in the two languages.
+func possibleLVEF(number Text) bool {
+	value, read := lvefValue(number)
+	digits := percent.FindStringSubmatch(number.FR)
+	return read && value > 0 && value <= 100 && digits != nil && strings.ReplaceAll(digits[1], ",", ".") == percent.FindStringSubmatch(number.EN)[1]
+}
+
+// measuredNumber is the LVEF of echo-sr-measurements; one that is not possible is not read.
+func (facts headlineFacts) measuredNumber() (Text, bool) {
+	number, found := facts.number(measuredLVEF)
+	if !found || !possibleLVEF(number) {
+		return Text{}, false
+	}
+	return number, true
+}
+
 // measuredBeside is the measured LVEF that study-service adds to the sentence of an estimate.
 func (facts headlineFacts) measuredBeside(id string) (number Text, unreadable bool) {
 	fact := facts[id]
@@ -793,11 +843,7 @@ func (facts headlineFacts) measuredBeside(id string) (number Text, unreadable bo
 	if fr == nil && en == nil {
 		return Text{}, false
 	}
-	if fr == nil || en == nil {
-		return Text{}, true
-	}
-	digitsFR, digitsEN := percent.FindStringSubmatch(fr[1]), percent.FindStringSubmatch(en[1])
-	if digitsFR == nil || digitsEN == nil || strings.ReplaceAll(digitsFR[1], ",", ".") != digitsEN[1] {
+	if fr == nil || en == nil || !possibleLVEF(Text{FR: fr[1], EN: en[1]}) {
 		return Text{}, true
 	}
 	return Text{FR: fr[1], EN: en[1]}, false
@@ -806,7 +852,7 @@ func (facts headlineFacts) measuredBeside(id string) (number Text, unreadable bo
 // measured is the measured LVEF of the exam, for a model that estimates it, and its line when
 // echo-sr-measurements does not give it.
 func (facts headlineFacts) measured(id string) (number Text, found bool, lines []HeadlineLine) {
-	if number, found = facts.number(measuredLVEF); found {
+	if number, found = facts.measuredNumber(); found {
 		return number, true, nil
 	}
 	number, unreadable := facts.measuredBeside(id)
@@ -828,7 +874,9 @@ func measuredLine(number Text) HeadlineLine {
 	if !reducedLVEF(number) {
 		return HeadlineLine{Topic: leftVentricleTopic, Text: text, Level: LevelNone}
 	}
-	return reducedLine(text, reducedWord, reducedWord)
+	line := reducedLine(text, reducedWord, reducedWord)
+	line.measured = number
+	return line
 }
 
 // reducedLine is an LVEF with the word for it. ranked is the word that orders it.
@@ -851,6 +899,8 @@ type lvefs struct {
 	text    Text
 	reduced bool   // one of them at least
 	model   string // the one that a report takes
+	// measured: one of them is a measured one.
+	measured bool
 }
 
 // lvefsApart is the headline of an exam on which two values, as they are printed, are far apart
@@ -861,7 +911,7 @@ func (facts headlineFacts) lvefsApart() (apart lvefs, found bool) {
 		value  float64
 	}
 	var estimates []estimate
-	measured, hasMeasured := facts.number(measuredLVEF)
+	measured, hasMeasured := facts.measuredNumber()
 	if hasMeasured {
 		apart.model = facts[measuredLVEF].Source.ModelName
 	}
@@ -870,10 +920,10 @@ func (facts headlineFacts) lvefsApart() (apart lvefs, found bool) {
 			measured, hasMeasured, apart.model = beside, true, facts[id].Source.ModelName
 		}
 		number, printed := facts.number(id)
-		value, read := lvefValue(number)
-		if !printed || !read || value <= 0 || value > 100 {
+		if !printed || !possibleLVEF(number) {
 			continue
 		}
+		value, _ := lvefValue(number)
 		if apart.model == "" {
 			apart.model = facts[id].Source.ModelName
 		}
@@ -887,6 +937,7 @@ func (facts headlineFacts) lvefsApart() (apart lvefs, found bool) {
 	slices.SortFunc(estimates, func(a, b estimate) int { return cmp.Compare(a.value, b.value) })
 	low, high := estimates[0].value, estimates[len(estimates)-1].value
 	if value, read := lvefValue(measured); hasMeasured && read {
+		apart.measured = true
 		low, high = min(low, value), max(high, value)
 	}
 	if math.Round((high-low)*10) < lvefsFarApart*10 && (low < normalLVEF) == (high < normalLVEF) {
@@ -1020,7 +1071,7 @@ func echoRank(finding, topic string) int {
 
 // readMeasuredEcho: without a finding, the headline is the measured LVEF alone.
 func readMeasuredEcho(facts headlineFacts) (lines []HeadlineLine, lvef *statement) {
-	if number, found := facts.number(measuredLVEF); found {
+	if number, found := facts.measuredNumber(); found {
 		lines = append(lines, measuredLine(number))
 		lvef = &statement{measuredText(number), LevelNone, true}
 	}
@@ -1112,7 +1163,9 @@ func readEcho(model string) func(headlineFacts) ([]HeadlineLine, *statement) {
 					findings = append(findings, estimated(number, word.with(limit)))
 					continue
 				} else if found {
-					findings = append(findings, reducedLine(measuredText(number), word.with(limit), word))
+					said := reducedLine(measuredText(number), word.with(limit), word)
+					said.measured, said.graded = number, true
+					findings = append(findings, said)
 					continue
 				}
 			}
@@ -1161,10 +1214,13 @@ func readEcho(model string) func(headlineFacts) ([]HeadlineLine, *statement) {
 // lineLVEF is the LVEF that a conclusion line gives itself; not found when its two languages differ.
 func lineLVEF(textFR, textEN string) (number Text, isEstimate, found bool) {
 	fr, en := ownLVEF.FindStringSubmatch(textFR), ownLVEF.FindStringSubmatch(textEN)
-	if fr == nil || en == nil || strings.ReplaceAll(fr[2], ",", ".") != en[2] || (fr[1] == "mesuré") != (en[1] == "measured") {
+	if fr == nil || en == nil || (fr[1] == "mesuré") != (en[1] == "measured") {
 		return Text{}, false, false
 	}
 	number = Text{FR: fr[2] + " %", EN: en[2] + "%"}
+	if !possibleLVEF(number) {
+		return Text{}, false, false
+	}
 	if fr[1] == "mesuré" {
 		return number, false, true
 	}
