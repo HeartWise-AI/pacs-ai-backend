@@ -70,14 +70,28 @@ type StudyLatestModelResult struct {
 	// when study-service does not list runs. Listed runs have no Runs.
 	Runs []StudyLatestModelResult `json:"runs,omitempty"`
 	// BestRun is set on listed runs only: true for the run reported as the
-	// result (most eligible videos; the newest on a tie or unknown count).
+	// result (the one a person chose; else most eligible videos, the newest
+	// on a tie or unknown count).
 	BestRun *bool `json:"bestRun,omitempty"`
 	// Labels are the run's labels as typed, oldest first (PACS-447).
 	Labels []string `json:"labels"`
+	// SelectedBy says what made the run the model's result: "person" (then
+	// Choice says who, when, and whether a newer run exists) or "rule". On a
+	// listed run that is not the result, and from an older study-service,
+	// both are omitted.
+	SelectedBy *string    `json:"selectedBy,omitempty"`
+	Choice     *RunChoice `json:"choice,omitempty"`
+	// LabelConflict: people's labels name both phases (DIAGNOSTIC and
+	// POST-PCI); the run then counts as its own phase says.
+	LabelConflict *bool `json:"labelConflict,omitempty"`
+	// StoredRunPhase and PhaseSource are sent with RunPhase: the phase of
+	// the dispatch, and "label" when a person's label gave RunPhase.
+	StoredRunPhase string `json:"storedRunPhase,omitempty"`
+	PhaseSource    string `json:"phaseSource,omitempty"`
 	// RunPhase and PhasePlan are sent only to a request with ?phases=all.
 	// RunPhase is the run's procedure phase ("diagnostic" when study-service
 	// names none); PhasePlan is study-service's phase plan object, unchanged,
-	// omitted when it sent none. With every phase a model has one result per
+	// omitted when it sent none or names another phase. With every phase a model has one result per
 	// phase: a result is identified by its studyServiceJobId, not its model.
 	RunPhase  string          `json:"runPhase,omitempty"`
 	PhasePlan json.RawMessage `json:"phasePlan,omitempty"`

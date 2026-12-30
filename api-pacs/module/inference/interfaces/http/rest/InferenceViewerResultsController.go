@@ -304,6 +304,8 @@ func writeViewerResultsError(w http.ResponseWriter, serviceError string) {
 		status, message = http.StatusNotFound, "This model cannot render a report for this result."
 	case apiError.InferenceExecutionResultNotAvailable:
 		status, message = http.StatusConflict, "This result is not completed."
+	case apiError.RunCannotBeChosen:
+		status, message = http.StatusConflict, "This run cannot be chosen as the best result."
 	case apiError.RunAlreadyActive:
 		status, message = http.StatusConflict, "This model is already queued or running for this study."
 	case apiError.StudyNotAvailableLocally, apiError.StudyStillBeingRetrieved, apiError.StudyStillBeingUploaded,

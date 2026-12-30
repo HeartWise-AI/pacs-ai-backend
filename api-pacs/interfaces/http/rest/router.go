@@ -81,6 +81,9 @@ type inferenceWorklistHandlers struct {
 	getRunLabels       http.HandlerFunc
 	addRunLabel        http.HandlerFunc
 	removeRunLabel     http.HandlerFunc
+	replaceRunLabel    http.HandlerFunc
+	chooseBestRun      http.HandlerFunc
+	undoBestRun        http.HandlerFunc
 	getRunLabelCatalog http.HandlerFunc
 }
 
@@ -225,6 +228,9 @@ func mountInferenceWorklistRoutes(
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.getRunLabels)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.addRunLabel)
 		r.With(useModels).Delete("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.removeRunLabel)
+		r.With(useModels).Put("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.replaceRunLabel)
+		r.With(useModels).Put("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/best-run", handlers.chooseBestRun)
+		r.With(useModels).Delete("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/best-run", handlers.undoBestRun)
 
 		r.Group(func(r chi.Router) {
 			r.Use(manageProcessing)
@@ -625,6 +631,9 @@ func (router *router) InitRouter() *chi.Mux {
 						getRunLabels:       inferenceQueryController.GetStudyRunLabels,
 						addRunLabel:        inferenceQueryController.AddStudyRunLabel,
 						removeRunLabel:     inferenceQueryController.RemoveStudyRunLabel,
+						replaceRunLabel:    inferenceQueryController.ReplaceStudyRunLabel,
+						chooseBestRun:      inferenceQueryController.ChooseStudyBestRun,
+						undoBestRun:        inferenceQueryController.UndoStudyBestRun,
 						getRunLabelCatalog: inferenceQueryController.GetRunLabelCatalog,
 					},
 				)

@@ -371,8 +371,12 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 	// is kept whatever study-service says (one that does not know phases,
 	// or a later reclassification): the report, the vote and the write to
 	// the study already decide on it. The plan is consistent with a stored
-	// phase only when it names that phase.
+	// phase only when it names that phase. A person's label wins over all of
+	// them: it is how a wrong phase is corrected.
 	phaseOf := func(result types.StudyServiceLatestResult) (string, bool) {
+		if phase := result.LabelledPhase(); phase != "" {
+			return phase, true
+		}
 		if _, execution := stored(result); otherProcedurePhase(execution) != "" {
 			phase := otherProcedurePhase(execution)
 			return phase, types.PhasePlanPhase(result.PhasePlan) == phase
@@ -395,11 +399,16 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 			InputVideoCount:            nonNegativeIntPointer(result.InputVideoCount),
 			EligibleVideoCount:         nonNegativeIntPointer(result.EligibleVideoCount),
 			Labels:                     nonNilLabels(result.Labels),
+			SelectedBy:                 result.SelectedBy,
+			Choice:                     result.Choice,
+			LabelConflict:              result.LabelConflict,
 		}
 		phase, consistent := phaseOf(result)
 		if allPhases {
 			item.RunPhase = phase
-			if consistent {
+			item.StoredRunPhase, item.PhaseSource = strings.TrimSpace(result.StoredRunPhase), strings.TrimSpace(result.PhaseSource)
+			// The plan of a run a label moved is of the phase it left.
+			if planned := types.PhasePlanPhase(result.PhasePlan); consistent && (planned == "" || planned == phase) {
 				item.PhasePlan = passThroughPhasePlan(result.PhasePlan)
 			}
 		}
@@ -432,7 +441,9 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 				// The execution report is the diagnostic one's alone: a run
 				// of another phase keeps its run (who started it, and how)
 				// and is read through its job, like one without execution.
-			case execution != nil:
+			case execution != nil && otherProcedurePhase(execution) == "":
+				// (One dispatched for another phase and labelled diagnostic
+				// is read through its job too.)
 				id := execution.ID
 				item.ExecutionID = &id
 			}
@@ -495,6 +506,11 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 			run := join(listed)
 			best := strings.TrimSpace(listed.JobID) == item.StudyServiceJobID
 			run.BestRun = &best
+			// What selected the result is said of the run shown as the result.
+			run.SelectedBy, run.Choice = nil, nil
+			if best {
+				run.SelectedBy, run.Choice = item.SelectedBy, item.Choice
+			}
 			item.Runs = append(item.Runs, run)
 		}
 		response.Results = append(response.Results, item)

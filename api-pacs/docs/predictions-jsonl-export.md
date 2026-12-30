@@ -56,6 +56,8 @@ One JSON object per model execution (`"record": "prediction"`):
 | `model_name`, `model_version` | |
 | `model_id` | model-info modelId resolved from the tenant's model directory (name + version, as the upstream inputs do); null when unknown |
 | `run_labels` | canonical label codes the platform set on the run from the model's facts (source `automatic`, e.g. `DIAGNOSTIC`); labels typed by users are free text and are never exported; null when the labels could not be read |
+| `run_phase` | procedure phase the execution was dispatched for; always `diagnostic`, the export holds no other |
+| `effective_run_phase` | phase its result counts as: a person's label (e.g. `POST-PCI`) wins over `run_phase`; null when study-service did not say it |
 | `status` | `completed`, `failed`, `skipped`, `cancelled`, `expired`, `stalled`, `running`, `queued`, `waiting` |
 | `run_outcome` | stored outcome of the run: `SUCCESS`, `SUCCESS_WITH_SKIPS`, `PARTIAL_SUCCESS`, `NO_RESULT`, `FAILED`, `CANCELLED`; null while the run is active |
 | `trigger` | `auto` or `manual`; `trigger_detail` is the stored trigger (`AUTO`, `LEGACY_IMPORT`, `VIEWER_REQUEST`, `MANUAL_REPROCESS`) |
@@ -63,7 +65,7 @@ One JSON object per model execution (`"record": "prediction"`):
 | `skip_reason_code` | code only; free-text messages are not exported |
 | `created_at`, `started_at`, `completed_at`, `duration_seconds` | UTC |
 | `result` | `predictions` and `diagnosis` of the stored study-service result; every other key is dropped. Every DICOM UID inside (a UID-shaped string, any string under a key ending in `uid`, or a UID used as an object key, e.g. JEPA explainability series/instance UIDs) is replaced by its `u_` pseudonym |
-| `result_status` | `included`, `not_requested`, `not_completed`, `unavailable` (lookup failed or job did not match), `unrecognized` (no predictions/diagnosis) |
+| `result_status` | `included`, `not_requested`, `not_completed`, `unavailable` (lookup failed or job did not match), `unrecognized` (no predictions/diagnosis), `other_phase` (a person labelled the run as one of another phase: see `effective_run_phase`; its predictions are left out) |
 
 The last line is `{"record":"summary","format":"pacs-ai-predictions-jsonl/1",
 "rows",…,"exams",…,"truncated",…,"max_exams",…,"max_rows",…,"generated_at",…}`.

@@ -121,6 +121,8 @@ const (
 	InferenceAdmissionTimeout string = "INFERENCE_ADMISSION_TIMEOUT"
 	// InferenceAdmissionBlocked asks callers to retry after a deployment transition completes.
 	InferenceAdmissionBlocked string = "INFERENCE_ADMISSION_BLOCKED"
+	// RunCannotBeChosen rejects the choice of a run without a completed result as the best one.
+	RunCannotBeChosen string = "RUN_CANNOT_BE_CHOSEN"
 	// RunAlreadyActive rejects a viewer run while the same model is already pending/queued/running for the study.
 	RunAlreadyActive string = "RUN_ALREADY_ACTIVE"
 	// DispatchUnderWay refuses the claim of an execution another path claimed and has not sent yet.
