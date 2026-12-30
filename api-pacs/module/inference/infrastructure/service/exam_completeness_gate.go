@@ -27,7 +27,8 @@ import (
 // examCompleteness first: the ingestion runner, the retrieval worker (before
 // and after a retrieval), a manual or batch reprocess, a run asked from the
 // viewer, a direct prediction, and the re-dispatch of an execution that was
-// never sent. The rule:
+// never sent. One exception: a run asked from the viewer on an angiogram that
+// is still growing (growing_exam.go). The rule:
 //
 //  1. Nothing is under way: no move of a series of the exam (the viewer's
 //     included) is sent or waiting, and no upload of it is receiving images

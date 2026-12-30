@@ -94,36 +94,32 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	if examErr != nil && !slices.Contains(types.ExamRefusalCodes, examErr.Error()) {
 		return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", examErr)
 	}
-	if examErr != nil {
-		if !mayRunOnGrowingExam(examErr, seriesInstanceUIDs) {
-			return types.CreateViewerModelRunResult{}, examErr
-		}
-		stored, usable, growingErr := service.storedSeriesOfGrowingExam(ctx, tenantID, studyInstanceUID, strings.TrimSpace(data.Modality))
-		if growingErr != nil {
-			return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", growingErr)
-		}
-		if !usable || stored == 0 {
-			return types.CreateViewerModelRunResult{}, examErr // nothing to read: no container is woken
+	growing := mayRunOnGrowingExam(examErr, seriesInstanceUIDs, strings.TrimSpace(data.Modality))
+	if examErr != nil && !growing {
+		return types.CreateViewerModelRunResult{}, examErr
+	}
+	if growing { // nothing to read: the model's container is not woken
+		if err := service.requireStoredVideos(ctx, tenantID, studyInstanceUID, 1); err != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(err)
 		}
 	}
 	modelInfo, err := service.viewerModelInfo(ctx, model)
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
 	}
-	if examErr != nil {
-		// Counted again for the model's own modality, against its own minimum.
+	if growing {
 		modality, modalityErr := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
 		if modalityErr != nil {
+			return types.CreateViewerModelRunResult{}, modalityErr
+		}
+		if modality != growingExamModality {
 			return types.CreateViewerModelRunResult{}, examErr
 		}
-		stored, usable, growingErr := service.storedSeriesOfGrowingExam(ctx, tenantID, studyInstanceUID, modality)
-		if growingErr != nil {
-			return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", growingErr)
-		}
-		if !usable || stored < max(1, modelInfo.DicomUploadMin) {
-			return types.CreateViewerModelRunResult{}, examErr
+		if err := service.requireStoredVideos(ctx, tenantID, studyInstanceUID, modelInfo.DicomUploadMin); err != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(err)
 		}
 	}
+
 	modelName := strings.TrimSpace(modelInfo.ModelName)
 	modelVersion := strings.TrimSpace(modelInfo.Version)
 	if deployment := currentIngestionDeployment(model); deployment != nil && strings.TrimSpace(deployment.ModelVersion) != "" {

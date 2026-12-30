@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"slices"
 	"strings"
@@ -9,72 +11,76 @@ import (
 	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/logredact"
+	"api-pacs/module/inference/infrastructure/service/types"
 )
 
-// A run someone asks for, without picking series, on an exam that is not
-// whole here: during a procedure the PACS gets new series while the first
-// ones are already on this server. The run is made on what is stored, once
-// the model has its own minimum number of series (dicomUploadMin of its
-// model info, at least one). It is the user's run and the user sees which
-// series are here; automatic runs still wait for the whole exam.
+// A run someone asks for, without picking series, on an angiogram that is
+// not whole here: during a procedure the PACS gets new videos while the
+// first ones are already on this server. The run is made on what is stored,
+// once the model has its own minimum of series (dicomUploadMin of its model
+// info, at least one). Automatic runs still wait for the whole exam, and
+// never reuse the result of such a run (study-service leaves the runs of a
+// user out of its search for an earlier job).
 //
-// A series stored in part is never read: while one is, the run is refused
-// as before. So is an exam that is being uploaded, that is not stored at
-// all, or that cannot be compared with its PACS.
+// Angiograms only. Each of their videos is one image, stored whole or not at
+// all, so an exam under way is an exam with fewer videos: one that arrives
+// between this look and the reading is one video more. A series of many
+// images (CT, MR, echo) could be read half stored: those exams must be whole.
+
+// growingExamModality is the modality of the exams read while they grow.
+const growingExamModality = "XA"
 
 // growingExamRefusals: the refusals of an exam that lacks series.
 var growingExamRefusals = []string{apiError.StudyNotCompleteLocally, apiError.StudyStillBeingRetrieved}
 
-// storedSeriesOfGrowingExam counts the wholly stored series of the exam that
-// a model of this modality can read ("" for any). False when a run cannot be
-// made on the stored part of the exam.
-func (service *InferenceCommandService) storedSeriesOfGrowingExam(ctx context.Context, tenantID, studyInstanceUID, modality string) (int, bool, error) {
+// mayRunOnGrowingExam reports whether a refusal of the gate is one that a run
+// without picked series can pass on the stored part of the exam. modality is
+// the one asked for, "" when the request leaves it to the model.
+func mayRunOnGrowingExam(refusal error, pickedSeries []string, modality string) bool {
+	return refusal != nil && examCompleteGateEnabled() && len(pickedSeries) == 0 &&
+		slices.Contains(growingExamRefusals, refusal.Error()) &&
+		(modality == "" || strings.EqualFold(modality, growingExamModality))
+}
+
+// requireStoredVideos refuses a run on a growing angiogram that has fewer
+// stored series than the model needs, with the code of the exam as it is now.
+func (service *InferenceCommandService) requireStoredVideos(ctx context.Context, tenantID, studyInstanceUID string, minimum int) error {
 	query, err := service.requestedExamQuery(tenantID, studyInstanceUID)
 	if err != nil {
-		return 0, false, err
+		return err
 	}
 	decision, facts, err := service.examCompleteness(ctx, query)
 	if err != nil {
-		return 0, false, err
+		return err
 	}
-	stored, usable := growingExamSeries(facts, modality)
-	switch {
-	case decision.Complete: // the last image came between the two looks
-		return max(stored, facts.LocalSeries), true, nil
-	case decision.Reason != examImagesMissing && decision.Reason != examMoveUnderWay:
-		return 0, false, nil
+	if decision.Complete { // the last image came since the first look
+		return nil
 	}
-	if usable && stored > 0 {
-		log.Printf("[Exam gate] run asked on the stored part of an exam study=%s stored=%d announced=%d",
-			logredact.UID(studyInstanceUID), stored, len(facts.SeriesFacts))
+	stored := storedVideoSeries(facts)
+	if (decision.Reason != examImagesMissing && decision.Reason != examMoveUnderWay) || stored < max(1, minimum) {
+		return errors.New(examRefusal(decision))
 	}
-	return stored, usable, nil
+	log.Printf("[Exam gate] run asked on the stored part of an angiogram study=%s stored=%d announced=%d",
+		logredact.UID(studyInstanceUID), stored, len(facts.SeriesFacts))
+	return nil
 }
 
-// growingExamSeries counts the wholly stored series of the modality. Not
-// usable while a series the model could be sent is stored in part, or may be
-// a moment from now: one of several images that is being moved. A series of
-// one image (a cine) is either here or not.
-func growingExamSeries(facts orthancAPITypes.StudyStoredFacts, modality string) (stored int, usable bool) {
+// storedVideoSeries counts the angiogram series with an image stored.
+func storedVideoSeries(facts orthancAPITypes.StudyStoredFacts) int {
+	stored := 0
 	for _, series := range facts.SeriesFacts {
-		of := strings.TrimSpace(series.Modality)
-		if modality != "" && of != "" && !strings.EqualFold(of, modality) {
-			continue
-		}
-		switch {
-		case series.Complete:
+		if series.Stored > 0 && strings.EqualFold(strings.TrimSpace(series.Modality), growingExamModality) {
 			stored++
-		case series.Stored > 0:
-			return 0, false
-		case series.Moving && !(series.Counted && series.Announced == 1):
-			return 0, false
 		}
 	}
-	return stored, true
+	return stored
 }
 
-// mayRunOnGrowingExam reports whether a refusal of the gate is one that a run
-// without picked series can pass on the stored part of the exam.
-func mayRunOnGrowingExam(refusal error, pickedSeries []string) bool {
-	return refusal != nil && examCompleteGateEnabled() && len(pickedSeries) == 0 && slices.Contains(growingExamRefusals, refusal.Error())
+// growingExamError keeps a refusal's code and wraps any other error, as for
+// the first look at the exam.
+func growingExamError(err error) error {
+	if slices.Contains(types.ExamRefusalCodes, err.Error()) {
+		return err
+	}
+	return fmt.Errorf("cannot verify local study before viewer run: %w", err)
 }

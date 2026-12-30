@@ -40,25 +40,24 @@ func TestARunSomeoneAsksForOnAGrowingExam(t *testing.T) {
 		}
 	}
 	for name, test := range map[string]struct {
-		facts   orthancAPITypes.StudyStoredFacts
-		minimum int
-		picked  []string
-		refused string
+		facts    orthancAPITypes.StudyStoredFacts
+		minimum  int
+		modality string
+		picked   []string
+		refused  string
 	}{
-		"8 of 23, no minimum declared":        {facts: growingExam(8, 23, nil)},
-		"8 of 23, a minimum of 8":             {facts: growingExam(8, 23, nil), minimum: 8},
-		"8 of 23, a minimum of 9":             {facts: growingExam(8, 23, nil), minimum: 9, refused: apiError.StudyNotCompleteLocally},
-		"another cine is arriving":            {facts: growingExam(8, 23, moving(1))},
-		"a series of many images is arriving": {facts: growingExam(8, 23, moving(60)), refused: apiError.StudyStillBeingRetrieved},
+		"8 of 23, no minimum declared": {facts: growingExam(8, 23, nil)},
+		"8 of 23, a minimum of 8":      {facts: growingExam(8, 23, nil), minimum: 8},
+		"8 of 23, a minimum of 9":      {facts: growingExam(8, 23, nil), minimum: 9, refused: apiError.StudyNotCompleteLocally},
+		"another cine is arriving":     {facts: growingExam(8, 23, moving(1))},
+		"a model of another modality":  {facts: growingExam(8, 23, nil), modality: "US", refused: apiError.StudyNotCompleteLocally},
+		"no video stored yet":          {facts: growingExam(0, 23, nil), refused: apiError.StudyNotAvailableLocally},
 		"none stored of the model's modality": {facts: growingExam(8, 23, func(facts *orthancAPITypes.StudyStoredFacts) {
 			for index := range facts.SeriesFacts {
 				if facts.SeriesFacts[index].Complete {
 					facts.SeriesFacts[index].Modality = "SR"
 				}
 			}
-		}), refused: apiError.StudyNotCompleteLocally},
-		"a series is stored in part": {facts: growingExam(8, 23, func(facts *orthancAPITypes.StudyStoredFacts) {
-			facts.SeriesFacts[7].Announced, facts.SeriesFacts[7].Complete = 3, false
 		}), refused: apiError.StudyNotCompleteLocally},
 		"picked series that are not here": {facts: growingExam(8, 23, func(facts *orthancAPITypes.StudyStoredFacts) { facts.Picked = true }),
 			picked: []string{"1.2.3.20"}, refused: apiError.StudyNotCompleteLocally},
@@ -70,6 +69,9 @@ func TestARunSomeoneAsksForOnAGrowingExam(t *testing.T) {
 			fixture := newViewerRunFixture(t)
 			fixture.service.OrthancCommandServiceInterface = &gateOrthanc{facts: []orthancAPITypes.StudyStoredFacts{test.facts}}
 			fixture.service.DockerInferenceAPIInterface.(*viewerModelInfoAPI).info.DicomUploadMin = test.minimum
+			if test.modality != "" {
+				fixture.service.DockerInferenceAPIInterface.(*viewerModelInfoAPI).info.SupportedDicomModalities = []string{test.modality}
+			}
 			input := viewerRunInput()
 			input.SeriesInstanceUIDs = test.picked
 
