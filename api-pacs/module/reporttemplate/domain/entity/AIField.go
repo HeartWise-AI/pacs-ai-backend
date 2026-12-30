@@ -64,7 +64,7 @@ func (field *AIField) check(name string) error {
 		if AIUnprinted(label) {
 			return invalid(name+".label", ReasonFormat)
 		}
-		if _, named := aiNameAfterFor(label); named || aiHoldsIdentifier(label) {
+		if _, named := aiNameAfterFor(label); named || aiHoldsIdentifier(label, true) {
 			return invalid(name+".label", ReasonIdentifier)
 		}
 	}
@@ -84,7 +84,7 @@ func (field *AIField) check(name string) error {
 	if AIUnprinted(field.Prompt) {
 		return invalid(name+".prompt", ReasonFormat)
 	}
-	if aiHoldsIdentifier(field.Prompt) {
+	if aiHoldsIdentifier(field.Prompt, true) {
 		return invalid(name+".prompt", ReasonIdentifier)
 	}
 	word, named := aiPossibleName(field.Prompt)

@@ -387,7 +387,7 @@ func TestALetterOfAGradeOrAModeIsNotAnInitial(t *testing.T) {
 		"Diastolic dysfunction: grade I. LVEF: ~55%.", "Dysfonction diastolique : grade I. Sténose aortique : modérée.",
 		"Classe NYHA I. FEVG : ~55 %.", "Mesures en mode M. FEVG : ~55 %.", "Décrire le grade I. Décrire la valve aortique.",
 	} {
-		require.False(t, aiHoldsIdentifier(text), text)
+		require.False(t, aiHoldsIdentifier(text, true), text)
 	}
 	_, named := aiPossibleName("Donner le grade I. Décrire la valve aortique.")
 	require.False(t, named)
@@ -395,9 +395,9 @@ func TestALetterOfAGradeOrAModeIsNotAnInitial(t *testing.T) {
 		"J. Tremblay", "Conclusion pour A. B. Tremblay", "pour M. tremblay", "pour miss tremblay", "pour Pr. tremblay", "pour Pr tremblay",
 		"pour DR tremblay", "pour DRE tremblay", "pour mmes tremblay", "docteurs tremblay",
 	} {
-		require.True(t, aiHoldsIdentifier(text), text)
+		require.True(t, aiHoldsIdentifier(text, true), text)
 	}
-	require.False(t, aiHoldsIdentifier("Intervalle PR prolongé, CD moyenne sévère, IM modérée."))
+	require.False(t, aiHoldsIdentifier("Intervalle PR prolongé, CD moyenne sévère, IM modérée.", true))
 }
 
 // The same three lists are in the tests of the chat backend (test_template_ai_fields.py).
@@ -413,9 +413,15 @@ func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *
 		"pour J. de la roche", "pour J P tremblay", "de j.p. tremblay", "for J.P.", "m. Tremblay", "mr. Tremblay", "ms. Tremblay", "mr tremblay", "Mr de la roche",
 		"Dr Ross", "docteur simpson", "ICM40417", "MRN40213", "mrn 402", "MRN: M40213", "MRN M402", "dossier A-40213", "dossier A-402", "dossier du patient 402",
 		"patient 4041", "DOB14/03/54", "D.O.B. 14/03/54", "40417",
+		"J. de la roche", "Par J. de la roche", "Roy, J. de la roche", "J.-P. de la roche", "J. la roche", "conclusion : j. de la roche", "J. Ross", "J. Léger",
 	} {
 		require.True(t, AIPromptRefused("Conclusion pour "+text), text)
-		require.True(t, aiHoldsIdentifier("Conclusion pour "+text), text)
+		for _, written := range []string{text, "Conclusion pour " + text, "FEVG ~35 % (" + text + ")"} {
+			require.True(t, aiHoldsIdentifier(written, true), written)
+		}
+		if strings.ContainsAny(text, "0123456789") {
+			require.True(t, aiHoldsIdentifier("FEVG ~35 % ("+text+")", false), text)
+		}
 	}
 	for _, text := range []string{
 		"Pre PCI", "Pre TAVI", "Pre procedure", "Mobitz I. Sinus rhythm.", "Troponin I. Sinus rhythm.", "Troponine I. Rythme sinusal.", "Grade I. LVEF ~55 %",
@@ -424,20 +430,30 @@ func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *
 		"Dérivations aVL, I. Rythme sinusal.", "Troponine 34 ng/L. Lire le tracé.", "Hb 120 g/L. FEVG : ~55 %.", "Température 38,5 °C. Rythme sinusal.",
 		"Stanford B. LVEF ~55%", "Rentrop I. FEVG ~55 %", "Rapport E/A. FEVG : ~55 %.", "Mitral regurgitation: I. LVEF ~55%", "do not miss left main disease",
 		"Model may miss occlusions.", "mRS score", "E. coli", "SYNTAX 22-32", "record the LVEF", "the patient's LVEF", "Résumé de l'état des vaisseaux", "sténose de D1 et d'OM1",
+		"Grade I. La FEVG est de ~55 %.", "NYHA I. Le ventricule est normal.", "p. ex. la FEVG", "S'il n'y a pas de lésion, l'écrire.", "Don't repeat the lesions.",
 	} {
-		require.False(t, aiHoldsIdentifier(text), text)
+		require.False(t, aiHoldsIdentifier(text, true), text)
 		_, named := aiNameAfterFor(text)
 		require.False(t, named, text)
 	}
 	// Words after "pour", "for", "de" or "of" that no list has: only in a text that a person typed.
 	for _, text := range []string{"Conclusion pour tremblay", "Conclusion for tremblay", "Résumé de tremblay", "Findings of tremblay", "Résumé du patient tremblay",
-		"Conclusion pour jean-paul tremblay"} {
+		"Conclusion pour jean-paul tremblay",
+		"Conclusion, J de la roche", "Conclusion, J tremblay"} {
 		require.True(t, AIPromptRefused(text), text)
-		require.False(t, aiHoldsIdentifier(text), text)
+		require.False(t, aiHoldsIdentifier(text, true), text)
 	}
-	require.False(t, aiHoldsIdentifier("Images of sarcoidosis. Épaississement de feuillets. Probabilité : 0,0312345678."))
+	// In a text of the service a name is found after a title as it is written, or an initial; the words of a result are none.
+	for _, text := range []string{"Mme Dupont", "Dr Tremblay", "Mr tremblay", "J. Tremblay", "J.-P. tremblay", "Par J. de la roche"} {
+		require.True(t, aiHoldsIdentifier(text, false), text)
+	}
+	for _, text := range []string{"No significant MR. Provisional result, not used: QTc.", "Prolonged PR. Trabeculated apex.", "Mesures en mode M. Trabéculations.",
+		"Inversion of T waves.", "Inversion de T diffuse.", "Absence de P sinusale.", "NYHA I. Trabéculations.", "Images of sarcoidosis.", "Épaississement de feuillets."} {
+		require.False(t, aiHoldsIdentifier(text, false), text)
+	}
+	require.False(t, aiHoldsIdentifier("Images of sarcoidosis. Épaississement de feuillets. Probabilité : 0,0312345678.", false))
 	for _, text := range []string{"514.5551234", "+1.5145551234", "1.2.840.113619.2.55.3.604688", "40213377"} {
-		require.True(t, aiHoldsIdentifier(text), text)
+		require.True(t, aiHoldsIdentifier(text, true), text)
 	}
 	for _, text := range []string{"One sentence for the surgeon", "Conclusion for the referring physician.", "Parle seulement de l'IVA, pour l'infirmière de la salle.",
 		"Résume la maladie coronarienne en une phrase : vaisseaux atteints, sévérité, tronc commun.", "Two short sentences a resident can read out loud.",

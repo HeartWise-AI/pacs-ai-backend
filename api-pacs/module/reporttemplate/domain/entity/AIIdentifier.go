@@ -43,18 +43,20 @@ var (
 	aiBeforeANumber   = foldedWords("id identifiant identifier no num numero number du de of the on le la patient patiente date")
 	aiRecords         = foldedWords("dossier mrn nam ramq nas nip icm sin accession record chart id identifiant identifier dob ddn naissance birth birthdate born nee")
 
-	aiGlued      = regexp.MustCompile(`^(?:dossier|mrn|nam|ramq|nas|nip|icm|sin|accession|record|chart|identifiant|identifier|id|dob|ddn|naissance|birthdate|birth|born|nee|patiente?)\d`)
-	aiLongNumber = regexp.MustCompile(`\d{5,}`)
-	aiDigit      = regexp.MustCompile(`\d`)
+	aiGlued         = regexp.MustCompile(`^(?:dossier|mrn|nam|ramq|nas|nip|icm|sin|accession|record|chart|identifiant|identifier|id|dob|ddn|naissance|birthdate|birth|born|nee|patiente?)\d`)
+	aiLongNumber    = regexp.MustCompile(`\d{5,}`)
+	aiDottedLetters = regexp.MustCompile(`\b(?:\p{L}\.){2,}`)
+	aiDigit         = regexp.MustCompile(`\d`)
 	// A measured number with many decimals, "0.0312345678": its digits are not a record number.
 	aiDecimal     = regexp.MustCompile(`((?:0|[1-9]\d{0,4})[.,]\d{2})\d{3,}`)
 	aiPhoneNumber = regexp.MustCompile(`^\d{3}\.\d{7}$`)
 
-	aiToken      = regexp.MustCompile(`([\p{L}\d]+)(\.?)|([^\p{L}\d\s.'-])`)
-	aiPatientE   = regexp.MustCompile(`(?i)patient\(e\)`)
-	aiNumberSign = regexp.MustCompile(`(?i)\bn[°º]`)
-	aiPossessive = regexp.MustCompile(`(?i)([\p{L}\d])'s\b`)
-	aiElision    = regexp.MustCompile(`(?i)\b([ld])'`)
+	aiToken        = regexp.MustCompile(`([\p{L}\d]+)(\.?)|([^\p{L}\d\s.'-])`)
+	aiPatientE     = regexp.MustCompile(`(?i)patient\(e\)`)
+	aiNumberSign   = regexp.MustCompile(`(?i)\bn[°º]`)
+	aiPossessive   = regexp.MustCompile(`(?i)([\p{L}\d])'(?:s|t|re|ll|ve)\b`)
+	aiOtherElision = regexp.MustCompile(`(?i)\b(?:[cjmnst]|qu)'`)
+	aiElision      = regexp.MustCompile(`(?i)\b([ld])'`)
 )
 
 // An initial and a name with nothing before them, "J. Tremblay", "J.-P. tremblay", after a space or an opening mark:
@@ -66,18 +68,12 @@ var (
 		mobitz troponin troponins troponine troponines apo lead leads derivation derivations bav avb bloc block ccs forrester rentrop stanford
 		debakey hepatite hepatitis regurgitation insuffisance fuite mitrale aortique tricuspide avl avr avf ii iii v1 v2 v3 v4 v5 v6`)
 	aiNoName = foldedWords("le la un il en du au et ou on si in is it of or no we")
-	// Words in lower case that may follow a letter and its full stop.
-	aiNoSmallName = foldedWords(`le la un il en du au et ou on si in is it of or no we
-		les une des elle de sans avec puis non pas est sont the and with without then not are was for to coli aureus epidermidis`)
 )
 
+// aiInitialAndName finds, with a capital, also a name that is a word of a report: "J. Page", "J. Léger".
 func aiInitialAndName(text string) bool {
 	for _, found := range aiInitialName.FindAllStringSubmatch(text, -1) {
-		before, initial, name := found[1], found[2], aiFoldedWord(found[3])
-		small := unicode.IsLower([]rune(found[3])[0])
-		switch {
-		case aiLettered[aiFoldedWord(before)]:
-		case small && !aiNoSmallName[name], !small && (initial == "M" || !aiNoName[name]):
+		if unicode.IsUpper([]rune(found[3])[0]) && !aiLettered[aiFoldedWord(found[1])] && (found[2] == "M" || !aiNoName[aiFoldedWord(found[3])]) {
 			return true
 		}
 	}
@@ -105,7 +101,7 @@ func aiWords(text string) []aiWord {
 	}, norm.NFD.String(aiPlain(text)))
 	text = aiNumberSign.ReplaceAllString(aiPatientE.ReplaceAllString(text, "patiente"), "no ")
 	// "l'état" is "le état", "d'OM1" is "de OM1"; "the patient's" is "the patient".
-	text = aiElision.ReplaceAllString(aiPossessive.ReplaceAllString(text, "$1"), "${1}e ")
+	text = aiElision.ReplaceAllString(aiOtherElision.ReplaceAllString(aiPossessive.ReplaceAllString(text, "$1"), " "), "${1}e ")
 	words := []aiWord{}
 	for _, found := range aiToken.FindAllStringSubmatch(text, -1) {
 		words = append(words, aiWord{word: aiFoldedWord(found[1] + found[3]), written: found[1] + found[3], dotted: found[2] != ""})
@@ -113,16 +109,18 @@ func aiWords(text string) []aiWord {
 	return words
 }
 
-// aiNamed finds a title or one of aiBeforeAName, then initials, a word that is not of a report, or both. After
-// "for" or "de" a word without an initial is bare: it counts in a text that a person typed only, for a result has words that no list knows.
-func aiNamed(words []aiWord) (named bool, bare string) {
+// aiNamed finds a title or one of aiBeforeAName, then initials, a word that is not of a report, or both. After "for" or
+// "de" a word without an initial is bare: aiNameAfterFor names it. A result has words that no list knows: there a title counts as it
+// is written only ("MR." is a regurgitation), and "for" and "de" do not.
+func aiNamed(words []aiWord, typed bool) (named bool, bare string) {
 	for at, one := range words {
 		strong := aiStrongTitles[one.word]
-		title := strong || aiWeakTitles[one.word]
+		asWritten := strong || aiWrittenAsTitles[one.written]
+		title := asWritten || typed && aiWeakTitles[one.word]
 		if before := at - 1; title && before >= 0 && unicode.IsDigit([]rune(words[before].word)[len([]rune(words[before].word))-1]) {
 			title = false // "230 ms", "12 mm"
 		}
-		if !title && (!aiBeforeAName[one.word] || one.dotted) {
+		if !title && (!typed || !aiBeforeAName[one.word] || one.dotted) {
 			continue
 		}
 		rest, initials, dotted := words[at+1:], 0, true
@@ -147,17 +145,53 @@ func aiNamed(words []aiWord) (named bool, bare string) {
 		case name.word != "" && !known && bare == "":
 			bare = name.written
 		}
-		if title && (strong || aiWrittenAsTitles[one.written]) && (initials > 0 || name.word != "") || initials > 1 && dotted {
+		if title && asWritten && (initials > 0 || name.word != "") || initials > 1 && dotted {
 			return true, bare
 		}
 	}
 	return false, bare
 }
 
-// aiNameAfterFor returns the word after "pour", "for", "de", "of" or "patient" that is not a word of a report.
+// aiAfterInitial finds an initial, wherever it stands, then a particle or a word that is not of a report: "J. de la roche",
+// "J.-P. tremblay". In a result, not the letter of a grade, a lead or a mode. Bare: also without its full stop.
+func aiAfterInitial(words []aiWord, typed, bare bool) (string, bool) {
+	for at, one := range words {
+		// Not the letter of a unit or a ratio: "34 ng/L. Lire", "E/A. LVEF".
+		if !one.initial() || !one.dotted && (!bare || one.word == "a" || one.word == "y") || !typed && at > 0 && aiLettered[words[at-1].word] || at > 0 && strings.ContainsAny(lastOf(words[at-1].word), "0123456789/°") {
+			continue
+		}
+		after := at + 1
+		for after < len(words) && words[after].initial() && words[after].dotted {
+			after++
+		}
+		// "Grade I. La FEVG" starts a sentence; "J. la roche" is a name.
+		if one.dotted && after < len(words) && aiParticles[words[after].word] && unicode.IsLower([]rune(words[after].written)[0]) {
+			return words[after].written, true
+		}
+		for after < len(words) && aiParticles[words[after].word] {
+			after++
+		}
+		if after < len(words) && words[after].letters() && !words[after].initial() {
+			if name := words[after]; aiSurnames[name.word] || !aiKnownWords[name.word] && !aiMoreWords[name.word] {
+				return name.written, true
+			}
+		}
+	}
+	return "", false
+}
+
+func lastOf(word string) string {
+	letters := []rune(word)
+	return string(letters[len(letters)-1:])
+}
+
+// aiNameAfterFor returns the word after "pour", "for", "de", "of", "patient" or an initial that is not a word of a report.
 func aiNameAfterFor(text string) (string, bool) {
-	_, bare := aiNamed(aiWords(text))
-	return bare, bare != ""
+	words := aiWords(text)
+	if _, bare := aiNamed(words, true); bare != "" {
+		return bare, true
+	}
+	return aiAfterInitial(words, true, true)
 }
 
 // aiNumbered finds a number of five digits or more, or the name of a record or a date of birth, then a word with a
@@ -202,10 +236,14 @@ func aiShortDecimals(text string) string {
 	return out.String() + text[from:]
 }
 
-func aiHoldsIdentifier(text string) bool {
+// aiHoldsIdentifier looks at a text of the service; typed, at one that a person wrote.
+func aiHoldsIdentifier(text string, typed bool) bool {
 	text = aiShortDecimals(aiPlain(text))
 	words := aiWords(text)
-	if named, _ := aiNamed(words); named || aiNumbered(words) || aiInitialAndName(text) {
+	_, initialled := aiAfterInitial(words, typed, false)
+	// "D.O.B." is the name of a record as "DOB" is.
+	records := aiWords(aiDottedLetters.ReplaceAllStringFunc(text, func(found string) string { return strings.ReplaceAll(found, ".", "") + " " }))
+	if named, _ := aiNamed(words, typed); named || initialled || aiNumbered(records) || aiInitialAndName(text) {
 		return true
 	}
 	folded := aiFoldedWord(text)

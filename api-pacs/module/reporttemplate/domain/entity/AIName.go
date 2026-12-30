@@ -71,7 +71,7 @@ var aiMoreWords = foldedWords(`
 	control controle copie copy correspondant courbe cto data date dates debit decision default defaut degree degrees deja depistage depistages
 	deroulement detail details detection did discharge discussion do doctor document does donc donnees dont down draft duration duree each
 	eccentric ecris effort element elements elevation elle elles emergency encore ensemble entire entre epidermidis equipe essential essentiel
-	est etait etat ete etre eux every eviter evolution excellent excentrique existing expert explanation explication facon famille family fields
+	est etait etat ete etre eux every eviter diffuse dilated dilatee evolution provisional provisoire septum sinusale waves ex excellent excentrique existing expert explanation explication facon famille family fields
 	fin final finale flags follow following fond format forme found free frequence frequency future garde general generale generalist
 	generaliste global globale grande grands great gros group groupe groupes growth had haut haute have he health high hopital hospital
 	hyperemia hyperemie hypokinesia hypokinesie i il ils image imagerie images imaging importance important importante incidence incidences
@@ -197,5 +197,5 @@ func aiPlain(text string) string {
 func AIPromptRefused(prompt string) bool {
 	_, named := aiPossibleName(prompt)
 	_, afterFor := aiNameAfterFor(prompt)
-	return named || afterFor || AIUnprinted(prompt) || aiHoldsIdentifier(prompt)
+	return named || afterFor || AIUnprinted(prompt) || aiHoldsIdentifier(prompt, true)
 }

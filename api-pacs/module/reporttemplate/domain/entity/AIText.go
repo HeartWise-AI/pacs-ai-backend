@@ -227,7 +227,7 @@ func CheckAIText(text string, used []string, sent map[string]AIFact, language st
 		return AITextTooLong
 	case AIUnprinted(text) || aiTag.MatchString(text) || strings.IndexFunc(text, markup) >= 0:
 		return AITextFormat
-	case aiHoldsIdentifier(text):
+	case aiHoldsIdentifier(text, false):
 		return AITextIdentifier
 	case len(used) == 0 && (len(missing) == 0 || !aiOnlyMissing.MatchString(text)):
 		return AITextUnknownFact
