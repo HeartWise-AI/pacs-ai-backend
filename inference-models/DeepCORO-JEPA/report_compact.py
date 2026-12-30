@@ -14,7 +14,7 @@ from coronary_report import (LESION_NAMES, NOT_IMAGED_TEXT, SIDE_LABEL, band_leg
                              displayed_pct, is_occluded, legend_cartoon, lesion_name, percent, report_page, say,
                              schema_svg, seg_name, shown)
 from display_calibration import calibration
-from report_html import CHANCE_FIGURES, OPPOSITE_SIDE_WARN, model_dominance_note, run_name, states_of, study_lesion_text
+from report_html import CHANCE_FIGURES, MODEL_REPORT_FACTS, OPPOSITE_SIDE_WARN, model_dominance_note, run_name, states_of, study_lesion_text
 
 METHOD_STEPS = """<ol class="steps">
 <li><b>Input.</b> Up to 12 diagnostic left and right coronary runs (no PCI, stent or ventriculography runs), 16 frames
@@ -296,14 +296,16 @@ def point_text(point: str, lang: str | None) -> str:
     return "équilibré" if lang == "fr" and point == "balanced" else point
 
 
-def phys_block(p: dict | None, lang: str | None = None, not_abnormal: tuple[str, str] = ("normal", "normale")) -> str:
-    """`not_abnormal`: (EN, FR) words of a call that is not abnormal; from fr7 those of the physiology line."""
+def phys_block(p: dict | None, version: str, lang: str | None = None, not_abnormal: tuple[str, str] = ("normal", "normale")) -> str:
+    """`version`: model that made the result, whose own test AUROC is quoted. `not_abnormal`: (EN, FR) words of a call
+    that is not abnormal; from fr7 those of the physiology line."""
     if not p:
         return ""
     title = say(lang, "LAD FFR / iFR", "FFR / iFR de l'IVA")
     if p.get("assessed") is False:
         return (f'<div><h3>{title}</h3><p class="small muted">{say(lang, "Not assessed:", "Non évaluée :")} '
                 f'{escape(reason_text(p.get("not_assessed_reason", ""), lang))}.</p></div>')
+    auroc = MODEL_REPORT_FACTS[version]["pressure_auroc"]
     call = lambda k: say(lang, "abnormal", "anormale") if p[f"{k}_abnormal"] else say(lang, *not_abnormal)
     rows = "".join(
         f"<dt>{name} ({say(lang, 'estimate', 'estimation')} {dec(lang, format(p[k], '.2f'))})</dt><dd>{call(k)} · "
@@ -316,8 +318,8 @@ def phys_block(p: dict | None, lang: str | None = None, not_abnormal: tuple[str,
                          "culprit lesion. ",
                    "Se rapporte à l'IVA proximale et moyenne, où la pression a été mesurée dans les données d'entraînement ; "
                    "ne localise pas la lésion coupable. ") if "region" in p else "")
-            + say(lang, "Test AUROC about 0.71. Does not replace invasive FFR/iFR.",
-                  "AUROC test environ 0,71. Ne remplace pas la FFR/iFR invasive.") + "</p></div>")
+            + say(lang, f"Test AUROC about {auroc}. Does not replace invasive FFR/iFR.",
+                  f"AUROC test environ {dec(lang, auroc)}. Ne remplace pas la FFR/iFR invasive.") + "</p></div>")
 
 
 def flags_block(preds: dict, segs: dict, lang: str | None = None) -> str:
@@ -458,7 +460,7 @@ def render_compact(preds: dict, header: str, recommendation: str, lang: str | No
                         pct_label=(lambda v, g: fr.rounded_text(v, g, lang)) if round_pct else None)
     n = preds["n_videos"]
     runs = say(lang, f"run{'' if n == 1 else 's'} read", "injection lue" if n == 1 else "injections lues")
-    method = f"""<div class="mgrid">{phys_block(phys, lang, ("not abnormal", "non anormale")) if own_line else phys_block(phys, lang)}{flag_worded(flags_block(preds, segs, lang), rules)}</div>
+    method = f"""<div class="mgrid">{phys_block(phys, version, lang, ("not abnormal", "non anormale")) if own_line else phys_block(phys, version, lang)}{flag_worded(flags_block(preds, segs, lang), rules)}</div>
 {flag_worded(display_rules(version, preds.get("severe_chance_calibration") or "", rules, lang, stored_rules), rules)}
 <div>{flag_worded(say(lang, PER_SEGMENT, PER_SEGMENT_FR), rules)}
 <div class="details">{detail_rows(segs, cuts, region, off, states, lang, flag_words)}</div></div>

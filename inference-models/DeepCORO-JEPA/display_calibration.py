@@ -3,7 +3,7 @@
 The regression head is pulled toward the mean: true 0% segments are often estimated at 5-10% and true >= 70% lesions
 at 35-50%. The report therefore shows a rescaled value. The mapping belongs to one model version:
 
-- data/stenosis_display.json is the mapping of the served model (v26, container 2.3.0);
+- data/stenosis_display.json is the mapping of the served model (v26, containers 2.3.0 and 2.3.1);
 - data/stenosis_display_v19.json, _v15.json and _v13.json are the mappings of models v19, v15 and v13, kept so that
   /inference/render-report can draw a result stored by containers 2.2.x (v19), 2.0.0 / 2.1.0 (v15) and 1.1.0 to 1.4.1
   (v13). The severe display thresholds and the chance calibration are kept per model version in the same way.

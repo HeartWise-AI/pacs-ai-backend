@@ -127,7 +127,7 @@ def test_no_page_of_a_stored_result_has_the_flag_words(path, lang):
 def test_what_the_container_serves_about_itself_does_not_have_them():
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))
     changes = facts["en"].pop("Changelogs")  # the entries before 2.2.14 are history
-    assert [w for s in strings([facts, changes["2.2.14"], changes["2.3.0"]]) for w in flag_words(s)] == []
+    assert [w for s in strings([facts, changes["2.2.14"], changes["2.3.0"], changes["2.3.1"]]) for w in flag_words(s)] == []
     document = json.loads((ROOT / "docs/openapi.json").read_text(encoding="utf-8"))
     document["paths"]["/inference/model-facts"]["get"]["responses"]["200"]["content"]["application/json"]["example"]["data"]["en"].pop("Changelogs")
     assert [w for s in strings(document) for w in flag_words(s)] == []

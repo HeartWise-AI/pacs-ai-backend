@@ -44,6 +44,7 @@ import numpy as np
 import pydicom
 from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # read at the first GPU allocation; less unused cache
 import torch
 import display_calibration
 from final_reading import FLAG_TAG_RULES, FLAG_WORDS_RULES, PHYSIOLOGY_RULES, WORDS, final_reading, left_main_severe_from, phrase_key, printed_lines, with_severity
@@ -124,6 +125,16 @@ def _read_dicom(data: bytes) -> pydicom.Dataset:
     return pydicom.dcmread(fp)
 
 
+GPU_RESERVED_LIMIT_MIB = 11000  # an exam of 12 runs, the maximum, needs about 8,900 MiB
+
+
+def limit_gpu_cache(limit_mib: int = GPU_RESERVED_LIMIT_MIB) -> None:
+    """Cap what PyTorch may reserve: it then frees unused cached memory before asking for more. Outputs do not change."""
+    total = torch.cuda.get_device_properties(0).total_memory
+    torch.cuda.empty_cache()
+    torch.cuda.set_per_process_memory_fraction(min(1.0, limit_mib * 2**20 / total))
+
+
 class CustomPredictionService(BasePredictionService):
     model_config: dict = {}
     structure: dict = {}
@@ -137,7 +148,7 @@ class CustomPredictionService(BasePredictionService):
         if CustomPredictionService.is_initialized:
             return
         from safetensors.torch import load_file
-        from integrated_multilayer import multilayer_model_from_payload
+        from integrated_multilayer import multilayer_model_from_payload, reduce_inference_memory
 
         with open(MODELS_DIR / "config.json") as fp:
             CustomPredictionService.model_config = json.load(fp)
@@ -166,6 +177,9 @@ class CustomPredictionService(BasePredictionService):
                 raise ValueError(f"model_config.json says heads.{head} = {heads[head]} but the weights say otherwise")
         if bool(structure.get("mask_decoder_views")) != (getattr(model, "mask_decoder_views", None) is not None):
             raise ValueError("model_config.json and the weights disagree on the second mask decoder (mask_decoder_views)")
+        if device == "cuda":  # bfloat16 autocast runs on the GPU only; a CPU run (development) stays in float32
+            reduce_inference_memory(model)
+            limit_gpu_cache()
         CustomPredictionService.models["deepcoro_jepa"] = model
         CustomPredictionService.thresholds = thresholds
         CustomPredictionService.unsupported = unsupported
