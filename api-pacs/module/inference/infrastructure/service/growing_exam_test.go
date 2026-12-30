@@ -49,7 +49,7 @@ func TestARunSomeoneAsksForOnAGrowingExam(t *testing.T) {
 		"8 of 23, no minimum declared": {facts: growingExam(8, 23, nil)},
 		"8 of 23, a minimum of 8":      {facts: growingExam(8, 23, nil), minimum: 8},
 		"8 of 23, a minimum of 9":      {facts: growingExam(8, 23, nil), minimum: 9, refused: apiError.StudyNotCompleteLocally},
-		"another cine is arriving":     {facts: growingExam(8, 23, moving(1))},
+		"a retrieval is under way":     {facts: growingExam(8, 23, moving(1)), refused: apiError.StudyStillBeingRetrieved},
 		"a model of another modality":  {facts: growingExam(8, 23, nil), modality: "US", refused: apiError.StudyNotCompleteLocally},
 		"no video stored yet":          {facts: growingExam(0, 23, nil), refused: apiError.StudyNotAvailableLocally},
 		"none stored of the model's modality": {facts: growingExam(8, 23, func(facts *orthancAPITypes.StudyStoredFacts) {

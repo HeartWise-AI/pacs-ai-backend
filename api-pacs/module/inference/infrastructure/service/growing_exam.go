@@ -30,15 +30,17 @@ import (
 // growingExamModality is the modality of the exams read while they grow.
 const growingExamModality = "XA"
 
-// growingExamRefusals: the refusals of an exam that lacks series.
-var growingExamRefusals = []string{apiError.StudyNotCompleteLocally, apiError.StudyStillBeingRetrieved}
+// While a retrieval is under way the run is refused, for the seconds it
+// takes: its series come in no order (the videos after a stent before the
+// one of the stent), and an old exam opened again would get a newer result
+// from its first videos than the one of the whole exam.
 
 // mayRunOnGrowingExam reports whether a refusal of the gate is one that a run
 // without picked series can pass on the stored part of the exam. modality is
 // the one asked for, "" when the request leaves it to the model.
 func mayRunOnGrowingExam(refusal error, pickedSeries []string, modality string) bool {
 	return refusal != nil && examCompleteGateEnabled() && len(pickedSeries) == 0 &&
-		slices.Contains(growingExamRefusals, refusal.Error()) &&
+		refusal.Error() == apiError.StudyNotCompleteLocally &&
 		(modality == "" || strings.EqualFold(modality, growingExamModality))
 }
 
@@ -57,7 +59,7 @@ func (service *InferenceCommandService) requireStoredVideos(ctx context.Context,
 		return nil
 	}
 	stored := storedVideoSeries(facts)
-	if (decision.Reason != examImagesMissing && decision.Reason != examMoveUnderWay) || stored < max(1, minimum) {
+	if decision.Reason != examImagesMissing || stored < max(1, minimum) {
 		return errors.New(examRefusal(decision))
 	}
 	log.Printf("[Exam gate] run asked on the stored part of an angiogram study=%s stored=%d announced=%d",
