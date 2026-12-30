@@ -55,8 +55,11 @@ type WorklistHeadline struct {
 	Lines       []WorklistHeadlineLine `json:"lines"`
 }
 
-// WorklistHeadlines holds the studies with a result the user may see. Any
-// other study asked for is absent, whatever the reason.
+// WorklistHeadlines holds the studies with a result the user may see. A study
+// without one, or that the user may not see, is absent from both fields.
 type WorklistHeadlines struct {
 	Studies map[string]WorklistHeadline `json:"studies"`
+	// NotRead are the studies the user may see that could not be read this
+	// time (time limit, no free slot, a failed read); empty, never null.
+	NotRead []string `json:"notRead"`
 }

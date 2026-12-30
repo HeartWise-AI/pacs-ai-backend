@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,10 +31,12 @@ const (
 	// results and the runs.
 	worklistHeadlineConcurrency = 4
 	worklistHeadlineSlots       = 8
-	// worklistHeadlineTimeout bounds one request. The studies that are not
-	// read by then are left out; the list asks for them again.
+	// worklistHeadlineTimeout bounds the reading of one request. The studies
+	// that are not read by then are named in NotRead; the list asks again.
 	worklistHeadlineTimeout = 8 * time.Second
-	maximumDICOMUIDLength   = 64
+	// worklistNotReadTimeout bounds the look at which of those the user may see.
+	worklistNotReadTimeout = time.Second
+	maximumDICOMUIDLength  = 64
 )
 
 var (
@@ -71,6 +74,7 @@ func (service *InferenceQueryService) GetWorklistHeadlines(ctx context.Context, 
 		return types.WorklistHeadlines{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 
+	request := ctx
 	ctx, cancel := context.WithTimeout(ctx, worklistHeadlineTimeout)
 	defer cancel()
 	// Read once for the page, and from the last known model info: no container
@@ -81,7 +85,7 @@ func (service *InferenceQueryService) GetWorklistHeadlines(ctx context.Context, 
 
 	response := types.WorklistHeadlines{Studies: map[string]types.WorklistHeadline{}}
 	var mutex sync.Mutex
-	failed := 0
+	failed := map[string]bool{}
 	group := errgroup.Group{}
 	group.SetLimit(worklistHeadlineConcurrency)
 	for _, study := range studies {
@@ -99,7 +103,7 @@ func (service *InferenceQueryService) GetWorklistHeadlines(ctx context.Context, 
 			mutex.Lock()
 			defer mutex.Unlock()
 			if err != nil {
-				failed++
+				failed[study] = true
 			} else if headline != nil {
 				response.Studies[study] = *headline
 			}
@@ -107,10 +111,28 @@ func (service *InferenceQueryService) GetWorklistHeadlines(ctx context.Context, 
 		})
 	}
 	_ = group.Wait()
-	if failed > 0 {
-		log.Printf("[Worklist headlines] studies left out tenant_id=%s asked=%d left_out=%d", tenantID, len(studies), failed)
+	if len(failed) > 0 {
+		log.Printf("[Worklist headlines] studies left out tenant_id=%s asked=%d left_out=%d", tenantID, len(studies), len(failed))
 	}
+	response.NotRead = service.visibleOf(request, tenantID, slices.DeleteFunc(studies, func(study string) bool { return !failed[study] }))
 	return response, nil
+}
+
+// visibleOf keeps the studies the user may see; one whose visibility cannot be
+// read is not named.
+func (service *InferenceQueryService) visibleOf(ctx context.Context, tenantID string, studies []string) []string {
+	ctx, cancel := context.WithTimeout(ctx, worklistNotReadTimeout)
+	defer cancel()
+	visible := []string{}
+	for _, study := range studies {
+		if ctx.Err() != nil {
+			break
+		}
+		if seen, err := service.studyVisible(ctx, tenantID, study); err == nil && seen {
+			visible = append(visible, study)
+		}
+	}
+	return visible
 }
 
 // worklistHeadline reads one study; nil when it has no result the user may see.
@@ -163,13 +185,14 @@ func (service *InferenceQueryService) worklistHeadline(ctx context.Context, tena
 	complete := !headline.Provisional
 	facts := make([]reportEntity.Fact, 0, len(resolved.Elements))
 	for _, fact := range resolved.Elements {
+		if fact.Reason != nil && fact.Reason.Code == "provisional_result" {
+			headline.Provisional = true
+		}
 		if fact.Source != nil {
 			if _, found := shown[fact.Source.JobID]; !found {
 				complete = false
 				continue
 			}
-		} else if fact.Reason != nil && fact.Reason.Code == "provisional_result" {
-			headline.Provisional = true
 		}
 		facts = append(facts, fact)
 	}

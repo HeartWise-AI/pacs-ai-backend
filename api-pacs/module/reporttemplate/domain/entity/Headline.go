@@ -59,40 +59,62 @@ type statement struct {
 // of what it looks for, nil when it does not make it.
 type headlineModel struct {
 	name     string
-	elements []string
+	elements []headlineElement
 	// lead: its abnormal lines come before those of the other models.
 	lead bool
-	// decides: the exam is not called normal unless this model, when it has a result, says so.
+	// decides: the exam has no quiet headline unless this model, when it has a result, says so.
 	decides bool
 	read    func(facts headlineFacts) (lines []HeadlineLine, nothing *statement)
 }
+
+// headlineElement is one element of a model.
+type headlineElement struct {
+	id string
+	// known tells whether the reader of the model recognises the value.
+	known func(facts headlineFacts, id string) bool
+	// nothingToRead is the reason (not_valid, in French) of an element whose images or
+	// measurement the exam does not have; "" when the element must have a value.
+	nothingToRead string
+}
+
+const (
+	noLeftRun     = "aucune injection de la coronaire gauche lisible"
+	noCoronaryRun = "aucune injection coronaire lisible"
+	noMeasure     = "non mesuré pendant l'échographie"
+	noDoppler     = "aucun Doppler aortique mesuré"
+)
 
 // headlineModels are the models with words in the element registry, in the order their
 // lines are shown. DeepCORO-CTO is not here: all its elements begin with "if a chronic
 // occlusion is confirmed", and it names an artery on every exam.
 var headlineModels = []headlineModel{
-	{name: CoronaryModel, lead: true, decides: true, elements: []string{
-		"deepcoro-jepa.vessel.left-main", "deepcoro-jepa.vessel.lad", "deepcoro-jepa.vessel.lcx", "deepcoro-jepa.vessel.rca",
-		"deepcoro-jepa.cto-segments", "deepcoro-jepa.thrombus-segments", "deepcoro-jepa.lad.physiology"}},
+	{name: CoronaryModel, lead: true, decides: true, elements: []headlineElement{
+		{id: "deepcoro-jepa.vessel.left-main", known: knownVessel}, {id: "deepcoro-jepa.vessel.lad", known: knownVessel},
+		{id: "deepcoro-jepa.vessel.lcx", known: knownVessel}, {id: "deepcoro-jepa.vessel.rca", known: knownVessel},
+		{id: "deepcoro-jepa.cto-segments", known: knownSegments}, {id: "deepcoro-jepa.thrombus-segments", known: knownSegments},
+		{id: physiologyElement, known: oneOf("abnormal not_abnormal")}}},
 	{name: "DeepCORO-SCAD", read: readFlags(headlineFlag{"deepcoro-scad.suspected", Text{"Dissection spontanée", "Spontaneous dissection"},
 		Text{"Dissection coronarienne spontanée suspectée", "Spontaneous coronary artery dissection suspected"}}),
-		elements: []string{"deepcoro-scad.suspected"}},
-	{name: "DeepCORO-SYNTAX", read: readSyntax, elements: []string{"deepcoro-syntax.band"}},
-	{name: "CathEF-CLIP", read: readAngiogramLVEF, elements: []string{"cathef-clip.lvef", "cathef-clip.reduced-ef"}},
-	{name: "DeepRV-CLIP", read: readRightVentricle, elements: []string{"deeprv-clip.rv-function"}},
-	{name: "DeepCORO-MACE", read: readMACE, elements: []string{"deepcoro-mace.composite-mace"}},
-	{name: "echo-sr-measurements", lead: true, read: readMeasuredEcho, elements: []string{measuredLVEF, "echo-sr.as-grade"}},
-	{name: "PanEcho", lead: true, decides: true, read: readEcho("panecho"),
-		elements: []string{"panecho.lvef", "panecho.lv-systolic-function", "panecho.conclusion"}},
-	{name: "EchoAlign", lead: true, decides: true, read: readEcho("echoalign"),
-		elements: []string{"echoalign.lvef", "echoalign.lv-systolic-function", "echoalign.conclusion"}},
+		elements: []headlineElement{{id: "deepcoro-scad.suspected", known: knownFlag}}},
+	{name: "DeepCORO-SYNTAX", read: readSyntax, elements: []headlineElement{{id: "deepcoro-syntax.band", known: knownSyntaxClass}}},
+	{name: "CathEF-CLIP", read: readAngiogramLVEF, elements: []headlineElement{
+		{id: "cathef-clip.lvef", known: knownNumber, nothingToRead: noLeftRun},
+		{id: "cathef-clip.reduced-ef", known: oneOf("reduced preserved"), nothingToRead: noLeftRun}}},
+	{name: "DeepRV-CLIP", read: readRightVentricle, elements: []headlineElement{
+		{id: "deeprv-clip.rv-function", known: oneOf("abnormal normal"), nothingToRead: noCoronaryRun}}},
+	{name: "DeepCORO-MACE", read: readMACE, elements: []headlineElement{{id: "deepcoro-mace.composite-mace", known: knownScore}}},
+	{name: "echo-sr-measurements", lead: true, read: readMeasuredEcho, elements: []headlineElement{
+		{id: measuredLVEF, known: knownNumber, nothingToRead: noMeasure},
+		{id: "echo-sr.as-grade", known: oneOf("none none_or_mild mild moderate severe"), nothingToRead: noDoppler}}},
+	{name: "PanEcho", lead: true, decides: true, read: readEcho("panecho"), elements: []headlineElement{
+		{id: "panecho.lvef", known: knownNumber}, {id: "panecho.lv-systolic-function", known: oneOf("0 1 2")},
+		{id: "panecho.conclusion", known: knownLines}}},
+	{name: "EchoAlign", lead: true, decides: true, read: readEcho("echoalign"), elements: []headlineElement{
+		{id: "echoalign.lvef", known: knownNumber},
+		{id: "echoalign.lv-systolic-function", known: oneOf("normal mildly_reduced moderately_reduced severely_reduced")},
+		{id: "echoalign.conclusion", known: knownLines}}},
 	{name: "DeepECG-CLIP-DINOv3", lead: true, decides: true, read: readFlags(ecgFlags...), elements: flagElements(ecgFlags)},
 }
-
-// nothingHidden are the reasons of an element without a value that hide no finding: the
-// model has no such output, or did not have the images for it. With any other (unreadable, a
-// version without a description, a provisional or a failed run) the exam is not called normal.
-var nothingHidden = set("value_missing not_valid not_imaged not_in_this_version")
 
 // CoronaryModel is the model that leads an angiogram.
 const CoronaryModel = "DeepCORO-JEPA"
@@ -100,17 +122,117 @@ const CoronaryModel = "DeepCORO-JEPA"
 // notImagedCode is the reason of the registry for a vessel of a side without a video.
 const notImagedCode = "not_imaged"
 
-const measuredLVEF = "echo-sr.lvef"
+const (
+	measuredLVEF      = "echo-sr.lvef"
+	physiologyElement = "deepcoro-jepa.lad.physiology"
+)
 
 // HeadlineElements are the elements to resolve for the models that have a result.
 func HeadlineElements(models []string) []string {
 	elements := []string{}
 	for _, model := range headlineModels {
 		if slices.Contains(models, model.name) {
-			elements = append(elements, model.elements...)
+			for _, element := range model.elements {
+				elements = append(elements, element.id)
+			}
 		}
 	}
 	return elements
+}
+
+// readWhole is the one condition of a headline without a finding, whatever the models of the
+// exam: every element asked for came back from its model, no later run of that model failed
+// or is unfinished, and the element has words and a value that its reader recognises, or a
+// reason that hides nothing.
+func (facts headlineFacts) readWhole(models []string, sides CoronarySides) bool {
+	for _, model := range headlineModels {
+		if !slices.Contains(models, model.name) {
+			continue
+		}
+		for _, element := range model.elements {
+			fact := facts[element.id]
+			if fact.Source == nil || fact.Source.ModelName != model.name || fact.Source.NewerRun != nil {
+				return false
+			}
+			if fact.State == ElementAssessed && !blank(*fact.Sentence) && element.known(facts, element.id) {
+				continue
+			}
+			if fact.State == ElementAssessed || !facts.hidesNothing(element, sides) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// hidesNothing tells whether an element has no value because there was nothing to read:
+//   - the side of the coronary tree has no video, and the vessel lines say it too;
+//   - no readable image or no measurement, in the very words of the registry: not_valid is
+//     also the code of values that disagree and of an unexpected unit;
+//   - no predicted physiology in the stored result. value_missing alone also covers a call
+//     without its number.
+//
+// A value missing anywhere else, or an output that this version does not describe, may be a finding.
+func (facts headlineFacts) hidesNothing(element headlineElement, sides CoronarySides) bool {
+	reason := facts[element.id].Reason
+	if reason == nil {
+		return false
+	}
+	switch reason.Code {
+	case notImagedCode:
+		_, side := facts.notRead()
+		return side != ""
+	case "not_valid":
+		return element.nothingToRead != "" && reason.FR == element.nothingToRead
+	case "value_missing":
+		return element.id == physiologyElement && sides.checked && !sides.physiology
+	}
+	return false
+}
+
+func blank(text Text) bool {
+	return withoutFinalStop(text.FR) == "" || withoutFinalStop(text.EN) == ""
+}
+
+func knownVessel(facts headlineFacts, id string) bool { return len(aiSegmentsOf(facts[id])) > 0 }
+
+func knownFlag(facts headlineFacts, id string) bool {
+	var flagged bool
+	return facts.value(id, &flagged)
+}
+
+func knownSegments(facts headlineFacts, id string) bool {
+	var segments []string
+	return facts.value(id, &segments) && !slices.ContainsFunc(segments, func(name string) bool { return !aiSegments[name] })
+}
+
+func knownSyntaxClass(facts headlineFacts, id string) bool {
+	var class int
+	return facts.value(id, &class) && class >= 0 && class <= 3
+}
+
+func knownNumber(facts headlineFacts, id string) bool {
+	var number float64
+	_, printed := facts.number(id)
+	return printed && facts.value(id, &number) && number > 0 && number <= 100
+}
+
+func knownScore(facts headlineFacts, id string) bool {
+	var score float64
+	return facts.value(id, &score) && score >= 0 && score <= 1 && len(readScore(facts)) > 0
+}
+
+func knownLines(facts headlineFacts, id string) bool {
+	var lines []Text
+	return facts.value(id, &lines) && !slices.ContainsFunc(lines, blank)
+}
+
+func oneOf(values string) func(headlineFacts, string) bool {
+	known := set(values)
+	return func(facts headlineFacts, id string) bool {
+		var value string
+		return facts.value(id, &value) && known[value]
+	}
 }
 
 // HeadlineOf reads the headline and the lines of one exam. facts are the elements of
@@ -121,14 +243,14 @@ func HeadlineElements(models []string) []string {
 func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete bool) Headline {
 	known := headlineFacts{}
 	for _, fact := range facts {
-		known[fact.ID] = fact
-		if fact.State != ElementAssessed && (fact.Reason == nil || !nothingHidden[fact.Reason.Code]) {
-			complete = false
+		if fact.Sentence == nil {
+			fact.Sentence = &Text{} // an abnormal value without words is still a finding
 		}
+		known[fact.ID] = fact
 	}
 	headline := Headline{Level: LevelNone, Lines: []HeadlineLine{}}
 	var nothing *statement
-	nothingModel, undecided := "", !complete
+	nothingModel, undecided := "", !complete || !known.readWhole(models, sides)
 	for _, model := range headlineModels {
 		if !slices.Contains(models, model.name) {
 			continue
@@ -138,15 +260,19 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 			read = sides.readCoronaries
 		}
 		lines, says := read(known)
-		source, newer := known.source(model.elements)
+		source := known.source(model.elements)
 		for _, line := range lines {
+			if line.Level == LevelAbnormal && blank(line.Text) {
+				line.Text = Text{FR: "Anomalie détectée", EN: "Abnormality detected"}
+				line.alone = Text{FR: line.Topic.FR + " : anomalie détectée", EN: line.Topic.EN + ": abnormality detected"}
+			}
 			line.Source, line.lead = source, model.lead
 			headline.Lines = append(headline.Lines, line)
 		}
 		if !model.decides {
 			continue
 		}
-		if says == nil || newer {
+		if says == nil {
 			undecided = true
 		} else if nothing == nil {
 			nothing, nothingModel = says, source.ModelName
@@ -168,15 +294,14 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 	return headline
 }
 
-// source is the run of these elements, which are of one model, and whether a later run of
-// that model failed or has not finished.
-func (facts headlineFacts) source(elements []string) (FactSource, bool) {
-	for _, id := range elements {
-		if source := facts[id].Source; source != nil {
-			return *source, source.NewerRun != nil
+// source is the run of these elements, which are of one model.
+func (facts headlineFacts) source(elements []headlineElement) FactSource {
+	for _, element := range elements {
+		if source := facts[element.id].Source; source != nil {
+			return *source
 		}
 	}
-	return FactSource{}, false
+	return FactSource{}
 }
 
 // value decodes the value of an assessed element; false when there is none to read.
@@ -192,11 +317,17 @@ func abnormal(topic, text, alone Text, rank int) HeadlineLine {
 func capital(text Text) Text { return Text{FR: capitalized(text.FR), EN: capitalized(text.EN)} }
 
 func capitalized(text string) string {
+	if text == "" {
+		return ""
+	}
 	first, size := utf8.DecodeRuneInString(text)
 	return string(unicode.ToUpper(first)) + text[size:]
 }
 
 func uncapitalized(text string) string {
+	if text == "" {
+		return ""
+	}
 	first, size := utf8.DecodeRuneInString(text)
 	return string(unicode.ToLower(first)) + text[size:]
 }
@@ -268,6 +399,8 @@ type CoronarySides struct {
 	// missing is the side without a video, "left" or "right"; "" when both were read.
 	missing  string
 	segments []string // those of the missing side
+	// physiology: the result holds a predicted physiology, a number or a call.
+	physiology bool
 }
 
 // CoronarySidesOf reads the stored result of CoronaryModel. The vessel lines of study-service
@@ -283,6 +416,10 @@ func CoronarySidesOf(result json.RawMessage) CoronarySides {
 				Missing   *string  `json:"not_assessed_side"`
 				Segments  []string `json:"not_assessed_segments"`
 			} `json:"side_check"`
+			Physiology map[string]any `json:"lad_physiology"`
+			Reading    struct {
+				Physiology any `json:"physiology"`
+			} `json:"final_reading"`
 		} `json:"predictions"`
 	}
 	if json.Unmarshal(result, &stored) != nil || !stored.Predictions.SideCheck.Available {
@@ -290,6 +427,10 @@ func CoronarySidesOf(result json.RawMessage) CoronarySides {
 	}
 	check := stored.Predictions.SideCheck
 	sides := CoronarySides{checked: true, segments: check.Segments}
+	sides.physiology = stored.Predictions.Reading.Physiology != nil
+	for _, output := range []string{"ffr", "ifr", "ffr_abnormal", "ifr_abnormal"} {
+		sides.physiology = sides.physiology || stored.Predictions.Physiology[output] != nil
+	}
 	if check.Missing != nil {
 		sides.missing = *check.Missing
 	}
@@ -416,8 +557,8 @@ func (sides CoronarySides) readCoronaries(facts headlineFacts) (lines []Headline
 		lines = append(lines, abnormal(thrombusTopic, capital(names), Text{FR: "Thrombus : " + names.FR, EN: "Thrombus: " + names.EN}, 2))
 	}
 	var call string
-	if facts.value("deepcoro-jepa.lad.physiology", &call) && call == "abnormal" {
-		_, text := splitLabel(facts["deepcoro-jepa.lad.physiology"].Sentence.Filled())
+	if facts.value(physiologyElement, &call) && call == "abnormal" {
+		_, text := splitLabel(facts[physiologyElement].Sentence.Filled())
 		text = capital(withoutBrackets(text))
 		lines = append(lines, abnormal(physiologyTopic, text, Text{FR: text.FR + ", IVA", EN: text.EN + ", LAD"}, 1))
 	}
@@ -486,10 +627,10 @@ var ecgFlags = []headlineFlag{
 		Text{"Cardiomyopathie hypertrophique suspectée", "Hypertrophic cardiomyopathy suspected"}},
 }
 
-func flagElements(flags []headlineFlag) []string {
-	elements := []string{}
+func flagElements(flags []headlineFlag) []headlineElement {
+	elements := []headlineElement{}
 	for _, flag := range flags {
-		elements = append(elements, flag.element)
+		elements = append(elements, headlineElement{id: flag.element, known: knownFlag})
 	}
 	return elements
 }
@@ -579,26 +720,33 @@ func (facts headlineFacts) lvef(id string) (Text, bool) {
 func readAngiogramLVEF(facts headlineFacts) ([]HeadlineLine, *statement) {
 	text, found := facts.lvef("cathef-clip.lvef")
 	var call string
-	called := facts.value("cathef-clip.reduced-ef", &call)
-	reduced := called && call == "reduced"
+	reduced := facts.value("cathef-clip.reduced-ef", &call) && call == "reduced"
+	// The number and the call disagree: one of the two says that the LVEF is reduced.
+	contradicts := facts.contradicts("cathef-clip.lvef") || facts.contradicts("cathef-clip.reduced-ef")
 	switch {
-	case called && strings.Contains(facts["cathef-clip.reduced-ef"].Sentence.FR, "Discordance"):
-		// One of the two says that the LVEF is reduced.
-		text = Text{FR: text.FR + ", le modèle se contredit", EN: text.EN + ", the model disagrees with itself"}
+	case !reduced && !contradicts:
 		if !found {
 			return nil, nil
 		}
-		return []HeadlineLine{abnormal(leftVentricleTopic, text, text, 0)}, nil
-	case reduced && found:
-		text = Text{FR: text.FR + ", réduite", EN: text.EN + ", reduced"}
-		return []HeadlineLine{abnormal(leftVentricleTopic, text, text, 0)}, nil
-	case reduced:
-		text = Text{FR: "FEVG réduite (< 40 %)", EN: "Reduced LVEF (< 40%)"}
-		return []HeadlineLine{abnormal(leftVentricleTopic, text, text, 0)}, nil
-	case found:
 		return []HeadlineLine{{Topic: leftVentricleTopic, Text: text, Level: LevelNone}}, nil
+	case !found && reduced:
+		text = Text{FR: "FEVG réduite", EN: "Reduced LVEF"}
+	case !found:
+		text = Text{FR: "FEVG", EN: "LVEF"}
+	case !contradicts:
+		text = Text{FR: text.FR + ", réduite", EN: text.EN + ", reduced"}
 	}
-	return nil, nil
+	if contradicts {
+		text = Text{FR: text.FR + ", le modèle se contredit", EN: text.EN + ", the model disagrees with itself"}
+	}
+	return []HeadlineLine{abnormal(leftVentricleTopic, text, text, 0)}, nil
+}
+
+// contradicts tells whether the sentence of an element says that the model disagrees with itself.
+func (facts headlineFacts) contradicts(id string) bool {
+	fact := facts[id]
+	return fact.assessed() && fact.Source != nil &&
+		(strings.Contains(fact.Sentence.FR, "Discordance") || strings.Contains(fact.Sentence.EN, "disagrees with itself"))
 }
 
 func readRightVentricle(facts headlineFacts) ([]HeadlineLine, *statement) {
@@ -616,16 +764,18 @@ func readRightVentricle(facts headlineFacts) ([]HeadlineLine, *statement) {
 	return nil, nil
 }
 
-func readMACE(facts headlineFacts) ([]HeadlineLine, *statement) {
+func readMACE(facts headlineFacts) ([]HeadlineLine, *statement) { return readScore(facts), nil }
+
+func readScore(facts headlineFacts) []HeadlineLine {
 	fact := facts["deepcoro-mace.composite-mace"]
 	if !fact.assessed() || fact.Source == nil {
-		return nil, nil
+		return nil
 	}
 	topic, text := splitLabel(fact.Sentence.Filled())
 	if topic == nil {
-		return nil, nil
+		return nil
 	}
-	return []HeadlineLine{{Topic: *topic, Text: capital(text), Level: LevelNone}}, nil
+	return []HeadlineLine{{Topic: *topic, Text: capital(text), Level: LevelNone}}
 }
 
 // Echocardiography.

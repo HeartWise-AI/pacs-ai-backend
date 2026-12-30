@@ -172,7 +172,7 @@ func TestWorklistHeadlinesAnswerTheContract(t *testing.T) {
 	require.JSONEq(t, `{"studies":{"`+study+`":{"headline":{"fr":"FEVG ~30 %, réduite","en":"LVEF ~30%, reduced"},"level":"abnormal","provisional":false,"modelName":"CathEF-CLIP","lines":[`+
 		line("Coronaires", "Coronary arteries", "Pas de sténose significative", "No significant stenosis", "normal", "DeepCORO-JEPA")+`,`+
 		line("Occlusion chronique", "Chronic occlusion", "Non détectée", "Not detected", "none", "DeepCORO-JEPA")+`,`+
-		line("Ventricule gauche", "Left ventricle", "FEVG ~30 %, réduite", "LVEF ~30%, reduced", "abnormal", "CathEF-CLIP")+`]}}}`, string(body))
+		line("Ventricule gauche", "Left ventricle", "FEVG ~30 %, réduite", "LVEF ~30%, reduced", "abnormal", "CathEF-CLIP")+`]}},"notRead":[]}`, string(body))
 	require.Equal(t, []string{study}, backend.elements)
 }
 
@@ -265,7 +265,14 @@ func TestWorklistHeadlinesKeepOnlyTheRunsShown(t *testing.T) {
 		require.Empty(t, headline.Lines)
 	}
 	headline, _, _ := read("provisional", func(*headlineBackend) {})
-	require.True(t, headline.Provisional) // study-service says it
+	require.True(t, headline.Provisional)                                 // study-service says it
+	headline, _, _ = read("provisional", func(backend *headlineBackend) { // and names the run
+		backend.resolved = func(_, answer string) string {
+			return strings.ReplaceAll(answer, `"source": null`, `"source": {"modelName":"DeepCORO-JEPA","jobId":"job-DeepCORO-JEPA"}`)
+		}
+	})
+	require.True(t, headline.Provisional)
+	require.Nil(t, headline.Headline)
 	// One of two results is provisional: the other one's finding stands.
 	headline, _, _ = read("none_reduced_lvef", eachResult(func(result *serviceTypes.StudyServiceLatestResult) {
 		if result.ModelName == "DeepCORO-JEPA" {
@@ -374,11 +381,19 @@ func TestWorklistHeadlinesAreBoundedAndLogNoIdentifier(t *testing.T) {
 	var logged bytes.Buffer
 	log.SetOutput(&logged)
 	defer log.SetOutput(os.Stderr)
+	// notRead names what the answer leaves out, in the order asked.
+	ask := func(t *testing.T) (map[string]serviceTypes.WorklistHeadline, []string) {
+		answer, err := service.GetWorklistHeadlines(context.Background(), serviceTypes.GetWorklistHeadlines{TenantID: "tenant-a", StudyInstanceUIDs: studies})
+		require.NoError(t, err)
+		require.Equal(t, slices.DeleteFunc(slices.Clone(studies), func(study string) bool { _, read := answer.Studies[study]; return read }), answer.NotRead)
+		return answer.Studies, answer.NotRead
+	}
 	synctest.Test(t, func(t *testing.T) {
 		backend.wait = time.Second
 		start := time.Now()
-		seen := headlinesOf(t, service, context.Background(), "tenant-a", studies...)
-		require.Len(t, seen, 24) // one failure leaves out one study
+		seen, notRead := ask(t)
+		require.Len(t, seen, 24)
+		require.Equal(t, []string{studies[3]}, notRead) // one failure leaves out one study
 		require.Equal(t, 7*time.Second, time.Since(start))
 		require.Equal(t, worklistHeadlineConcurrency, backend.most)
 		// Cost of a page of 25.
@@ -389,10 +404,62 @@ func TestWorklistHeadlinesAreBoundedAndLogNoIdentifier(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		backend.wait = 3 * time.Second
 		start := time.Now()
-		seen := headlinesOf(t, service, context.Background(), "tenant-a", studies...)
+		seen, notRead := ask(t)
 		require.Equal(t, worklistHeadlineTimeout, time.Since(start))
 		require.Len(t, seen, 7) // two rounds of four, less the failure
+		require.Len(t, notRead, 18)
 	})
 	require.Contains(t, logged.String(), "asked=25 left_out=1")
 	require.NotContains(t, logged.String(), headlineRoot)
+}
+
+// notRead names no study that the user may not see, and none without a result.
+func TestWorklistHeadlinesNameTheStudiesNotRead(t *testing.T) {
+	upload, failing, open, empty, wrong := headlineStudy(1), headlineStudy(2), headlineStudy(3), headlineStudy(4), headlineStudy(5)
+	studies := []string{wrong, upload, failing, open, empty}
+	service, backend := newHeadlineService(t, map[string]string{upload: "severe", failing: "severe", open: "severe", wrong: "severe"})
+	service.ResultVisibility = &orthancRepository.UploadResultVisibility{Uploads: headlineUploads{{TenantID: "tenant-a", StudyInstanceUID: upload, UploadedByUserID: "user-a"}}}
+	backend.err = map[string]error{upload: errors.New("refused"), failing: errors.New("refused")}
+	backend.resolved = func(study, answer string) string {
+		if study == wrong {
+			return `{}`
+		}
+		return answer
+	}
+	ask := func(user string) serviceTypes.WorklistHeadlines {
+		ctx := accessctx.WithAccess(context.WithValue(context.Background(), iamTypes.UserIDCtx, user), accessEntity.ForRole(iamEntity.UserRole, nil))
+		answer, err := service.GetWorklistHeadlines(ctx, serviceTypes.GetWorklistHeadlines{TenantID: "tenant-a", StudyInstanceUIDs: studies})
+		require.NoError(t, err)
+		return answer
+	}
+	require.Equal(t, []string{wrong, upload, failing}, ask("user-a").NotRead)
+	other := ask("user-b")
+	require.Equal(t, []string{wrong, failing}, other.NotRead)
+	require.Len(t, other.Studies, 1)
+
+	// The time runs out, or every slot is taken, before the upload of the other user is looked at.
+	for name, prepare := range map[string]func(){
+		"time": func() { backend.wait = time.Minute },
+		"slot": func() {
+			backend.wait = 0
+			worklistHeadlineSlot = make(chan struct{})
+		},
+	} {
+		slots := worklistHeadlineSlot
+		synctest.Test(t, func(t *testing.T) {
+			prepare()
+			answer := ask("user-b")
+			require.Empty(t, answer.Studies, name)
+			require.Equal(t, []string{wrong, failing, open, empty}, answer.NotRead, name)
+		})
+		worklistHeadlineSlot = slots
+	}
+
+	// Who may see them cannot be read: none is named.
+	backend.wait = 0
+	service.ResultVisibility = brokenVisibility{}
+	answer := ask("user-a")
+	require.Empty(t, answer.Studies)
+	require.NotNil(t, answer.NotRead)
+	require.Empty(t, answer.NotRead)
 }

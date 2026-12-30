@@ -292,3 +292,202 @@ func TestANormalHeadlineNeedsBothSides(t *testing.T) {
 	_, unread, _ := readHeadlineExams(t).exam(t, "unreadable")
 	require.False(t, CoronarySidesDecide(unread))
 }
+
+// quietExams are an angiogram and an echocardiogram on which every model answered every
+// element and found nothing.
+func quietExams(t *testing.T) map[string]struct {
+	models []string
+	facts  []Fact
+	sides  CoronarySides
+} {
+	t.Helper()
+	exams := readHeadlineExams(t)
+	quiet := map[string]struct {
+		models []string
+		facts  []Fact
+		sides  CoronarySides
+	}{}
+	add := func(name string, facts []Fact, models []string, sides CoronarySides, change map[string]string) {
+		for index := range facts {
+			if value, found := change[facts[index].ID]; found {
+				facts[index].State, facts[index].Reason, facts[index].Value = ElementAssessed, nil, json.RawMessage(value)
+				facts[index].Sentence = &Text{FR: "Phrase : ~55 %.", EN: "Sentence: ~55%."}
+			}
+		}
+		quiet[name] = struct {
+			models []string
+			facts  []Fact
+			sides  CoronarySides
+		}{models, facts, sides}
+	}
+	models, facts, sides := exams.exam(t, "none_all_quiet")
+	add("angiogram", facts, models, sides, map[string]string{physiologyElement: `"not_abnormal"`})
+	models, facts, _ = exams.exam(t, "echo_both_quiet")
+	_, measured, _ := exams.exam(t, "echo_sr")
+	add("echo", append(facts, measured...), append(models, "echo-sr-measurements"), CoronarySides{}, map[string]string{"echo-sr.as-grade": `"none"`})
+	return quiet
+}
+
+// One rule: a headline without a finding needs every element of every model of the exam.
+func TestAHeadlineWithoutAFindingNeedsEveryElement(t *testing.T) {
+	reasoned := func(code, words string) func(*Fact) {
+		return func(fact *Fact) {
+			fact.Value = nil // Unmarshal writes into the bytes that the other exams share
+			require.NoError(t, json.Unmarshal([]byte(`{"state":"not_assessed","value":null,"reason":{"code":"`+code+`","fr":"`+words+`","en":"`+words+`"}}`), fact))
+			fact.Sentence = nil
+		}
+	}
+	value := func(value string) func(*Fact) {
+		return func(fact *Fact) { fact.Value = json.RawMessage(value) }
+	}
+	damages := map[string]func(*Fact){
+		"removed":           func(fact *Fact) { *fact = Fact{ID: "other"} },
+		"no value":          func(fact *Fact) { fact.Value = nil },
+		"null":              value(`null`),
+		"wrong type":        value(`{"a":1}`),
+		"text":              value(`"new_value"`),
+		"impossible number": value(`-7.5`),
+		"list":              value(`["new_value"]`),
+		"no sentence":       func(fact *Fact) { fact.Sentence = nil },
+		"empty sentence":    func(fact *Fact) { fact.Sentence = &Text{} },
+		"no source":         func(fact *Fact) { fact.Source = nil },
+		"another model":     func(fact *Fact) { fact.Source.ModelName = "MedGemma" },
+		"newer failed":      func(fact *Fact) { fact.Source.NewerRun = &NewerRun{Status: "failed"} },
+		"newer running":     func(fact *Fact) { fact.Source.NewerRun = &NewerRun{Status: "running"} },
+		"without a reason":  func(fact *Fact) { fact.State = "not_assessed" },
+		"values that clash": reasoned("not_valid", "valeurs discordantes"),
+		"unexpected unit":   reasoned("not_valid", "unité inattendue dans le rapport structuré"),
+	}
+	for _, code := range strings.Fields("not_imaged value_missing value_unreadable not_in_this_version version_not_declared sides_not_stated " +
+		"provisional_result latest_run_failed run_in_progress no_result model_not_available unknown_element new_code") {
+		damages[code] = reasoned(code, "aucune valeur dans le résultat")
+	}
+	asked := []string{}
+	for name, exam := range quietExams(t) {
+		whole := HeadlineOf(exam.models, exam.facts, exam.sides, true)
+		require.NotNil(t, whole.Text, name)
+		require.Equal(t, map[string]string{"angiogram": LevelNormal, "echo": LevelNone}[name], whole.Level)
+		ids := HeadlineElements(exam.models)
+		asked = append(asked, ids...)
+		for index, fact := range exam.facts {
+			require.Contains(t, ids, fact.ID)
+			for damage, change := range damages {
+				if fact.ID == physiologyElement && damage == "value_missing" {
+					continue // harmless: see below
+				}
+				damaged := slices.Clone(exam.facts)
+				source := *fact.Source
+				damaged[index].Source = &source
+				change(&damaged[index])
+				headline := HeadlineOf(exam.models, damaged, exam.sides, true)
+				require.NotEqual(t, LevelNormal, headline.Level, "%s %s", fact.ID, damage)
+				require.True(t, headline.Text == nil || headline.Level == LevelAbnormal, "%s %s", fact.ID, damage)
+			}
+		}
+		require.Len(t, exam.facts, len(ids))
+		require.Equal(t, whole, HeadlineOf(exam.models, exam.facts, exam.sides, true)) // no damage leaked into another
+	}
+	// Every model is in the table, but the ECG, which is never quiet.
+	for _, model := range headlineModels {
+		for _, element := range model.elements {
+			require.True(t, slices.Contains(asked, element.id) || model.name == "DeepECG-CLIP-DINOv3", element.id)
+		}
+	}
+}
+
+// What the exam does not have hides nothing, in the words of the registry only.
+func TestAnElementWithNothingToReadIsHarmless(t *testing.T) {
+	exams := quietExams(t)
+	without := func(exam string, sides CoronarySides, ids, code, words string) Headline {
+		facts := slices.Clone(exams[exam].facts)
+		for index := range facts {
+			if slices.Contains(strings.Fields(ids), facts[index].ID) {
+				facts[index].Value = nil
+				require.NoError(t, json.Unmarshal([]byte(`{"state":"not_assessed","sentence":null,"value":null,"reason":{"code":"`+code+`","fr":"`+words+`"}}`), &facts[index]))
+			}
+		}
+		return HeadlineOf(exams[exam].models, facts, sides, true)
+	}
+	both := exams["angiogram"].sides
+	require.Equal(t, LevelNormal, without("angiogram", both, "cathef-clip.lvef cathef-clip.reduced-ef", "not_valid", noLeftRun).Level)
+	require.Equal(t, LevelNormal, without("angiogram", both, "deeprv-clip.rv-function", "not_valid", noCoronaryRun).Level)
+	require.NotNil(t, without("echo", both, measuredLVEF, "not_valid", noMeasure).Text)
+	require.NotNil(t, without("echo", both, "echo-sr.as-grade", "not_valid", noDoppler).Text)
+
+	// No predicted physiology in the result, or one that was not given.
+	require.Equal(t, LevelNormal, without("angiogram", both, physiologyElement, "value_missing", "").Level)
+	for predictions, level := range map[string]string{
+		`"lad_physiology":null`:                             LevelNormal,
+		`"lad_physiology":{"ffr":null,"ffr_abnormal":null}`: LevelNormal,
+		`"lad_physiology":{"ffr":null,"ffr_abnormal":true}`: LevelNone,
+		`"lad_physiology":{"ifr":0.8}`:                      LevelNone,
+		`"lad_physiology":"abnormal"`:                       LevelNone,
+		`"final_reading":{"physiology":{"call":"x"}}`:       LevelNone,
+	} {
+		sides := CoronarySidesOf(json.RawMessage(`{"predictions":{"side_check":{"available":true,"left_runs":4,"right_runs":3},` + predictions + `}}`))
+		require.Equal(t, level, without("angiogram", sides, physiologyElement, "value_missing", "").Level, predictions)
+	}
+
+	// The right side has no video: the SYNTAX score has no value either, and the headline says the side.
+	oneSide := CoronarySidesOf(json.RawMessage(`{"predictions":{"side_check":{"available":true,"left_runs":4,"right_runs":0,"not_assessed_side":"right",
+		"not_assessed_segments":["prox_rca","mid_rca","dist_rca","pda","posterolateral"]}}}`))
+	headline := without("angiogram", oneSide, "deepcoro-jepa.vessel.rca deepcoro-syntax.band", notImagedCode, "")
+	require.Equal(t, LevelNone, headline.Level)
+	require.NotNil(t, headline.Text)
+	require.Contains(t, headline.Text.FR, "Coronaire droite non évaluée")
+}
+
+// A finding stands whatever else could not be read, with or without its words.
+func TestAFindingAlwaysSurfaces(t *testing.T) {
+	exam := quietExams(t)["angiogram"]
+	with := func(change func(facts map[string]*Fact)) (string, string, string) {
+		facts, known := slices.Clone(exam.facts), map[string]*Fact{}
+		for index := range facts {
+			known[facts[index].ID] = &facts[index]
+		}
+		change(known)
+		headline := HeadlineOf(exam.models, facts, exam.sides, true)
+		fr, en := written(headline)
+		return headline.Level, fr, en
+	}
+	const lvef, call = "cathef-clip.lvef", "cathef-clip.reduced-ef"
+	noNumber := func(facts map[string]*Fact) {
+		facts[lvef].State, facts[lvef].Sentence, facts[lvef].Value = "not_assessed", nil, nil
+	}
+	discordance := &Text{FR: "Discordance du modèle.", EN: "The model disagrees with itself."}
+	for name, expected := range map[string]struct {
+		fr, en string
+		change func(facts map[string]*Fact)
+	}{
+		"reduced without a number": {"FEVG réduite", "Reduced LVEF", func(facts map[string]*Fact) {
+			noNumber(facts)
+			facts[call].Value = json.RawMessage(`"reduced"`)
+		}},
+		"reduced and contradicting, without a number": {"FEVG réduite, le modèle se contredit", "Reduced LVEF, the model disagrees with itself", func(facts map[string]*Fact) {
+			noNumber(facts)
+			facts[call].Value, facts[call].Sentence = json.RawMessage(`"reduced"`), discordance
+		}},
+		"contradicting, without a number": {"FEVG, le modèle se contredit", "LVEF, the model disagrees with itself", func(facts map[string]*Fact) {
+			noNumber(facts)
+			facts[call].Sentence = discordance
+		}},
+		"contradicting in English": {"FEVG ~55 %, le modèle se contredit", "LVEF ~55%, the model disagrees with itself", func(facts map[string]*Fact) {
+			facts[call].Sentence = &Text{EN: discordance.EN}
+		}},
+		"contradicting, said by the number only": {"FEVG ~55 %, le modèle se contredit", "LVEF ~55%, the model disagrees with itself", func(facts map[string]*Fact) {
+			facts[lvef].Sentence = &Text{FR: facts[lvef].Sentence.FR + " " + discordance.FR, EN: facts[lvef].Sentence.EN + " " + discordance.EN}
+			facts[call].Value = json.RawMessage(`"new_value"`)
+		}},
+		"dissection without a sentence": {"Dissection coronarienne spontanée suspectée", "Spontaneous coronary artery dissection suspected", func(facts map[string]*Fact) {
+			facts["deepcoro-scad.suspected"].Value, facts["deepcoro-scad.suspected"].Sentence = json.RawMessage(`true`), nil
+		}},
+		"thrombus without a sentence": {"Thrombus : anomalie détectée", "Thrombus: abnormality detected", func(facts map[string]*Fact) {
+			facts["deepcoro-jepa.thrombus-segments"].Value, facts["deepcoro-jepa.thrombus-segments"].Sentence = json.RawMessage(`["mid_rca"]`), nil
+		}},
+	} {
+		level, fr, en := with(expected.change)
+		require.Equal(t, []string{LevelAbnormal, expected.fr, expected.en}, []string{level, fr, en}, name)
+	}
+	require.Empty(t, capitalized(""))
+	require.Empty(t, uncapitalized(""))
+}

@@ -4171,7 +4171,7 @@
       "post": {
         "tags": ["inference"],
         "summary": "Get the main AI result of the studies of one page",
-        "description": "Off unless WORKLIST_HEADLINES_ENABLED is true (404). Read only; POST keeps the study UIDs out of the address. Callable by any authenticated tenant user. Same runs, study visibility and model access as latest-results (diagnostic phase). The sentences are written from the stored results by fixed rules, without a language model. A study the user may not read, without a result, or not read within the time limit is absent.",
+        "description": "Off unless WORKLIST_HEADLINES_ENABLED is true (404). Read only; POST keeps the study UIDs out of the address. Callable by any authenticated tenant user. Same runs, study visibility and model access as latest-results (diagnostic phase). The sentences are written from the stored results by fixed rules, without a language model. A study the user may not read, or without a completed result, is absent. notRead names the studies the user may read that were not answered this time (time limit, no free slot, a failed read): ask for them again.",
         "security": [{ "bearerAuth": [] }],
         "requestBody": {
           "required": true,
@@ -7763,11 +7763,16 @@
           "message": { "type": "string" },
           "data": {
             "type": "object",
-            "required": ["studies"],
+            "required": ["studies", "notRead"],
             "properties": {
               "studies": {
                 "type": "object",
                 "additionalProperties": { "$ref": "#/components/schemas/WorklistHeadline" }
+              },
+              "notRead": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Studies the user may read that were not answered this time. Empty when all were read."
               }
             }
           }

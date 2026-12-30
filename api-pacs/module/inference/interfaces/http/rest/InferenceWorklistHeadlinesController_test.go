@@ -29,7 +29,7 @@ func (service *headlinesQueryService) GetWorklistHeadlines(_ context.Context, da
 	service.asked = append(service.asked, data)
 	return serviceTypes.WorklistHeadlines{Studies: map[string]serviceTypes.WorklistHeadline{
 		"1.2.826.0.1.3680043.8.498.1": {Level: "none", Lines: []serviceTypes.WorklistHeadlineLine{}},
-	}}, service.err
+	}, NotRead: []string{}}, service.err
 }
 
 func postHeadlines(service *headlinesQueryService, tenantID, body string, access *accessEntity.Access) *httptest.ResponseRecorder {
@@ -54,7 +54,7 @@ func TestGetWorklistHeadlines(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, recorder.Code)
 	require.Equal(t, "no-store", recorder.Header().Get("Cache-Control"))
-	require.JSONEq(t, `{"studies":{"1.2.826.0.1.3680043.8.498.1":{"headline":null,"level":"none","provisional":false,"modelName":"","lines":[]}}}`,
+	require.JSONEq(t, `{"studies":{"1.2.826.0.1.3680043.8.498.1":{"headline":null,"level":"none","provisional":false,"modelName":"","lines":[]}},"notRead":[]}`,
 		string(decodeWorklistResponse(t, recorder).Data))
 	require.Len(t, service.asked, 1)
 	require.Equal(t, "tenant-a", service.asked[0].TenantID)
@@ -95,6 +95,9 @@ func TestWorklistOpenAPIDocumentsTheHeadlines(t *testing.T) {
 		require.Contains(t, operation["responses"], status)
 	}
 	schemas := openAPIMap(t, openAPIMap(t, document["components"])["schemas"])
+	data := openAPIMap(t, openAPIMap(t, openAPIMap(t, schemas["WorklistHeadlinesResponse"])["properties"])["data"])
+	require.ElementsMatch(t, []interface{}{"studies", "notRead"}, data["required"])
+	require.Contains(t, data["properties"], "notRead")
 	headline := openAPIMap(t, schemas["WorklistHeadline"])
 	require.ElementsMatch(t, []interface{}{"headline", "level", "provisional", "modelName", "lines"}, headline["required"])
 }
