@@ -1,0 +1,2719 @@
+{
+ "cases": {
+  "both labels": {
+   "jobs": {
+    "job-both": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-both",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-both",
+     "processing_run_id": "run-both",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 4
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-both",
+       "labelConflict": true,
+       "labels": [
+        "POST-PCI",
+        "DIAGNOSTIC"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-both",
+       "processingRunId": "run-both",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-both",
+         "labelConflict": true,
+         "labels": [
+          "POST-PCI",
+          "DIAGNOSTIC"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-both",
+         "processingRunId": "run-both",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-both",
+       "labelConflict": true,
+       "labels": [
+        "POST-PCI",
+        "DIAGNOSTIC"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-both",
+       "processingRunId": "run-both",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-both",
+         "labelConflict": true,
+         "labels": [
+          "POST-PCI",
+          "DIAGNOSTIC"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-both",
+         "processingRunId": "run-both",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-both",
+       "labelConflict": true,
+       "labels": [
+        "POST-PCI",
+        "DIAGNOSTIC"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-both",
+       "processingRunId": "run-both",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-both",
+         "labelConflict": true,
+         "labels": [
+          "POST-PCI",
+          "DIAGNOSTIC"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-both",
+         "processingRunId": "run-both",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  },
+  "choice before a label": {
+   "jobs": {
+    "job-chosen-then-moved": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-chosen-then-moved",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-chosen-then-moved",
+     "processing_run_id": "run-chosen-then-moved",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 9
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    },
+    "job-other": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:05:30-05:00",
+     "created_at": "2026-01-01T00:05:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-other",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-other",
+     "processing_run_id": "run-other",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 4
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [
+      {
+       "choice": {
+        "chosenAt": "2026-01-02T00:00:00Z",
+        "chosenBy": "user-1",
+        "newerRun": null
+       },
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-chosen-then-moved",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-chosen-then-moved",
+       "processingRunId": "run-chosen-then-moved",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:05:30-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-other",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-other",
+         "processingRunId": "run-other",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        },
+        {
+         "best": true,
+         "choice": {
+          "chosenAt": "2026-01-02T00:00:00Z",
+          "chosenBy": "user-1",
+          "newerRun": null
+         },
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-chosen-then-moved",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-chosen-then-moved",
+         "processingRunId": "run-chosen-then-moved",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "person",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "person",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": {
+        "chosenAt": "2026-01-02T00:00:00Z",
+        "chosenBy": "user-1",
+        "newerRun": null
+       },
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-chosen-then-moved",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-chosen-then-moved",
+       "processingRunId": "run-chosen-then-moved",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:05:30-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-other",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-other",
+         "processingRunId": "run-other",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        },
+        {
+         "best": true,
+         "choice": {
+          "chosenAt": "2026-01-02T00:00:00Z",
+          "chosenBy": "user-1",
+          "newerRun": null
+         },
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-chosen-then-moved",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-chosen-then-moved",
+         "processingRunId": "run-chosen-then-moved",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "person",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "person",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  },
+  "choice ended by a label": {
+   "jobs": {
+    "job-chosen-then-moved": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "post_pci",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-chosen-then-moved",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "label",
+     "processing_execution_id": "exec-chosen-then-moved",
+     "processing_run_id": "run-chosen-then-moved",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 9
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    },
+    "job-other": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:05:30-05:00",
+     "created_at": "2026-01-01T00:05:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-other",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-other",
+     "processing_run_id": "run-other",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 4
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:05:30-05:00",
+       "createdAt": "2026-01-01T00:05:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-other",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-other",
+       "processingRunId": "run-other",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:05:30-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-other",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-other",
+         "processingRunId": "run-other",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-chosen-then-moved",
+       "labelConflict": false,
+       "labels": [
+        "POST-PCI"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "label",
+       "processingExecutionId": "exec-chosen-then-moved",
+       "processingRunId": "run-chosen-then-moved",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "post_pci",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-chosen-then-moved",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "label",
+         "processingExecutionId": "exec-chosen-then-moved",
+         "processingRunId": "run-chosen-then-moved",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:05:30-05:00",
+       "createdAt": "2026-01-01T00:05:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-other",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-other",
+       "processingRunId": "run-other",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:05:30-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-other",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-other",
+         "processingRunId": "run-other",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      },
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-chosen-then-moved",
+       "labelConflict": false,
+       "labels": [
+        "POST-PCI"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "label",
+       "processingExecutionId": "exec-chosen-then-moved",
+       "processingRunId": "run-chosen-then-moved",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "post_pci",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-chosen-then-moved",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "label",
+         "processingExecutionId": "exec-chosen-then-moved",
+         "processingRunId": "run-chosen-then-moved",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  },
+  "choice replaced": {
+   "jobs": {
+    "job-few": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-few",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-few",
+     "processing_run_id": "run-few",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 2
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    },
+    "job-many": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2030-01-01T00:00:00-05:00",
+     "created_at": "2026-01-01T00:05:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-many",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-many",
+     "processing_run_id": "run-many",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 9
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [
+      {
+       "choice": {
+        "chosenAt": "2026-01-02T00:00:00Z",
+        "chosenBy": "user-1",
+        "newerRun": null
+       },
+       "completedAt": "2030-01-01T00:00:00-05:00",
+       "createdAt": "2026-01-01T00:05:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-many",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-many",
+       "processingRunId": "run-many",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": {
+          "chosenAt": "2026-01-02T00:00:00Z",
+          "chosenBy": "user-1",
+          "newerRun": null
+         },
+         "completedAt": "2030-01-01T00:00:00-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-many",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-many",
+         "processingRunId": "run-many",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "person",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        },
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 2,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-few",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-few",
+         "processingRunId": "run-few",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "person",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": {
+        "chosenAt": "2026-01-02T00:00:00Z",
+        "chosenBy": "user-1",
+        "newerRun": null
+       },
+       "completedAt": "2030-01-01T00:00:00-05:00",
+       "createdAt": "2026-01-01T00:05:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-many",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-many",
+       "processingRunId": "run-many",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": {
+          "chosenAt": "2026-01-02T00:00:00Z",
+          "chosenBy": "user-1",
+          "newerRun": null
+         },
+         "completedAt": "2030-01-01T00:00:00-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-many",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-many",
+         "processingRunId": "run-many",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "person",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        },
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 2,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-few",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-few",
+         "processingRunId": "run-few",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "person",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  },
+  "chosen": {
+   "jobs": {
+    "job-few": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-few",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-few",
+     "processing_run_id": "run-few",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 2
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    },
+    "job-many": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2030-01-01T00:00:00-05:00",
+     "created_at": "2026-01-01T00:05:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-many",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-many",
+     "processing_run_id": "run-many",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 9
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [
+      {
+       "choice": {
+        "chosenAt": "2026-01-02T00:00:00Z",
+        "chosenBy": "user-1",
+        "newerRun": {
+         "completedAt": "2030-01-01T00:00:00-05:00",
+         "jobId": "job-many"
+        }
+       },
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 2,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-few",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-few",
+       "processingRunId": "run-few",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2030-01-01T00:00:00-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-many",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-many",
+         "processingRunId": "run-many",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        },
+        {
+         "best": true,
+         "choice": {
+          "chosenAt": "2026-01-02T00:00:00Z",
+          "chosenBy": "user-1",
+          "newerRun": {
+           "completedAt": "2030-01-01T00:00:00-05:00",
+           "jobId": "job-many"
+          }
+         },
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 2,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-few",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-few",
+         "processingRunId": "run-few",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "person",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "person",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": {
+        "chosenAt": "2026-01-02T00:00:00Z",
+        "chosenBy": "user-1",
+        "newerRun": {
+         "completedAt": "2030-01-01T00:00:00-05:00",
+         "jobId": "job-many"
+        }
+       },
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 2,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-few",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-few",
+       "processingRunId": "run-few",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2030-01-01T00:00:00-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-many",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-many",
+         "processingRunId": "run-many",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        },
+        {
+         "best": true,
+         "choice": {
+          "chosenAt": "2026-01-02T00:00:00Z",
+          "chosenBy": "user-1",
+          "newerRun": {
+           "completedAt": "2030-01-01T00:00:00-05:00",
+           "jobId": "job-many"
+          }
+         },
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 2,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-few",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-few",
+         "processingRunId": "run-few",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "person",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "person",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  },
+  "chosen provisional": {
+   "jobs": {
+    "job-part": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": {
+      "kind": "partial"
+     },
+     "ingestion_job_id": null,
+     "job_id": "job-part",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-part",
+     "processing_run_id": "run-part",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 4
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    },
+    "job-whole": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:05:30-05:00",
+     "created_at": "2026-01-01T00:05:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": {
+      "kind": "whole"
+     },
+     "ingestion_job_id": null,
+     "job_id": "job-whole",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-whole",
+     "processing_run_id": "run-whole",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 9
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [
+      {
+       "choice": {
+        "chosenAt": "2026-01-02T00:00:00Z",
+        "chosenBy": "user-1",
+        "newerRun": null
+       },
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": {
+        "kind": "partial"
+       },
+       "inputVideoCount": null,
+       "jobId": "job-part",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-part",
+       "processingRunId": "run-part",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:05:30-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": {
+          "kind": "whole"
+         },
+         "inputVideoCount": null,
+         "jobId": "job-whole",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-whole",
+         "processingRunId": "run-whole",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        },
+        {
+         "best": true,
+         "choice": {
+          "chosenAt": "2026-01-02T00:00:00Z",
+          "chosenBy": "user-1",
+          "newerRun": null
+         },
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": {
+          "kind": "partial"
+         },
+         "inputVideoCount": null,
+         "jobId": "job-part",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-part",
+         "processingRunId": "run-part",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "person",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "person",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": {
+        "chosenAt": "2026-01-02T00:00:00Z",
+        "chosenBy": "user-1",
+        "newerRun": null
+       },
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": {
+        "kind": "partial"
+       },
+       "inputVideoCount": null,
+       "jobId": "job-part",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-part",
+       "processingRunId": "run-part",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:05:30-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": {
+          "kind": "whole"
+         },
+         "inputVideoCount": null,
+         "jobId": "job-whole",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-whole",
+         "processingRunId": "run-whole",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        },
+        {
+         "best": true,
+         "choice": {
+          "chosenAt": "2026-01-02T00:00:00Z",
+          "chosenBy": "user-1",
+          "newerRun": null
+         },
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": {
+          "kind": "partial"
+         },
+         "inputVideoCount": null,
+         "jobId": "job-part",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-part",
+         "processingRunId": "run-part",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "person",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "person",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  },
+  "dispatched post-PCI is best": {
+   "jobs": {
+    "job-moved": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "post_pci",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-moved",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "label",
+     "processing_execution_id": "exec-moved",
+     "processing_run_id": "run-moved",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 4
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    },
+    "job-post": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:09:30-05:00",
+     "created_at": "2026-01-01T00:09:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "post_pci",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-post",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": {
+      "phase": "post_pci",
+      "planned": true
+     },
+     "phase_source": "run",
+     "processing_execution_id": "exec-post",
+     "processing_run_id": "run-post",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 9
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "post_pci",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:09:30-05:00",
+       "createdAt": "2026-01-01T00:09:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-post",
+       "labelConflict": false,
+       "labels": [
+        "POST-PCI"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": {
+        "phase": "post_pci",
+        "planned": true
+       },
+       "phaseSource": "run",
+       "processingExecutionId": "exec-post",
+       "processingRunId": "run-post",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "post_pci",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:09:30-05:00",
+         "createdAt": "2026-01-01T00:09:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-post",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": {
+          "phase": "post_pci",
+          "planned": true
+         },
+         "phaseSource": "run",
+         "processingExecutionId": "exec-post",
+         "processingRunId": "run-post",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "post_pci"
+        },
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-moved",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "label",
+         "processingExecutionId": "exec-moved",
+         "processingRunId": "run-moved",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "post_pci"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:09:30-05:00",
+       "createdAt": "2026-01-01T00:09:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-post",
+       "labelConflict": false,
+       "labels": [
+        "POST-PCI"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": {
+        "phase": "post_pci",
+        "planned": true
+       },
+       "phaseSource": "run",
+       "processingExecutionId": "exec-post",
+       "processingRunId": "run-post",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "post_pci",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:09:30-05:00",
+         "createdAt": "2026-01-01T00:09:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-post",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": {
+          "phase": "post_pci",
+          "planned": true
+         },
+         "phaseSource": "run",
+         "processingExecutionId": "exec-post",
+         "processingRunId": "run-post",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "post_pci"
+        },
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-moved",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "label",
+         "processingExecutionId": "exec-moved",
+         "processingRunId": "run-moved",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "post_pci"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  },
+  "labelled diagnostic": {
+   "jobs": {
+    "job-relabelled": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-relabelled",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": {
+      "phase": "post_pci",
+      "planned": true
+     },
+     "phase_source": "label",
+     "processing_execution_id": "exec-relabelled",
+     "processing_run_id": "run-relabelled",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 4
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "post_pci",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-relabelled",
+       "labelConflict": false,
+       "labels": [
+        "DIAGNOSTIC"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": {
+        "phase": "post_pci",
+        "planned": true
+       },
+       "phaseSource": "label",
+       "processingExecutionId": "exec-relabelled",
+       "processingRunId": "run-relabelled",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-relabelled",
+         "labelConflict": false,
+         "labels": [
+          "DIAGNOSTIC"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": {
+          "phase": "post_pci",
+          "planned": true
+         },
+         "phaseSource": "label",
+         "processingExecutionId": "exec-relabelled",
+         "processingRunId": "run-relabelled",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "post_pci"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "post_pci"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-relabelled",
+       "labelConflict": false,
+       "labels": [
+        "DIAGNOSTIC"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": {
+        "phase": "post_pci",
+        "planned": true
+       },
+       "phaseSource": "label",
+       "processingExecutionId": "exec-relabelled",
+       "processingRunId": "run-relabelled",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-relabelled",
+         "labelConflict": false,
+         "labels": [
+          "DIAGNOSTIC"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": {
+          "phase": "post_pci",
+          "planned": true
+         },
+         "phaseSource": "label",
+         "processingExecutionId": "exec-relabelled",
+         "processingRunId": "run-relabelled",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "post_pci"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "post_pci"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  },
+  "labelled post-PCI": {
+   "jobs": {
+    "job-diagnostic": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:05:30-05:00",
+     "created_at": "2026-01-01T00:05:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "diagnostic",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-diagnostic",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": "exec-diagnostic",
+     "processing_run_id": "run-diagnostic",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 4
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    },
+    "job-moved": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:00:30-05:00",
+     "created_at": "2026-01-01T00:00:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "manual",
+     "effective_run_phase": "post_pci",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-moved",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "label",
+     "processing_execution_id": "exec-moved",
+     "processing_run_id": "run-moved",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 9
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "diagnostic",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    },
+    "job-post": {
+     "attempt": 1,
+     "candidate_id": null,
+     "celery_task_id": null,
+     "completed_at": "2026-01-01T00:09:30-05:00",
+     "created_at": "2026-01-01T00:09:00-05:00",
+     "dispatchSeriesInstanceUIDs": null,
+     "dispatch_kind": "automatic",
+     "effective_run_phase": "post_pci",
+     "error_message": null,
+     "exam_coverage": null,
+     "ingestion_job_id": null,
+     "job_id": "job-post",
+     "lifecycle_status": "completed",
+     "modality": "angiogram",
+     "model_name": "DeepCORO-JEPA",
+     "model_version": null,
+     "next_retry_at": null,
+     "partial_exam": null,
+     "patient_age_years": null,
+     "patient_id": "PAT001",
+     "patient_sex": null,
+     "phase_plan": null,
+     "phase_source": "run",
+     "processing_execution_id": null,
+     "processing_run_id": "run-post",
+     "qc": null,
+     "rerun_of": null,
+     "result_json": {
+      "diagnosticSelection": {
+       "eligibleVideoCount": 4
+      }
+     },
+     "retrieval_attempt_id": null,
+     "retry_of_job_id": null,
+     "run_phase": "post_pci",
+     "selectedViews": null,
+     "serving_identity": null,
+     "skip_reason_code": null,
+     "skip_reason_message": null,
+     "started_at": null,
+     "status": "completed",
+     "study_date": null,
+     "study_instance_uid": "1.2.3",
+     "tenant_id": "tenant-a"
+    }
+   },
+   "latest": {
+    "default": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:05:30-05:00",
+       "createdAt": "2026-01-01T00:05:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-diagnostic",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-diagnostic",
+       "processingRunId": "run-diagnostic",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:05:30-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-diagnostic",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-diagnostic",
+         "processingRunId": "run-diagnostic",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "label=POST-PCI": {
+     "label": "POST-PCI",
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-moved",
+       "labelConflict": false,
+       "labels": [
+        "POST-PCI"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "label",
+       "processingExecutionId": "exec-moved",
+       "processingRunId": "run-moved",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "post_pci",
+       "runs": [
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:09:30-05:00",
+         "createdAt": "2026-01-01T00:09:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-post",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": null,
+         "processingRunId": "run-post",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "post_pci"
+        },
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-moved",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "label",
+         "processingExecutionId": "exec-moved",
+         "processingRunId": "run-moved",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    },
+    "phases=all": {
+     "label": null,
+     "results": [
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:05:30-05:00",
+       "createdAt": "2026-01-01T00:05:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 4,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-diagnostic",
+       "labelConflict": false,
+       "labels": [],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "run",
+       "processingExecutionId": "exec-diagnostic",
+       "processingRunId": "run-diagnostic",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "diagnostic",
+       "runs": [
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:05:30-05:00",
+         "createdAt": "2026-01-01T00:05:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-diagnostic",
+         "labelConflict": false,
+         "labels": [],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": "exec-diagnostic",
+         "processingRunId": "run-diagnostic",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "diagnostic",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      },
+      {
+       "choice": null,
+       "completedAt": "2026-01-01T00:00:30-05:00",
+       "createdAt": "2026-01-01T00:00:00-05:00",
+       "dispatchSeriesInstanceUIDs": null,
+       "eligibleVideoCount": 9,
+       "exam_coverage": null,
+       "inputVideoCount": null,
+       "jobId": "job-moved",
+       "labelConflict": false,
+       "labels": [
+        "POST-PCI"
+       ],
+       "modality": "angiogram",
+       "modelName": "DeepCORO-JEPA",
+       "modelVersion": null,
+       "partialExam": null,
+       "phasePlan": null,
+       "phaseSource": "label",
+       "processingExecutionId": "exec-moved",
+       "processingRunId": "run-moved",
+       "rerunOf": null,
+       "retryOfJobId": null,
+       "runPhase": "post_pci",
+       "runs": [
+        {
+         "best": false,
+         "choice": null,
+         "completedAt": "2026-01-01T00:09:30-05:00",
+         "createdAt": "2026-01-01T00:09:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 4,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-post",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "run",
+         "processingExecutionId": null,
+         "processingRunId": "run-post",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": null,
+         "selectedViews": null,
+         "storedRunPhase": "post_pci"
+        },
+        {
+         "best": true,
+         "choice": null,
+         "completedAt": "2026-01-01T00:00:30-05:00",
+         "createdAt": "2026-01-01T00:00:00-05:00",
+         "dispatchSeriesInstanceUIDs": null,
+         "eligibleVideoCount": 9,
+         "exam_coverage": null,
+         "inputVideoCount": null,
+         "jobId": "job-moved",
+         "labelConflict": false,
+         "labels": [
+          "POST-PCI"
+         ],
+         "modelVersion": null,
+         "partialExam": null,
+         "phasePlan": null,
+         "phaseSource": "label",
+         "processingExecutionId": "exec-moved",
+         "processingRunId": "run-moved",
+         "rerunOf": null,
+         "retryOfJobId": null,
+         "runPhase": "post_pci",
+         "selectedBy": "rule",
+         "selectedViews": null,
+         "storedRunPhase": "diagnostic"
+        }
+       ],
+       "selectedBy": "rule",
+       "selectedViews": null,
+       "status": "completed",
+       "storedRunPhase": "diagnostic"
+      }
+     ],
+     "studyInstanceUID": "1.2.3"
+    }
+   }
+  }
+ },
+ "study_instance_uid": "1.2.3"
+}

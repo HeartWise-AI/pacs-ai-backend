@@ -7495,16 +7495,16 @@
           },
           "runPhase": {
             "type": "string",
-            "description": "Only with ?phases=all. The procedure phase the result counts as: a person's label wins over the recorded one."
+            "description": "With ?phases=all, and on every run of another phase answered to ?label= naming that phase (POST-PCI); absent otherwise, the run then counts as diagnostic. The procedure phase the result counts as: a person's label wins over the recorded one."
           },
           "storedRunPhase": {
             "type": "string",
-            "description": "Only with ?phases=all. The phase recorded at the dispatch."
+            "description": "Sent with runPhase. The phase recorded at the dispatch."
           },
           "phaseSource": {
             "type": "string",
             "enum": ["run", "label"],
-            "description": "Only with ?phases=all. What decided runPhase."
+            "description": "Sent with runPhase. What decided it."
           },
           "labels": {
             "type": "array",

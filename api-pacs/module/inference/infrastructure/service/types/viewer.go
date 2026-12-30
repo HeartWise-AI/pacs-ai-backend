@@ -88,7 +88,8 @@ type StudyLatestModelResult struct {
 	// the dispatch, and "label" when a person's label gave RunPhase.
 	StoredRunPhase string `json:"storedRunPhase,omitempty"`
 	PhaseSource    string `json:"phaseSource,omitempty"`
-	// RunPhase and PhasePlan are sent only to a request with ?phases=all.
+	// RunPhase and PhasePlan are sent only to a request with ?phases=all, and
+	// for the runs of another phase asked for by its label (?label=POST-PCI).
 	// RunPhase is the run's procedure phase ("diagnostic" when study-service
 	// names none); PhasePlan is study-service's phase plan object, unchanged,
 	// omitted when it sent none or names another phase. With every phase a model has one result per

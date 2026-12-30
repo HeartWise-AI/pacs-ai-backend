@@ -385,8 +385,8 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 	}
 
 	// join adds the registration, processing run and report capability to one
-	// study-service run.
-	join := func(result types.StudyServiceLatestResult) types.StudyLatestModelResult {
+	// study-service run. withPhase also says its phase.
+	join := func(result types.StudyServiceLatestResult, withPhase bool) types.StudyLatestModelResult {
 		item := types.StudyLatestModelResult{
 			ModelName:         strings.TrimSpace(result.ModelName),
 			ModelVersion:      trimmedPointer(result.ModelVersion),
@@ -404,7 +404,7 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 			LabelConflict:              result.LabelConflict,
 		}
 		phase, consistent := phaseOf(result)
-		if allPhases || label != "" && result.LabelledPhase() != "" {
+		if withPhase {
 			item.RunPhase = phase
 			item.StoredRunPhase, item.PhaseSource = strings.TrimSpace(result.StoredRunPhase), strings.TrimSpace(result.PhaseSource)
 			// The plan of a run a label moved is of the phase it left.
@@ -441,9 +441,10 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 				// The execution report is the diagnostic one's alone: a run
 				// of another phase keeps its run (who started it, and how)
 				// and is read through its job, like one without execution.
-			case execution != nil && otherProcedurePhase(execution) == "":
-				// (One dispatched for another phase and labelled diagnostic
-				// is read through its job too.)
+			case execution != nil:
+				// (Also one dispatched for another phase that a person
+				// labelled diagnostic: its report and its vote are those of
+				// a diagnostic run, see resultRunPhase.)
 				id := execution.ID
 				item.ExecutionID = &id
 			}
@@ -463,14 +464,19 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 		// result of another phase is never shown as the model's result, nor
 		// one whose phase and plan disagree.
 		phase, consistent := phaseOf(result)
-		// Asked for by the label that moved it (?label=POST-PCI), it is, with its phase.
-		askedByLabel := label != "" && result.LabelledPhase() != ""
-		if !allPhases && !askedByLabel && (phase != types.DefaultRunPhase || !consistent) {
+		// Without ?phases=all study-service answers a result of another phase
+		// only to the label that names this phase (?label=POST-PCI, in any of
+		// its spellings): it is shown, with its phase, whether a person's
+		// label or its dispatch gave it that one.
+		saidPhase, saidConsistent := runPhaseOf(result)
+		withPhase := allPhases ||
+			label != "" && phase != types.DefaultRunPhase && saidPhase == phase && saidConsistent
+		if !withPhase && (phase != types.DefaultRunPhase || !consistent) {
 			continue
 		}
 		// What study-service says of the result is what it says of the runs
 		// it lists without a phase.
-		said, _ := runPhaseOf(result)
+		said := saidPhase
 		result.RunPhase = phase
 		// The result to show among the model's completed runs of the phase
 		// (resultToShow): never one made on a part of the exam when one
@@ -478,16 +484,16 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 		reportedModel, reportedModality := result.ModelName, result.Modality
 		result = shownAmongListedRuns(result, func(listed types.StudyServiceLatestResult) *entity.ExamCoverage {
 			listed.ModelName, listed.Modality = reportedModel, reportedModality
-			return join(listed).ExamCoverage
+			return join(listed, withPhase).ExamCoverage
 		}, func(listed types.StudyServiceLatestResult) bool {
 			listed.ModelName, listed.Modality = reportedModel, reportedModality
 			if strings.TrimSpace(listed.RunPhase) == "" && types.PhasePlanPhase(listed.PhasePlan) == "" {
 				listed.RunPhase = said
 			}
 			listedPhase, listedConsistent := phaseOf(listed)
-			return listedPhase == phase && (allPhases || listedConsistent)
+			return listedPhase == phase && (withPhase || listedConsistent)
 		})
-		item := join(result)
+		item := join(result, withPhase)
 		// The runs of a result are those of its phase: one of another phase
 		// is left out before the list is cut, so it takes no run's place.
 		samePhase := make([]types.StudyServiceLatestResult, 0, len(result.Runs))
@@ -497,7 +503,7 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 			}
 			// A listed run is a completed run of the same model and modality.
 			listed.ModelName, listed.Modality = result.ModelName, result.Modality
-			if listedPhase, listedConsistent := phaseOf(listed); listedPhase == phase && (allPhases || listedConsistent) {
+			if listedPhase, listedConsistent := phaseOf(listed); listedPhase == phase && (withPhase || listedConsistent) {
 				samePhase = append(samePhase, listed)
 			}
 		}
@@ -505,7 +511,7 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 			// A listed run is a completed run of the same model, modality and
 			// phase.
 			listed.ModelName, listed.Modality, listed.Status = result.ModelName, result.Modality, result.Status
-			run := join(listed)
+			run := join(listed, withPhase)
 			best := strings.TrimSpace(listed.JobID) == item.StudyServiceJobID
 			run.BestRun = &best
 			// What selected the result is said of the run shown as the result.

@@ -175,7 +175,7 @@ func TestAPersonsLabelDecidesThePhaseShown(t *testing.T) {
 			require.Equal(t, tc.stored, shown[0].StoredRunPhase)
 			require.Equal(t, types.PhaseSourceLabel, shown[0].PhaseSource)
 			require.Nil(t, shown[0].PhasePlan, "the plan is of the phase the run left")
-			require.Nil(t, shown[0].ExecutionID, "read through its job")
+			require.Equal(t, tc.phase == types.DefaultRunPhase, shown[0].ExecutionID != nil, "the report and the vote of an execution are for what counts as diagnostic")
 		})
 	}
 }

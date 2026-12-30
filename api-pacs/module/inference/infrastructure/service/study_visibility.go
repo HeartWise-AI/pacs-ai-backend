@@ -105,32 +105,46 @@ func (service *InferenceCommandService) requireReportReadable(ctx context.Contex
 		study, diagnostic, err = service.studyOfStudyServiceJob(ctx, data.TenantID, jobID, data.ExecutionID != "")
 	} else {
 		study, err = service.InferenceProcessingRunRepositoryInterface.SelectReportStudy(ctx, data.TenantID, runID, executionID, jobID)
-		var jobs []string
+		var reports []votedReport
 		if err == nil {
-			diagnostic, jobs, err = service.reportOfDiagnosticExecution(ctx, data.TenantID, runID, executionID, jobID)
+			reports, err = service.votedReports(ctx, data.TenantID, runID, executionID, jobID)
 		}
-		// A run reclassified in study-service after its dispatch keeps the
-		// phase stored here: the job itself is asked, the one the vote names
-		// or else the one recorded on the execution.
+		// A run reclassified or labelled in study-service after its dispatch
+		// keeps the phase stored here: the job itself is asked, the one the
+		// vote names or else the one recorded on the execution.
 		if jobID != "" {
-			jobs = []string{jobID}
+			stored := true
+			for _, report := range reports {
+				stored = stored && report.diagnostic
+			}
+			reports = []votedReport{{job: jobID, diagnostic: stored}}
 		}
 		// Only for a study the user can read: study-service is asked about no
 		// other, and its being down says nothing of one.
 		if err == nil {
 			err = requireStudyResultsVisible(ctx, service.ResultVisibility, data.TenantID, study)
 		}
-		for _, id := range jobs {
-			if err != nil || !diagnostic || service.ProcessingDispatcherInterface == nil {
+		for _, report := range reports {
+			if err != nil || !diagnostic {
 				break
+			}
+			id := report.job
+			diagnostic = report.diagnostic
+			if id == "" || service.ProcessingDispatcherInterface == nil {
+				continue
 			}
 			job, found, lookupErr := service.ProcessingDispatcherInterface.GetJobByID(ctx, data.TenantID, id)
 			if lookupErr != nil {
 				log.Printf("[Model feedback] study-service job lookup failed tenant_id=%s err=%v", data.TenantID, lookupErr)
+				if !diagnostic {
+					break // refused, as its stored phase says
+				}
 				return errors.New(apiError.InferenceResultServiceUnavailable)
 			}
+			// Of a run dispatched for another phase, only a person's label
+			// makes a diagnostic report.
 			if found && strings.TrimSpace(job.JobID) == id && trimmedPointerValue(job.TenantID) == data.TenantID {
-				diagnostic = job.Diagnostic()
+				diagnostic = job.Diagnostic() && (diagnostic || strings.TrimSpace(job.PhaseSource) == types.PhaseSourceLabel)
 			}
 		}
 	}
@@ -197,52 +211,52 @@ func otherProcedurePhase(execution *entity.InferenceIngestionProcessingJob) stri
 	return strings.TrimSpace(execution.ProcedurePhase)
 }
 
-// reportOfDiagnosticExecution tells whether the report a vote names is of the
-// diagnostic phase, from the executions api-pacs keeps: the run's own when a
-// run is named, else the one execution named. It also returns the
-// study-service jobs recorded on those executions.
-func (service *InferenceCommandService) reportOfDiagnosticExecution(ctx context.Context, tenantID, runID, executionID, jobID string) (bool, []string, error) {
+// votedReport is an execution a vote names: its study-service job ("" when none
+// is recorded) and whether it was dispatched for the diagnostic phase.
+type votedReport struct {
+	job        string
+	diagnostic bool
+}
+
+// votedReports returns the executions api-pacs keeps for the report a vote
+// names: the run's own when a run is named, else the one execution named.
+func (service *InferenceCommandService) votedReports(ctx context.Context, tenantID, runID, executionID, jobID string) ([]votedReport, error) {
 	if runID == "" {
 		reader, ok := service.InferenceProcessingRunRepositoryInterface.(interface {
 			SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, string, error)
 		})
 		if !ok || executionID == "" {
-			return true, nil, nil
+			return nil, nil
 		}
 		phase, job, err := reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
 		if err != nil {
-			return false, nil, err
+			return nil, err
 		}
-		var jobs []string
-		if job != "" {
-			jobs = []string{job}
-		}
-		return phase == "" || phase == entity.DiagnosticProcedurePhase, jobs, nil
+		return []votedReport{{job: job, diagnostic: phase == "" || phase == entity.DiagnosticProcedurePhase}}, nil
 	}
 	executions, err := service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
 	if err != nil {
-		return false, nil, err
+		return nil, err
 	}
-	var jobs []string
+	var reports []votedReport
 	for index := range executions {
 		execution := &executions[index]
 		named := executionID == "" && jobID == "" ||
 			executionID != "" && execution.ID == executionID ||
 			executionID == "" && jobID != "" && execution.StudyServiceJobID != nil && strings.TrimSpace(*execution.StudyServiceJobID) == jobID
-		if named && !execution.Diagnostic() {
-			return false, nil, nil
-		}
-		if named && execution.StudyServiceJobID != nil && strings.TrimSpace(*execution.StudyServiceJobID) != "" {
-			jobs = append(jobs, strings.TrimSpace(*execution.StudyServiceJobID))
+		if named {
+			reports = append(reports, votedReport{job: trimmedPointerValue(execution.StudyServiceJobID), diagnostic: execution.Diagnostic()})
 		}
 	}
-	return true, jobs, nil
+	return reports, nil
 }
 
 // resultRunPhase is the phase a result is shown with when it is not a
-// diagnostic one: the phase stored at dispatch, else the one the job says.
+// diagnostic one: the one a person's label says, else the phase stored at
+// dispatch, else the one the job says.
 func resultRunPhase(execution entity.InferenceIngestionProcessingJob, job types.StudyServiceJob) string {
-	if phase := otherProcedurePhase(&execution); phase != "" {
+	labelled := strings.TrimSpace(job.PhaseSource) == types.PhaseSourceLabel
+	if phase := otherProcedurePhase(&execution); phase != "" && !labelled {
 		return phase
 	}
 	if job.Diagnostic() {
