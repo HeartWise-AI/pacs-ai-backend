@@ -436,6 +436,7 @@ func (dispatcher *coverageDispatcher) DispatchStudy(ctx context.Context, request
 }
 
 type partialFixture struct {
+	received int // dispatches that sent() has returned
 	*gateFixture
 	store      *fakePartialRuns
 	dispatcher *coverageDispatcher
@@ -487,19 +488,18 @@ func (fixture *partialFixture) exam(facts orthancAPITypes.StudyStoredFacts) {
 // sent waits for one dispatch and for its claim to be completed.
 func (fixture *partialFixture) sent() serviceTypes.DispatchStudyRequest {
 	fixture.t.Helper()
-	fixture.state.claimMu.Lock()
-	before := len(fixture.state.sentClaims)
-	fixture.state.claimMu.Unlock()
 	var request serviceTypes.DispatchStudyRequest
 	select {
 	case request = <-fixture.dispatched:
 	case <-time.After(2 * time.Second):
 		fixture.t.Fatal("nothing was sent")
 	}
+	// Counted over the whole test: the claim may be completed before this is called.
+	fixture.received++
 	require.Eventually(fixture.t, func() bool {
 		fixture.state.claimMu.Lock()
 		defer fixture.state.claimMu.Unlock()
-		return len(fixture.state.sentClaims) > before
+		return len(fixture.state.sentClaims) >= fixture.received
 	}, 2*time.Second, time.Millisecond)
 	return request
 }
