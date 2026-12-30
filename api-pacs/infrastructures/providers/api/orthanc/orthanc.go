@@ -771,7 +771,7 @@ func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityIDs []string,
 	}
 	// Read last: a move that started while the store was read is seen.
 	facts.MovesActive = seriesMoves.unfinishedForStudy(studyInstanceUID, seriesInstanceUIDs)
-	facts.FollowUps = seriesMoves.followUps(studyInstanceUID)
+	facts.FollowUps, facts.FollowUpsWhileGrowing = seriesMoves.followUps(studyInstanceUID)
 	facts.ShortVerified = len(short) > 0 && len(short) == facts.Missing && len(verified) == len(short) && !facts.MovesActive
 	for index := range facts.SeriesFacts {
 		series := &facts.SeriesFacts[index]

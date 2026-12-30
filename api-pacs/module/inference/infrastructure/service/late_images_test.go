@@ -117,7 +117,7 @@ func newLateFixture(t *testing.T, facts ...orthancAPITypes.StudyStoredFacts) *la
 	t.Helper()
 	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
 	t.Setenv("INGESTION_LATE_IMAGES_ENABLED", "true")
-	lateImagesLooked = &lateImageLooks{looks: map[string]lateImageLook{}}
+	lateImagesLooked = newLateImageLooks()
 	now := time.Now()
 	queued, xa := now.Add(-time.Hour), "XA\\SR"
 	state := &lateState{realtimeWorklistE2EState: &realtimeWorklistE2EState{
@@ -207,7 +207,9 @@ func TestNothingIsFetchedWithoutAWholeMissingSeries(t *testing.T) {
 		"removed from the store":   angiogram(8, 0),
 		"a move under way":         angiogram(9, 8, func(facts *orthancAPITypes.StudyStoredFacts) { facts.MovesActive = true }),
 		"no PACS answers":          angiogram(9, 8, func(facts *orthancAPITypes.StudyStoredFacts) { facts.PACSSource = false }),
-		"three follow-ups already": angiogram(9, 8, func(facts *orthancAPITypes.StudyStoredFacts) { facts.FollowUps = 3 }),
+		"three follow-ups already": angiogram(9, 8, func(facts *orthancAPITypes.StudyStoredFacts) {
+			facts.FollowUps = []time.Time{time.Now(), time.Now(), time.Now()}
+		}),
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newLateFixture(t, facts)
@@ -337,4 +339,252 @@ func TestTheRunnerFetchesLateSeriesOfRunningJobsOnly(t *testing.T) {
 	require.Empty(t, run(t, "true", entity.InferenceIngestionJobStatusPausedForDeploy, true).orthanc.queries, "paused job")
 	require.Empty(t, run(t, "true", running, false).orthanc.queries, "outside the recent window")
 	require.Empty(t, run(t, "", running, true).orthanc.queries, "off by default")
+}
+
+// caseExam is an angiogram that goes on in the PACS after its retrieval.
+type caseExam struct {
+	uid       string
+	comes     []time.Duration // when each series reaches the PACS
+	images    int             // of a series, one a minute; 1 when not set
+	stored    map[int]int     // images of each series in the store
+	changedAt time.Duration
+	seen      int
+	fetched   []string // "minute:kind:number"
+	rested    []time.Time
+	growing   int
+}
+
+func (exam *caseExam) announced(index int, at time.Duration) int {
+	if at < exam.comes[index] {
+		return 0
+	}
+	return min(1+int((at-exam.comes[index])/time.Minute), max(exam.images, 1))
+}
+
+// caseRoom runs the passes of a minute each over exams of one job, retrieved
+// at minute 0 with the series there were.
+type caseRoom struct {
+	gateOrthanc
+	t       *testing.T
+	service *InferenceCommandService
+	state   *lateState
+	start   time.Time
+	at      time.Duration
+	exams   []*caseExam
+	busy    time.Duration // a background move is under way until then
+	broken  bool          // nothing that is moved arrives
+}
+
+func newCaseRoom(t *testing.T, exams ...*caseExam) *caseRoom {
+	fixture := newLateFixture(t)
+	room := &caseRoom{t: t, service: fixture.service, state: fixture.state, start: time.Now(), exams: exams}
+	fixture.service.OrthancCommandServiceInterface = room
+	candidate, job := fixture.state.candidates["candidate-0"], fixture.state.order[0]
+	fixture.state.order, fixture.state.candidates = []string{job}, map[string]entity.InferenceIngestionCandidate{}
+	for _, exam := range exams {
+		exam.stored = map[int]int{}
+		for index := range exam.comes {
+			if images := exam.announced(index, 0); images > 0 {
+				exam.stored[index] = images
+				exam.seen += images
+			}
+		}
+		candidate.ID, candidate.StudyInstanceUID = exam.uid, exam.uid
+		candidate.RetrievalQueuedAt, candidate.RetrievedAt, candidate.LastChangedAt = &room.start, &room.start, room.start.Add(-10*time.Minute)
+		fixture.state.candidates[exam.uid] = candidate
+	}
+	return room
+}
+
+func (room *caseRoom) exam(uid string) *caseExam {
+	for _, exam := range room.exams {
+		if exam.uid == uid {
+			return exam
+		}
+	}
+	room.t.Fatalf("no exam %s", uid)
+	return nil
+}
+
+func (room *caseRoom) StudyStoredFacts(_ context.Context, data orthancServiceTypes.StudyStoredFactsQuery) (orthancAPITypes.StudyStoredFacts, error) {
+	exam := room.exam(data.StudyInstanceUID)
+	facts := orthancAPITypes.StudyStoredFacts{PACSSource: true, FollowUps: exam.rested, FollowUpsWhileGrowing: exam.growing}
+	for index := range exam.comes {
+		announced, stored := exam.announced(index, room.at), exam.stored[index]
+		if announced == 0 {
+			continue
+		}
+		facts.LocalInstances += stored
+		facts.SeriesFacts = append(facts.SeriesFacts, orthancAPITypes.SeriesStoredFacts{
+			SeriesInstanceUID: fmt.Sprintf("%s.%d", exam.uid, index), Modality: "XA",
+			Announced: announced, Counted: true, Stored: stored, Complete: stored >= announced,
+		})
+	}
+	return facts, nil
+}
+
+func (room *caseRoom) RetrieveModalityStudyBySeries(ctx context.Context, data orthancServiceTypes.RetrieveModalityStudyBySeries) ([]orthancAPITypes.QueryModalityResponse, error) {
+	require.Nil(room.t, data.UserID, "a background retrieval")
+	if room.at < room.busy {
+		return nil, orthancProvider.ErrFollowUpMustWait
+	}
+	room.busy = room.at + 30*time.Second
+	exam, number, kind := room.exam(data.StudyInstanceUID), orthancProvider.FollowUpNumber(ctx), "rested"
+	if orthancProvider.FollowUpWhileGrowing(ctx) {
+		kind = "growing"
+		require.Equal(room.t, exam.growing+1, number)
+		exam.growing = number
+	} else {
+		require.Equal(room.t, len(exam.rested)+1, number)
+		exam.rested = append(exam.rested, room.start.Add(room.at))
+	}
+	exam.fetched = append(exam.fetched, fmt.Sprintf("%d:%s:%d", int(room.at/time.Minute), kind, number))
+	if !room.broken {
+		for index := range exam.comes {
+			if images := exam.announced(index, room.at); images > 0 {
+				exam.stored[index] = images
+			}
+		}
+	}
+	return []orthancAPITypes.QueryModalityResponse{{ID: "move"}}, nil
+}
+
+// until runs a pass a minute, the given one included.
+func (room *caseRoom) until(minute int) {
+	for ; room.at <= time.Duration(minute)*time.Minute; room.at += time.Minute {
+		now, seen := room.start.Add(room.at), map[string]struct{}{}
+		for _, exam := range room.exams {
+			images := 0
+			for index := range exam.comes {
+				images += exam.announced(index, room.at)
+			}
+			if images != exam.seen {
+				candidate := room.state.candidates[exam.uid]
+				candidate.LastChangedAt, exam.seen = now, images
+				room.state.candidates[exam.uid] = candidate
+			}
+			seen[exam.uid] = struct{}{}
+		}
+		job := room.state.jobs[room.state.order[0]]
+		candidates, _ := room.state.ListCandidatesByJob(job.ID)
+		gathered := newLateImageExams()
+		gathered.add(job, candidates, seen, now.Add(-5*time.Minute))
+		room.service.fetchLateImages(context.Background(), gathered, now)
+	}
+}
+
+func (exam *caseExam) requireWhole(t *testing.T) {
+	t.Helper()
+	for index := range exam.comes {
+		require.Equal(t, max(exam.images, 1), exam.stored[index], "series %d", index)
+	}
+}
+
+// aCase is four left views, then a series every 90 seconds between two minutes.
+func aCase(uid string, from, to int) *caseExam {
+	exam := &caseExam{uid: uid, comes: make([]time.Duration, 4)}
+	for at := time.Duration(from) * time.Minute; at <= time.Duration(to)*time.Minute; at += 90 * time.Second {
+		exam.comes = append(exam.comes, at)
+	}
+	return exam
+}
+
+func TestALongCaseIsFetchedWhileItGrows(t *testing.T) {
+	exam := aCase("1.2.1", 20, 45) // the right coronary at minute 20
+	room := newCaseRoom(t, exam)
+	room.until(19)
+	require.Empty(t, exam.fetched)
+	room.until(25)
+	require.Equal(t, []string{"25:growing:1"}, exam.fetched, "five minutes after its first change")
+	require.Equal(t, 1, exam.stored[4], "the right coronary is there, the case goes on")
+	room.until(90)
+	require.Equal(t, []string{
+		"25:growing:1", "30:growing:2", "35:growing:3", "40:growing:4", "45:growing:5",
+	}, exam.fetched[:5])
+	require.LessOrEqual(t, len(exam.fetched), 7)
+	exam.requireWhole(t)
+}
+
+func TestTheEndOfAVeryLongCaseIsFetchedAfterTheLooksAreUsedUp(t *testing.T) {
+	exam := aCase("1.2.1", 5, 90)
+	room := newCaseRoom(t, exam)
+	room.until(93)
+	require.Equal(t, maxGrowingFollowUps, exam.growing)
+	require.Empty(t, exam.rested)
+	room.until(200)
+	require.Len(t, exam.rested, 1)
+	exam.requireWhole(t)
+}
+
+func TestPausesTakeNothingFromTheEndOfTheCase(t *testing.T) {
+	exam := &caseExam{uid: "1.2.1", comes: []time.Duration{0}}
+	for minute := 10; minute <= 70; minute += 12 { // six series, a rest after each
+		exam.comes = append(exam.comes, time.Duration(minute)*time.Minute)
+	}
+	room := newCaseRoom(t, exam)
+	room.until(120)
+	exam.requireWhole(t)
+	require.LessOrEqual(t, len(exam.fetched), 6, "one for each change")
+}
+
+func TestTwoCasesAtOnceAreBothFetched(t *testing.T) {
+	first, second := aCase("1.2.1", 10, 35), aCase("1.2.2", 10, 40)
+	room := newCaseRoom(t, first, second)
+	room.until(17)
+	require.Equal(t, 1, first.growing)
+	require.Equal(t, 1, second.growing)
+	room.until(120)
+	first.requireWhole(t)
+	second.requireWhole(t)
+	require.LessOrEqual(t, first.growing, maxGrowingFollowUps)
+}
+
+func TestARestartDuringACaseChangesNoCount(t *testing.T) {
+	exam := aCase("1.2.1", 10, 60)
+	room := newCaseRoom(t, exam)
+	room.until(26)
+	require.Equal(t, 3, exam.growing)
+	lateImagesLooked = newLateImageLooks()
+	room.until(33)
+	require.Equal(t, 4, exam.growing, "looked at within five minutes, and counted on")
+	lateImagesLooked = newLateImageLooks()
+	room.until(120)
+	require.LessOrEqual(t, exam.growing, maxGrowingFollowUps)
+	exam.requireWhole(t)
+}
+
+func TestASeriesFetchedWhileThePACSReceivesItIsCompletedOnceTheExamRested(t *testing.T) {
+	// The last series reaches the PACS image by image, and is fetched meanwhile.
+	exam := &caseExam{uid: "1.2.1", comes: []time.Duration{0, 10 * time.Minute, 14 * time.Minute}, images: 4}
+	room := newCaseRoom(t, exam)
+	exam.stored[0] = 4
+	room.until(16)
+	require.Equal(t, 1, exam.growing)
+	require.Equal(t, 2, exam.stored[2])
+	room.until(60)
+	exam.requireWhole(t)
+	require.Len(t, exam.rested, 1)
+}
+
+func TestSeriesThatNeverArriveAreAskedForThreeTimesAfterARest(t *testing.T) {
+	exam := aCase("1.2.1", 5, 90)
+	room := newCaseRoom(t, exam)
+	room.broken = true
+	room.until(400)
+	require.Equal(t, maxGrowingFollowUps, exam.growing)
+	require.Len(t, exam.rested, maxLateImageFollowUps)
+}
+
+func TestAnExamThatRestedForOneJobIsNoLongerGrowing(t *testing.T) {
+	fixture := newLateFixture(t, angiogram(14, 8))
+	now, study := time.Now(), map[string]struct{}{gateStudy: {}}
+	job, candidate := fixture.state.jobs["job-0"], fixture.state.candidates["candidate-0"]
+	for _, order := range [][]time.Duration{{30 * time.Minute, 5 * time.Minute}, {5 * time.Minute, 30 * time.Minute}} {
+		gathered := newLateImageExams()
+		for _, stability := range order {
+			gathered.add(job, []entity.InferenceIngestionCandidate{candidate}, study, now.Add(-stability))
+		}
+		require.Len(t, gathered.exams, 1)
+		require.False(t, gathered.exams[0].growing)
+	}
 }
