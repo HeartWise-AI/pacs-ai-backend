@@ -102,7 +102,7 @@ type Item struct {
 	AI       *AIField `json:"ai,omitempty"`
 }
 
-// Condition is met by an answer (Question, In: option ids) or by the state of an
+// Condition is met by an answer (Question, In: option ids, one of them chosen) or by the state of an
 // element (Element, Is). Exactly one of the two.
 type Condition struct {
 	Question string   `json:"question,omitempty"`
@@ -129,10 +129,13 @@ type Option struct {
 
 // Question is asked to the user when the report is written.
 type Question struct {
-	ID      string     `json:"id"`
-	Label   Text       `json:"label"`
-	Options []Option   `json:"options"`
-	OnlyIf  *Condition `json:"onlyIf,omitempty"`
+	ID      string   `json:"id"`
+	Label   Text     `json:"label"`
+	Options []Option `json:"options"`
+	// Multiple lets the user choose several options; the report lists them in the order of
+	// the template. A viewer that does not know it offers one option, which is a valid answer.
+	Multiple bool       `json:"multiple,omitempty"`
+	OnlyIf   *Condition `json:"onlyIf,omitempty"`
 	// Agreement is the French gender and number of the label (f, m, fp, mp), for "voie
 	// d'abord non précisée"; without it a skipped answer reads "(Voie d'abord : non précisé)".
 	Agreement string `json:"agreement,omitempty"`
@@ -296,6 +299,9 @@ func (content *Content) Validate() error {
 		}
 		if question.Options == nil {
 			question.Options = []Option{}
+		}
+		if question.Multiple && len(question.Options) == 0 {
+			return invalid(field+".options", ReasonRequired)
 		}
 		known := map[string]bool{}
 		for place, option := range question.Options {

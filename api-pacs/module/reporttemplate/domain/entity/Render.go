@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,11 +63,18 @@ func (fact Fact) assessed() bool { return fact.State == ElementAssessed && fact.
 // (FFR, iFR): it always has its own line and never the look of a stenosis.
 func (fact Fact) predicted() bool { return strings.HasSuffix(fact.Concept, "_physiology") }
 
-// Answer is what the user gave to one question: an option, their own words, or a skip.
+// Answer is what the user gave to one question: an option, their own words, or a skip. To a
+// question with Multiple: Options, alone or with their own words, or any of the three others.
 type Answer struct {
-	Option  string `json:"option,omitempty"`
-	Text    string `json:"text,omitempty"`
-	Skipped bool   `json:"skipped,omitempty"`
+	Option  string   `json:"option,omitempty"`
+	Options []string `json:"options,omitempty"`
+	Text    string   `json:"text,omitempty"`
+	Skipped bool     `json:"skipped,omitempty"`
+}
+
+// chose reports whether the user chose an option.
+func (answer Answer) chose(option string) bool {
+	return option != "" && (answer.Option == option || slices.Contains(answer.Options, option))
 }
 
 // ElementQuestionPrefix starts the id of the question asked in place of a value
@@ -194,7 +202,8 @@ func (content Content) CheckAnswers(answers map[string]Answer) error {
 	}
 	for id, answer := range answers {
 		given := 0
-		for _, set := range []bool{answer.Option != "", strings.TrimSpace(answer.Text) != "", answer.Skipped} {
+		own := strings.TrimSpace(answer.Text) != ""
+		for _, set := range []bool{answer.Option != "", len(answer.Options) > 0, own && len(answer.Options) == 0, answer.Skipped} {
 			if set {
 				given++
 			}
@@ -203,7 +212,7 @@ func (content Content) CheckAnswers(answers map[string]Answer) error {
 			return invalid("answers", ReasonFormat)
 		}
 		if element, ok := strings.CutPrefix(id, ElementQuestionPrefix); ok {
-			if !elements[element] || answer.Option != "" {
+			if !elements[element] || answer.Option != "" || len(answer.Options) > 0 {
 				return invalid("answers", ReasonUnknown)
 			}
 			continue
@@ -211,6 +220,17 @@ func (content Content) CheckAnswers(answers map[string]Answer) error {
 		question, ok := questions[id]
 		if !ok || (answer.Option != "" && question.option(answer.Option) == nil) {
 			return invalid("answers", ReasonUnknown)
+		}
+		if len(answer.Options) > 0 && !question.Multiple {
+			return invalid("answers", ReasonFormat)
+		}
+		for index, option := range answer.Options {
+			if question.option(option) == nil {
+				return invalid("answers", ReasonUnknown)
+			}
+			if slices.Contains(answer.Options[:index], option) {
+				return invalid("answers", ReasonDuplicate)
+			}
 		}
 	}
 	return nil
@@ -296,13 +316,7 @@ func (r *renderer) holds(condition *Condition) bool {
 	if !r.holds(r.questions[condition.Question].OnlyIf) {
 		return false
 	}
-	answer := r.answers[condition.Question].Option
-	for _, option := range condition.In {
-		if answer != "" && option == answer {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(condition.In, r.answers[condition.Question].chose)
 }
 
 // undecided says why a condition that does not hold was never decided: its question was
@@ -333,7 +347,7 @@ func (r *renderer) undecided(condition *Condition) *Text {
 		return about(label, noAnswer)
 	case answer.Skipped:
 		return about(label, notSpecified)
-	case answer.Option == "":
+	case strings.TrimSpace(answer.Text) != "":
 		return about(label, ownWords)
 	}
 	return nil
@@ -469,11 +483,18 @@ func (r *renderer) omit(id string, label, reason Text) {
 
 func (r *renderer) answer(id string, source Source) part {
 	answer, question := r.answers[id], r.questions[id]
-	if option := question.option(answer.Option); option != nil {
-		return part{text: option.Label.Filled(), state: SentenceWritten, source: source}
+	given := []Text{}
+	for _, option := range question.Options {
+		if answer.chose(option.ID) {
+			given = append(given, option.Label.Filled())
+		}
 	}
-	if own := strings.Join(strings.Fields(answer.Text), " "); own != "" {
-		return part{text: Text{FR: own, EN: own}, state: SentenceWritten, source: source, ownWords: true}
+	own := strings.Join(strings.Fields(answer.Text), " ")
+	if own != "" {
+		given = append(given, Text{FR: own, EN: own})
+	}
+	if len(given) > 0 {
+		return part{text: listed(given), state: SentenceWritten, source: source, ownWords: own != ""}
 	}
 	about := question.Label.Filled()
 	if answer.Skipped {
@@ -481,6 +502,20 @@ func (r *renderer) answer(id string, source Source) part {
 		return part{text: words, state: SentenceNotSpecified, source: source, about: &about, agreement: question.Agreement}
 	}
 	return part{text: toCompleteText, state: SentenceToComplete, source: source, about: &about}
+}
+
+// listed writes several answers as one: "IVA, Cx et CD".
+func listed(answers []Text) Text {
+	last := len(answers) - 1
+	text := answers[last]
+	if last == 0 {
+		return text
+	}
+	fr, en := []string{}, []string{}
+	for _, answer := range answers[:last] {
+		fr, en = append(fr, answer.FR), append(en, answer.EN)
+	}
+	return Text{FR: strings.Join(fr, ", ") + " et " + text.FR, EN: strings.Join(en, ", ") + " and " + text.EN}
 }
 
 // skippedWords says which answer is missing from a sentence that says other things too:

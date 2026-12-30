@@ -391,7 +391,7 @@ func TestABuiltInDotPhraseIsTaken(t *testing.T) {
 	require.True(t, errors.As(err, &taken))
 	copied, err := fixture.Duplicate(context.Background(), member("u1"), "builtin-coro", entity.Text{FR: "Ma coro"}, ".macoro")
 	require.NoError(t, err)
-	require.Len(t, copied.Content.Sections, 4)
+	require.Len(t, copied.Content.Sections, 5)
 	require.Equal(t, entity.OriginMine, copied.Origin)
 	require.False(t, copied.Shared)
 }

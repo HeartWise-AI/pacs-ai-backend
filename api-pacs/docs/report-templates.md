@@ -45,6 +45,16 @@ value; `ifNoResult`, what to do with a value nobody gave: write "non évalué" (
 listed in `omitted`), or ask the user (`ask`). `omit` never drops a value that was found: a line goes only when nothing on
 it has a value. Between the user's own words the missing value reads "non évalué", so that no gap is left.
 
+A question with options is a choice: one option, or several with `"multiple": true`. Each option has its French and English
+text, which is what the report writes. Several options are listed in the order of the template ("IVA, Cx et CD"); the user's own
+words come last. Nothing is preselected, and no result of a model answers a question. `multiple` needs at least one option. An
+answer to such a question is `{"options": ["lad", "rca"]}`, with a `text` or not; `{"option": "lad"}`, from a viewer that does
+not know `multiple`, is accepted. `options` for a question without `multiple` is refused. A condition on such a question holds
+when one of its options is chosen.
+
+In `.coro`, "ICP réalisée pendant l'examen" opens the section of the PCI, where the user ticks the stented vessels. A copy made
+before that keeps what it had: its author adds the questions with Insert, Questions.
+
 Element ids must exist when they are added. One that the registry drops later stays in the template and reads "non
 évalué". Texts with a full date, a health insurance number or a number of six digits or more are refused. This check
 does not find names. The last 20 versions are kept. Changes are logged in MedLog (`report-template`), without the text.

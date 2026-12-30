@@ -69,7 +69,7 @@ func TestASkippedQuestionIsNotAnOpenOne(t *testing.T) {
 	require.Equal(t, "Coronarographie par voie radiale droite, à préciser", open.Sections[0].Sentences[0].Text.FR)
 	require.Equal(t, SentenceToComplete, open.Sections[0].Sentences[0].State)
 	skipped := template.Content.Render(facts(t, "single-lad"), map[string]Answer{"access": {Option: "right-radial"},
-		"complication": {Skipped: true}, "treatment": {Skipped: true}, "antiplatelet": {Skipped: true}})
+		"complication": {Skipped: true}, "treatment": {Skipped: true}, "antithrombotic": {Skipped: true}})
 	require.Equal(t, Text{FR: "Coronarographie par voie radiale droite, complication non précisée",
 		EN: "Coronary angiography, right radial, complication not specified"}, skipped.Sections[0].Sentences[0].Text)
 	for _, section := range skipped.Sections {
@@ -82,7 +82,7 @@ func TestASkippedQuestionIsNotAnOpenOne(t *testing.T) {
 	// Alone on its line, it says what was not specified.
 	require.Equal(t, "Recommandation", skipped.Sections[3].Sentences[0].Label.FR)
 	require.Equal(t, "non précisée", skipped.Sections[3].Sentences[0].Text.FR)
-	require.Equal(t, "Traitement antiplaquettaire", skipped.Sections[3].Sentences[1].Label.FR)
+	require.Equal(t, "Traitement antithrombotique", skipped.Sections[3].Sentences[1].Label.FR)
 	require.Equal(t, "non précisé", skipped.Sections[3].Sentences[1].Text.FR)
 	require.Equal(t, "Recommendation", open.Sections[3].Sentences[0].Label.EN)
 	answered := template.Content.Render(facts(t, "single-lad"), map[string]Answer{"treatment": {Option: "medical"}})

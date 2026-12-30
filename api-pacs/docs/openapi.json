@@ -772,12 +772,20 @@
                   },
                   "answers": {
                     "type": "object",
-                    "description": "By question id. Exactly one of option, text and skipped.",
+                    "description": "By question id. Exactly one of option, options, text and skipped; options is for a question with multiple, and may have a text beside it.",
                     "additionalProperties": {
                       "type": "object",
                       "properties": {
                         "option": {
                           "type": "string"
+                        },
+                        "options": {
+                          "type": "array",
+                          "maxItems": 12,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string"
+                          }
                         },
                         "text": {
                           "type": "string",
@@ -6545,6 +6553,10 @@
                       }
                     }
                   }
+                },
+                "multiple": {
+                  "type": "boolean",
+                  "description": "Several options may be chosen."
                 },
                 "onlyIf": {
                   "$ref": "#/components/schemas/ReportCondition"

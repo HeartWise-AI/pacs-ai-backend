@@ -142,7 +142,7 @@ func plain(report Report, english bool) string {
 }
 
 var coroAnswers = map[string]Answer{"access": {Option: "right-radial"}, "complication": {Option: "none"},
-	"treatment": {Option: "cabg"}, "antiplatelet": {Option: "asa"}}
+	"treatment": {Option: "cabg"}, "antithrombotic": {Option: "asa"}}
 
 func TestCoroReportInFrenchAndEnglish(t *testing.T) {
 	template, _ := BuiltInTemplate("builtin-coro")
@@ -245,12 +245,12 @@ func TestUnansweredQuestionsArePendingAndSaidInTheDraft(t *testing.T) {
 	for _, question := range report.Pending {
 		ids = append(ids, question.ID)
 	}
-	require.Equal(t, []string{"access", "complication", "treatment", "antiplatelet"}, ids)
+	require.Equal(t, []string{"access", "complication", "treatment", "antithrombotic"}, ids)
 	require.Equal(t, "Coronarographie par voie à préciser, à préciser", report.Sections[0].Sentences[0].Text.FR)
 	require.Equal(t, SentenceToComplete, report.Sections[0].Sentences[0].State)
 
 	skipped := template.Content.Render(facts(t, "single-lad"), map[string]Answer{"access": {Skipped: true}, "complication": {Skipped: true},
-		"treatment": {Text: "  Suivi   clinique "}, "antiplatelet": {Skipped: true}})
+		"treatment": {Text: "  Suivi   clinique "}, "antithrombotic": {Skipped: true}})
 	require.Empty(t, skipped.Pending, "a skipped question is not asked again")
 	own := skipped.Sections[3].Sentences[0]
 	require.Equal(t, text("Suivi clinique"), own.Text)

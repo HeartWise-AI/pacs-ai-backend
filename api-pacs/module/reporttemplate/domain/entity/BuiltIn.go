@@ -27,18 +27,34 @@ func lines(ids ...string) []Item {
 
 // BuiltInTemplates returns the built-in templates, as new values.
 func BuiltInTemplates() []Template {
-	shipped := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	shipped, updated := time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
 	templates := []Template{{
 		ID: "builtin-coro", Name: Text{FR: "Coronarographie diagnostique", EN: "Diagnostic coronary angiography"},
 		DotPhrase: ".coro", ExamType: "angiogram", Content: diagnosticAngiography(),
 	}}
 	for index := range templates {
 		template := &templates[index]
-		template.Origin, template.Shared, template.Version = OriginBuiltIn, true, 1
-		template.CreatedAt, template.UpdatedAt = shipped, shipped
+		template.Origin, template.Shared, template.Version = OriginBuiltIn, true, 2
+		template.CreatedAt, template.UpdatedAt = shipped, updated
 		template.Languages = Languages(*template.Content)
 	}
 	return templates
+}
+
+// stentedVessels are the vessels in the words of the coronary models' reports.
+func stentedVessels() []Option {
+	return []Option{
+		pick("left-main", "tronc commun", "left main"),
+		pick("lad", "IVA", "LAD"),
+		pick("diagonal", "diagonale", "diagonal"),
+		pick("lcx", "Cx", "LCx"),
+		pick("marginal", "marginale", "marginal"),
+		pick("ramus", "bissectrice", "ramus"),
+		pick("rca", "CD", "RCA"),
+		pick("pda", "IVP", "PDA"),
+		pick("plv", "RVG", "PLV"),
+		pick("graft", "pontage", "bypass graft"),
+	}
 }
 
 func diagnosticAngiography() *Content {
@@ -56,10 +72,24 @@ func diagnosticAngiography() *Content {
 			{ID: "treatment", Label: Text{FR: "Recommandation", EN: "Recommendation"}, Agreement: "f", Options: []Option{
 				pick("medical", "Traitement médical", "Medical treatment"),
 				pick("pci", "Intervention coronarienne percutanée (ICP)", "Percutaneous coronary intervention (PCI)"),
+				pick("pci-done", "ICP réalisée pendant l'examen", "PCI performed during the exam"),
 				pick("cabg", "Pontage (PAC), à discuter en Heart Team", "CABG, for Heart Team discussion"),
 				pick("heart-team", "Discussion en Heart Team", "Heart Team discussion"),
 			}},
-			{ID: "antiplatelet", Label: Text{FR: "Traitement antiplaquettaire", EN: "Antiplatelet treatment"}, Agreement: "m", Options: []Option{
+			// Asked only where the "pci" section is shown. It has no condition of its own, so that it
+			// can be inserted in a template without this "treatment" question.
+			{ID: "stented-vessels", Label: Text{FR: "Vaisseaux traités par stent", EN: "Stented vessels"}, Agreement: "mp",
+				Multiple: true, Options: stentedVessels()},
+			// Another id than the "antiplatelet" of the first version: a copy made of that version
+			// keeps its own question, and the builder offers this one beside it.
+			{ID: "antithrombotic", Label: Text{FR: "Traitement antithrombotique", EN: "Antithrombotic treatment"}, Agreement: "m", Options: []Option{
+				// The words of the regimens after PCI, drugs and durations, are those of the clinicians.
+				pick("asa-clopidogrel-12m", "AAS (aspirine) + clopidogrel (Plavix) pendant 12 mois", "Aspirin + clopidogrel (Plavix) for 12 months"),
+				pick("asa-ticagrelor-12m", "AAS (aspirine) à vie + ticagrélor pendant 12 mois", "Aspirin for life + ticagrelor for 12 months"),
+				pick("asa-prasugrel-12m", "AAS (aspirine) à vie + prasugrel pendant 12 mois", "Aspirin for life + prasugrel for 12 months"),
+				// No duration was given for the DOAC: "with" keeps the 3 to 7 days on the aspirin alone.
+				pick("doac-asa-clopidogrel-12m", "AOD (anticoagulant oral direct), avec AAS (aspirine) pendant 3 à 7 jours et clopidogrel pendant 12 mois",
+					"DOAC (direct oral anticoagulant), with aspirin for 3 to 7 days and clopidogrel for 12 months"),
 				pick("asa", "AAS seul en attendant", "ASA alone for now"),
 				pick("asa-clopidogrel", "AAS et clopidogrel", "ASA and clopidogrel"),
 				pick("asa-ticagrelor", "AAS et ticagrélor", "ASA and ticagrelor"),
@@ -73,10 +103,15 @@ func diagnosticAngiography() *Content {
 			{ID: "findings", Title: Text{FR: "Résultats", EN: "Findings"}, IfNoResult: NoResultNotAssessed, Content: lines(
 				"deepcoro-jepa.vessel.left-main", "deepcoro-jepa.vessel.lad", "deepcoro-jepa.vessel.lcx",
 				"deepcoro-jepa.vessel.rca", "deepcoro-jepa.dominance", "deepcoro-jepa.lad.physiology")},
+			// Only when PCI was done: a recommended PCI has no stent yet.
+			{ID: "pci", Title: Text{FR: "Intervention coronarienne percutanée (ICP)", EN: "Percutaneous coronary intervention (PCI)"},
+				IfNoResult: NoResultNotAssessed, ShowIf: &Condition{Question: "treatment", In: []string{"pci-done"}}, Content: []Item{
+					said("Implantation de stent : ", "Stent implantation: "), asked("stented-vessels"),
+				}},
 			{ID: "conclusion", Title: Text{FR: "Conclusion", EN: "Conclusion"}, IfNoResult: NoResultNotAssessed,
 				Content: lines("diseased_vessel_count", "syntax_band")},
 			{ID: "recommendation", Title: Text{FR: "Recommandation", EN: "Recommendation"}, IfNoResult: NoResultNotAssessed, Content: []Item{
-				asked("treatment"), {Type: ItemBreak}, asked("antiplatelet"),
+				asked("treatment"), {Type: ItemBreak}, asked("antithrombotic"),
 			}},
 		},
 	}
