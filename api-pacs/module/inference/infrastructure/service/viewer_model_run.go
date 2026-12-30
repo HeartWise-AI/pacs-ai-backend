@@ -88,15 +88,41 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	// is refused with a code that says which (examRefusal); nothing waits. With
 	// hand-picked series, those series must be complete, not the whole exam.
 	// A finished upload of the tenant runs as it is.
-	if err := service.requireCompleteExam(ctx, tenantID, studyInstanceUID, seriesInstanceUIDs); err != nil {
-		if slices.Contains(types.ExamRefusalCodes, err.Error()) {
-			return types.CreateViewerModelRunResult{}, err
+	// Without picked series, an exam that lacks series is read on the stored
+	// ones when the model has its minimum of them (growing_exam.go).
+	examErr := service.requireCompleteExam(ctx, tenantID, studyInstanceUID, seriesInstanceUIDs)
+	if examErr != nil && !slices.Contains(types.ExamRefusalCodes, examErr.Error()) {
+		return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", examErr)
+	}
+	if examErr != nil {
+		if !mayRunOnGrowingExam(examErr, seriesInstanceUIDs) {
+			return types.CreateViewerModelRunResult{}, examErr
 		}
-		return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", err)
+		stored, usable, growingErr := service.storedSeriesOfGrowingExam(ctx, tenantID, studyInstanceUID, strings.TrimSpace(data.Modality))
+		if growingErr != nil {
+			return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", growingErr)
+		}
+		if !usable || stored == 0 {
+			return types.CreateViewerModelRunResult{}, examErr // nothing to read: no container is woken
+		}
 	}
 	modelInfo, err := service.viewerModelInfo(ctx, model)
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
+	}
+	if examErr != nil {
+		// Counted again for the model's own modality, against its own minimum.
+		modality, modalityErr := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
+		if modalityErr != nil {
+			return types.CreateViewerModelRunResult{}, examErr
+		}
+		stored, usable, growingErr := service.storedSeriesOfGrowingExam(ctx, tenantID, studyInstanceUID, modality)
+		if growingErr != nil {
+			return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", growingErr)
+		}
+		if !usable || stored < max(1, modelInfo.DicomUploadMin) {
+			return types.CreateViewerModelRunResult{}, examErr
+		}
 	}
 	modelName := strings.TrimSpace(modelInfo.ModelName)
 	modelVersion := strings.TrimSpace(modelInfo.Version)
