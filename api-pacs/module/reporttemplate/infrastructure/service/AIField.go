@@ -398,13 +398,21 @@ func aiFieldOf(template entity.Template, studyInstanceUID, fieldID string, facts
 	for _, fact := range facts {
 		if fact.Source != nil {
 			runOf[fact.ID] = strings.TrimSpace(fact.Source.JobID)
+			if fact.ResolvedFrom != "" {
+				// A rule names the element of the model, the report the concept it was read for.
+				runOf[fact.ResolvedFrom] = runOf[fact.ID]
+			}
 		}
 	}
 	for index := range read {
 		source := read[index].Source
-		read[index].Provisional = provisional[strings.TrimSpace(source.JobID)]
+		job := strings.TrimSpace(source.JobID)
+		read[index].Provisional = provisional[job]
 		for _, id := range source.DerivedFrom {
-			read[index].Provisional = read[index].Provisional || provisional[runOf[id]]
+			// study-service computes a rule from one run and names it. Without that name, a source
+			// this report does not hold could be provisional: it is not taken for final.
+			run, known := runOf[id]
+			read[index].Provisional = read[index].Provisional || provisional[run] || (job == "" && !known)
 		}
 	}
 	labels := map[string]entity.Text{}
@@ -638,8 +646,8 @@ const provisionalResult = "provisional_result"
 
 // missingOf names to the chat backend the results the field reads that this exam does not
 // have: the vessel, or the label of the element. An element known by its code only is not named.
-// A result the exam has, that the field does not read, is not missing: it is left out here, and
-// the user reads why in the report.
+// A result that could not be sent (too long, unreadable) is named too: the text must not read as if
+// it had been read. An element of a section that is not in this report is left out here, and the user reads why in the report.
 func missingOf(missing []entity.Omitted, resolved []entity.Fact, language string) []FieldMissing {
 	vessels, provisional := map[string]string{}, map[string]bool{}
 	for _, fact := range resolved {
@@ -648,7 +656,7 @@ func missingOf(missing []entity.Omitted, resolved []entity.Fact, language string
 	}
 	named := []FieldMissing{}
 	for _, omitted := range missing {
-		if omitted.Reason == aiNotInReport || omitted.Reason == aiPhraseTooLong || omitted.Reason == aiPhraseUnreadable {
+		if omitted.Reason == aiNotInReport {
 			continue
 		}
 		label, vessel := norm.NFC.String(strings.Join(strings.Fields(inOneLanguage(omitted.Label, language)), " ")), vessels[omitted.Element]

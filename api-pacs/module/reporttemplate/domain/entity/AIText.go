@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,17 +26,21 @@ const (
 	AITextIdentifier  = "text_identifier"
 	AITextNumber      = "text_number_not_in_results"
 	AITextUnknownFact = "text_unknown_fact"
+	// A text about the coronary arteries that is not written from a result with a severe lesion.
+	AITextLesionLeftOut = "text_lesion_left_out"
 )
 
 // AIUnprinted reports whether the text holds a character that is not printed: a control,
 // a format character (zero-width, direction, soft hyphen), a line or paragraph separator,
-// a private-use character, a surrogate or a code that no character has. The chat backend refuses a request that has one.
+// a private-use character, a surrogate, a code that no character has, or a joiner, a filler or a
+// variation selector, that Unicode counts as a letter or a mark. The chat backend refuses a request that has one.
 func AIUnprinted(text string) bool {
 	if !utf8.ValidString(text) {
 		return true
 	}
 	for _, r := range text {
-		if unicode.IsControl(r) || !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Zs) {
+		if unicode.IsControl(r) || !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Zs) ||
+			unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
 			return true
 		}
 	}
@@ -143,8 +148,24 @@ func aiCountOf(fact Fact) *AICount {
 		seen[vessel] = true
 		count.Uncounted = append(count.Uncounted, vessel)
 	}
+	if count.LeftMain && !(seen["lad"] && seen["lcx"]) || count.LeftMain && slices.Contains(count.Uncounted, "left_main") {
+		return nil // a diseased left main counts as LAD and LCx
+	}
 	return count
 }
+
+// severe reports whether the fact finds a severe, critical or occluded segment, or counts a diseased vessel.
+func (fact AIFact) severe() bool {
+	if fact.Count != nil {
+		return len(fact.Count.Vessels) > 0 || fact.Count.LeftMain
+	}
+	return slices.ContainsFunc(fact.Segments, func(segment AISegment) bool {
+		return segment.Severity == "severe" || segment.Severity == "critical" || segment.Severity == "occluded"
+	})
+}
+
+// aiOnlyMissing is a text that says only what the exam does not have: it is written from no result.
+var aiOnlyMissing = regexp.MustCompile(`^(?:(?:Sans résultat|Résultat provisoire, non repris|No result|Provisional result, not used) ?: [^.]+\.(?: |$))+$`)
 
 var aiNumber = regexp.MustCompile(`\d+(?:[.,]\d+)?`)
 
@@ -167,11 +188,18 @@ func aiNumbers(text string) map[string]bool {
 
 // CheckAIText looks again at a text of the chat backend, which writes every word of it by code: one line
 // without markup or identifier, written from results that were sent, and no number that is
-// not in one of those it uses (a number of vessels, 0 to 3, apart). It returns the code of
-// what is wrong, "" when nothing is.
+// not in one of those it uses (2 or 3 diseased vessels apart). A number in the name of a missing result
+// counts where the text names that result. A text about the coronary arteries is written from
+// every result that finds a severe lesion or counts a diseased vessel: one that leaves any out could reassure
+// falsely. It returns the code of what is wrong, "" when nothing is.
 func CheckAIText(text string, used []string, sent map[string]AIFact, language string, missing []string) string {
-	given, allowed := strings.Join(missing, "\n"), map[string]bool{}
-	seen := map[string]bool{}
+	given, places, allowed := "", "", map[string]bool{}
+	for _, label := range missing {
+		if strings.Contains(strings.ToLower(aiPlain(text)), strings.ToLower(aiPlain(label))) {
+			given += "\n" + label
+		}
+	}
+	seen, coronary := map[string]bool{}, false
 	for _, id := range used {
 		fact, known := sent[id]
 		if !known || seen[id] {
@@ -180,9 +208,11 @@ func CheckAIText(text string, used []string, sent map[string]AIFact, language st
 		seen[id] = true
 		given += "\n" + inLanguage(fact.Phrase.Filled(), language)
 		if fact.Vessel != "" || fact.Count != nil {
-			given += "\n0 1 2 3"
+			coronary = true
+			given += "\n2 3"
 		}
 		for _, segment := range fact.Segments {
+			places += "\n" + segment.Name // the 1 of "D1"
 			if segment.Percent != nil {
 				given += "\n" + strconv.Itoa(*segment.Percent)
 			}
@@ -198,10 +228,15 @@ func CheckAIText(text string, used []string, sent map[string]AIFact, language st
 		return AITextFormat
 	case aiHoldsIdentifier(text):
 		return AITextIdentifier
-	case len(used) == 0:
+	case len(used) == 0 && (len(missing) == 0 || !aiOnlyMissing.MatchString(text)):
 		return AITextUnknownFact
 	}
-	for number := range aiNumbers(given) {
+	for id, fact := range sent {
+		if coronary && !seen[id] && fact.severe() {
+			return AITextLesionLeftOut
+		}
+	}
+	for number := range aiNumbers(given + places) {
 		allowed[number] = true
 	}
 	for number := range aiNumbers(text) {
@@ -224,7 +259,7 @@ func inLanguage(text Text, language string) string {
 
 // AIBasis names what an AI text is written from: the exam, the version of the template, the field
 // as its author stored it, and for each element the field reads in this report the line
-// it renders in both languages and the run that line comes from. A text is current only
+// it renders in both languages and the run that line comes from, or why it has none. A text is current only
 // for the basis it was written from: another run, another result, a result that is no longer provisional, another version of the
 // template or another shown section is another basis.
 func AIBasis(templateID, studyInstanceUID string, version int, field AIField, facts []AIFact, missing []Omitted) string {
@@ -245,7 +280,7 @@ func AIBasis(templateID, studyInstanceUID string, version int, field AIField, fa
 			fact.Source.JobID, fact.Source.CompletedAt, fact.Provisional})
 	}
 	for _, omitted := range missing {
-		basis.Missing = append(basis.Missing, omitted.Element)
+		basis.Missing = append(basis.Missing, omitted.Element+"\n"+omitted.Reason.FR+"\n"+omitted.Reason.EN)
 	}
 	sort.Strings(basis.Missing)
 	encoded, _ := json.Marshal(basis)

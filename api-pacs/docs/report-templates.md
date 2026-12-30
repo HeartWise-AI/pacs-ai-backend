@@ -99,7 +99,7 @@ sentence reads "(Voie d'abord : non précisé)".
 
 ## AI fields
 
-An item of type `ai` is a line in which the chat model summarizes results of the exam in its own words:
+An item of type `ai` is a line that summarizes results of the exam: the chat model plans what it says, code writes every word (below):
 `{"type": "ai", "ai": {"id": "conclusion", "label": {...}, "prompt": "...", "inputs": ["diseased_vessel_count", "syntax_band"]}}`.
 `prompt` is the author's request, at most 500 characters. The request and the label are refused when they hold a character that
 is not printed (control, zero-width, direction mark, line separator), a full date, a date with the name of its month, a health
@@ -144,7 +144,9 @@ user, the workspace or a person.
 
 The model plans and code writes. In the chat backend (cardio-agent `backend/src/template_fields`):
 
-1. code computes what is true of the whole, with the thresholds and the severity scale of the report: vessels diseased,
+1. code merges what the results say of each coronary segment (two models, a vessel line and the count): the worst reading is
+   kept, and a vessel that only the count finds diseased is named with "severity not specified". From this one picture it
+   computes what is true of the whole, with the thresholds and the severity scale of the report: vessels diseased,
    non-severe, no significant stenosis, left main. "Non-severe" or "no significant stenosis" needs a final result for each of
    the four main vessels;
 2. the model gets the request, the lines and these statements, and returns a plan in JSON: up to eight sentences, each of a
@@ -160,7 +162,8 @@ Acute or chronic, symptoms, cause, history, advice and treatment are not in the 
 for them, `cautions` says which part is not written.
 
 api-pacs looks at the text again (`entity.CheckAIText`): one line without markup, no identifier, only results that were sent, no
-number that is not in the results used. A text that fails is not shown (`unavailable`).
+number that is not in the results used, and a text about the coronary arteries is written from every result sent that finds a
+severe lesion. A text that fails is not shown (`unavailable`).
 
 What a field read and left out is returned in `notIncluded` and shown to the user. The vessel count and the SYNTAX band are
 computed elements: put them in the inputs instead of asking the model to count.
@@ -169,7 +172,7 @@ computed elements: put them in the inputs instead of asking the model to count.
 
 `render` never calls the model: it returns the line empty, with `state: "ai_field"`, `aiField` (the id) and `aiBasis`. The
 basis names what a text of that field is written from in this report: the exam, the version of the template, the field as stored, and
-for each element it reads the line in both languages, the run it comes from and whether that run is provisional. The viewer calls
+for each element it reads the line in both languages, the run it comes from and whether that run is provisional, or why it has no result. The viewer calls
 `POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate` with `{studyInstanceUID, language, basis, answers}`: the basis of
 the sentence it shows and the answers of that report. api-pacs reads the exam again as `render` does; when the basis is no
 longer that of the exam (a new run, another result, another version of the template, another answer) the model is not asked

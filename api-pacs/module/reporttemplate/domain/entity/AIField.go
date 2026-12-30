@@ -55,41 +55,51 @@ var aiIdentifierPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\(\d{3}\) ?\d{3}[ .-]?\d{4}\b`),
 	regexp.MustCompile(`\b\d{3}[ -]\d{3}[ -]\d{3}\b`),
 	regexp.MustCompile(`(?i)\b[a-z]\d[a-z][ -]?\d[a-z]\d\b`),
-	// A name after a title, in capitals or not, also glued to its full stop. "MR" is a
-	// regurgitation or a resonance, "dr" and "m" a part of an abbreviation: those only
-	// as a title is written.
-	regexp.MustCompile(`\b(?:(?i:mmes?|mlles?|mrs|miss|monsieur|messieurs|madame|mesdames|mademoiselle|docteure?s?|prof|professeure?s?)|[Dd]re?s?|DRE?S?|Prs?|Mr|Ms)\b(?:\. *| +)\p{L}[\p{L}'-]+`),
+	// A name after a title, in capitals or not, also glued to its full stop or after initials. "MR" is a
+	// regurgitation or a resonance, "dr" and "m" a part of an abbreviation, "miss" a verb
+	// and "mrs" a score: those only as a title is written, or after "for".
+	regexp.MustCompile(`\b(?:(?i:mmes?|mlles?|monsieur|messieurs|madame|mesdames|mademoiselle|docteure?s?|prof|professeure?s?)|Miss|MISS|Mrs|MRS|[Dd]re?s?|DRE?S?|Prs?|Mr|Ms)\b(?:\. *| +)(?:\p{L}(?:\. *| +)){0,3}\p{L}[\p{L}'-]+`),
 	regexp.MustCompile(`\bMM\. *\p{L}[\p{L}'-]+`),
+	regexp.MustCompile(`(?i)\b(?:pour|for|de|of) (?:miss|mrs)(?:\. *| +)\p{L}[\p{L}'-]+`),
 	regexp.MustCompile(`(?i)\b(?:pr[ée]noms?|surnames?|(?:nom|name)s?(?: (?:de famille|de jeune fille|du patient|de la patiente|of (?:the )?patient))?|patiente?(?:\(e\))?)\s*[:=]\s*\p{L}`),
 	regexp.MustCompile(`(?i)\b\d{1,2}(?:er)? (?:janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre|january|february|march|april|may|june|july|august|september|october|november|december)\b`),
 	regexp.MustCompile(`(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}(?:st|nd|rd|th)?,? (?:19|20)\d{2}\b`),
-	// A record number of any length, also in groups; a date in groups, day or month first.
-	regexp.MustCompile(`(?i)\b(?:dossier|mrn|nam|ramq|nas|nip|icm|sin|accession|record|chart)\b[ #:n°o.]*\d(?:[ -]?\d){2,}`),
-	regexp.MustCompile(`(?i)\bpatiente?(?:\(e\))?[ #:n°o.]*\d(?:[ -]?\d){3,}`),
-	regexp.MustCompile(`(?i)\b(?:dob|ddn)\b[ #:.]*\d{1,4}[-/. ]+\d`),
+	// A record number of any length, also in groups; a date in groups, year, month or day first.
+	regexp.MustCompile(`(?i)\b(?:dossier|mrn|nam|ramq|nas|nip|icm|sin|accession|record|chart)(?:\b|_)` + aiSeparated + `\d(?:[ -]?\d){2,}`),
+	regexp.MustCompile(`(?i)\b(?:patiente?\(e\)|(?:patiente?|id|identifiant)(?:\b|_))` + aiSeparated + `\d(?:[ -]?\d){3,}`),
+	regexp.MustCompile(`(?i)\b(?:dob|ddn|date de naissance|date of birth|birth ?date|n[ée]e? le|born(?: on)?)(?:\b|_)[ #:.=/_-]*\d{1,4}[-/. ]+\d`),
 	regexp.MustCompile(`\b(?:0?[1-9]|[12]\d|3[01])[-/. ]+(?:0?[1-9]|1[0-2])[-/. ]+(?:19|20)\d{2}\b`),
 	regexp.MustCompile(`\b(?:0?[1-9]|1[0-2])[-/. ]+(?:0?[1-9]|[12]\d|3[01])[-/. ]+(?:19|20)\d{2}\b`),
+	regexp.MustCompile(`\b(?:19|20)\d{2}[-/. ]+(?:0?[1-9]|1[0-2])[-/. ]+(?:0?[1-9]|[12]\d|3[01])\b`),
 }
 
-// An initial and a name, "J. Tremblay", also "M. tremblay". The letter of a grade or a mode
-// that ends a sentence is none: "Mobitz I. Sinus rhythm", "mode M. Sténose aortique". The
+// aiSeparated is what stands between the name of a record and its number: "MRN=", "ICM-", "patient ID: ".
+const aiSeparated = `[ #:n°o.=/_-]*(?:(?:id|identifiant|identifier|num(?:[ée]ro|ber)?|no)\b[ #:n°o.=/_-]*)?`
+
+// An initial and a name, "J. Tremblay", also "J. tremblay", after a space or an opening mark: "E/A. LVEF" and
+// "34 ng/L. Lire" have none. The letter of a grade, a lead or a mode that ends a sentence is none
+// either: "Mobitz I. Sinus rhythm", "mode M. Sténose aortique". The
 // chat backend has the same rules (outbound.py) and the same examples in its tests.
 var (
-	aiInitialName = regexp.MustCompile(`(?:(\p{L}+)[ .]+)?\b(\p{Lu}|m)\. *(\p{L}[\p{L}'-]+)`)
+	aiInitialName = regexp.MustCompile(`(?:([\p{L}\d]+)[ .,:]+|^|[\s(\[«"',;:])(\p{Lu}|m)\. *(\p{L}[\p{L}'-]+)`)
 	aiLettered    = foldedWords(`grade grades classe class type mode stade stage killip nyha onde wave groupe group vitamine vitamin niveau level catégorie category
-		mobitz troponin troponins troponine troponines apo`)
+		mobitz troponin troponins troponine troponines apo lead leads derivation derivations bav avb bloc block ccs forrester rentrop stanford
+		debakey hepatite hepatitis regurgitation insuffisance fuite mitrale aortique tricuspide avl avr avf ii iii v1 v2 v3 v4 v5 v6`)
 	aiNoName = foldedWords("le la un il en du au et ou on si in is it of or no we")
+	// Words in lower case that may follow a letter and its full stop.
+	aiNoSmallName = foldedWords(`le la un il en du au et ou on si in is it of or no we
+		les une des elle de sans avec puis non pas est sont the and with without then not are was for to coli aureus epidermidis`)
 )
 
 func aiInitialAndName(text string) bool {
 	for _, found := range aiInitialName.FindAllStringSubmatch(text, -1) {
-		before, initial, name := found[1], found[2], []rune(found[3])
+		before, initial, name := found[1], found[2], aiFoldedWord(found[3])
+		small := unicode.IsLower([]rune(found[3])[0])
 		switch {
-		case unicode.IsLower(name[0]):
-			if initial == "M" || initial == "m" {
-				return true
-			}
-		case initial != "m" && !aiLettered[aiFoldedWord(before)] && (initial == "M" || !aiNoName[aiFoldedWord(found[3])]):
+		case small && (initial == "M" || initial == "m"):
+			return true
+		case initial == "m" || aiLettered[aiFoldedWord(before)]:
+		case small && !aiNoSmallName[name], !small && (initial == "M" || !aiNoName[name]):
 			return true
 		}
 	}

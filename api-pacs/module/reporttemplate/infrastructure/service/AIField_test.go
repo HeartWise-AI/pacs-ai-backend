@@ -320,9 +320,10 @@ func TestATextThatCannotComeFromWhatWasSentIsNotShown(t *testing.T) {
 		used   []string
 		reason string
 	}{
-		"a number that was not sent":  {"Sténose de l'IVA à 85 %.", []string{"F3"}, entity.AITextNumber},
+		"a number that was not sent":  {"Sténose de l'IVA à 85 %.", []string{"F1", "F3"}, entity.AITextNumber},
 		"a decimal that was not sent": {"Score SYNTAX : 33,5.", []string{"F2"}, entity.AITextNumber},
-		"five vessels":                {"Maladie de 5 vaisseaux.", []string{"F1"}, entity.AITextNumber},
+		"five vessels":                {"Maladie de 5 vaisseaux.", []string{"F1", "F3"}, entity.AITextNumber},
+		"a severe vessel left out":    {"Maladie de 3 vaisseaux.", []string{"F1"}, entity.AITextLesionLeftOut},
 		"a result that was not sent":  {good, []string{"F1", "F9"}, entity.AITextUnknownFact},
 		"a result twice":              {good, []string{"F1", "F1"}, entity.AITextUnknownFact},
 		"no result":                   {good, nil, entity.AITextUnknownFact},
@@ -353,7 +354,7 @@ func TestATextThatCannotComeFromWhatWasSentIsNotShown(t *testing.T) {
 			require.Zero(t, fixture.log.events[0].AIFieldUsed, name)
 		}
 	}
-	for _, text := range []string{good, "Maladie de 3 vaisseaux.", "IVA : prox_lad.", "Sténose sévère de l'IVA (80 %) ; OM1 et D1 sans sténose."} {
+	for _, text := range []string{good, "Maladie de 3 vaisseaux.", "IVA : prox_lad.", "Sténose sévère de l'IVA (80 %) ; maladie de 3 vaisseaux."} {
 		fixture, chat := aiFixture(t)
 		used := []string{"F1", "F3"}
 		if strings.Contains(text, "SYNTAX") {
@@ -375,7 +376,7 @@ func TestATextThatCannotComeFromWhatWasSentIsNotShown(t *testing.T) {
 func TestATextByRuleIsNamedAsSuch(t *testing.T) {
 	fixture, chat := aiFixture(t)
 	chat.answer = func(FieldRequest) FieldAnswer {
-		answer := saying("Maladie coronarienne de 3 vaisseaux.", "F1")
+		answer := saying("Maladie coronarienne de 3 vaisseaux.", "F1", "F3")
 		answer.WrittenBy, answer.Checks = AIFieldByRule, [][]string{{"whole_contradicts"}, {"timeout"}}
 		return answer
 	}
@@ -420,6 +421,22 @@ func TestAVesselOfAProvisionalRunIsMissingAndSaidToBeProvisional(t *testing.T) {
 	_, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 	require.NoError(t, err)
 	require.Equal(t, []FieldMissing{{Label: "CD", Vessel: "rca", Provisional: true}}, chat.requests[0].Missing)
+}
+
+func TestAResultThatCannotBeSentIsSaidToBeMissing(t *testing.T) {
+	for name, line := range map[string]string{"too long": strings.Repeat("IVA proximale sévère, ", 40), "unreadable": "IVA : sé\u00advère."} {
+		fixture, chat := aiFixture(t, "deepcoro-jepa.vessel.lad", "deepcoro-jepa.dominance")
+		fixture.stub.answer = `{"studyInstanceUID":"1.2.3","elements":[
+			{"id":"deepcoro-jepa.vessel.lad","concept":"coronary_lad","label":{"fr":"IVA","en":"LAD"},"state":"assessed","sentence":{"fr":"` + line + `","en":"` + line + `"},
+				"source":{"modelName":"M","modelVersion":"1","jobId":"j"}},
+			{"id":"deepcoro-jepa.dominance","concept":"dominance","label":{"fr":"Dominance","en":"Dominance"},"state":"assessed","sentence":{"fr":"Dominance droite.","en":"Right dominance."},
+				"source":{"modelName":"M","modelVersion":"1","jobId":"j"}}]}`
+		result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+		require.NoError(t, err, name)
+		require.Len(t, chat.requests[0].Facts, 1, name)
+		require.Equal(t, []FieldMissing{{Label: "IVA", Vessel: "lad"}}, chat.requests[0].Missing, name)
+		require.Len(t, result.Missing, 1, name)
+	}
 }
 
 func TestAMissingVesselIsNamedAndADegreeThatCannotBeReadIsNotSent(t *testing.T) {
@@ -1337,4 +1354,15 @@ func TestAResultMadeFromAProvisionalOneIsProvisional(t *testing.T) {
 	require.True(t, found)
 	require.Len(t, read, 3)
 	require.Equal(t, []bool{true, true, false}, []bool{read[0].Provisional, read[1].Provisional, read[2].Provisional})
+
+	// A rule names the element of the model; the report holds the concept that was read from it, or nothing of it.
+	facts[0].ID, facts[0].ResolvedFrom = "concept", "a"
+	template.Content.Sections[0].Content[0].AI.Inputs = []string{"b"}
+	_, read, _, _, _ = aiFieldOf(template, study, "f", facts, map[string]bool{"j": true}, nil)
+	require.True(t, read[0].Provisional)
+	_, read, _, _, _ = aiFieldOf(template, study, "f", facts[1:], nil, nil)
+	require.True(t, read[0].Provisional, "a source of an unknown run is not taken for final")
+	facts[1].Source = &entity.FactSource{JobID: "final"}
+	_, read, _, _, _ = aiFieldOf(template, study, "f", facts[1:], map[string]bool{"j": true}, nil)
+	require.False(t, read[0].Provisional, "study-service names the one run of a rule")
 }

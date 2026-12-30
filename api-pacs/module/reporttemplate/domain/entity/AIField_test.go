@@ -406,12 +406,20 @@ func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *
 		"ddn 14 03 1954", "dob 03 14 1954", "DDN : 14 03 1954", "examen du 14 03 1954", "03/14/1954", "surname: tremblay", "prenom : jean", "Prénom : jean",
 		"Nom de famille : tremblay", "Patient(e) : jean tremblay", "M. de la roche", "M. wu", "J. Wu", "MM. tremblay", "mode M. tremblay", "J.  Tremblay",
 		"Mr. tremblay", "Ms tremblay", "Prof. tremblay", "mademoiselle tremblay", "Pr tremblay", "accession 40 213", "patient : 40417", "patient #40417", "ICM 40417",
+		"MRN=40213", "ICM-40417", "dossier - 40213", "dossier no 40213", "patient ID: 40417", "patient id=40417", "ID : 40417", "MRN_40213", "MRN\u201340213",
+		"DOB=14/03/54", "DDN-14/03/54", "Date de naissance : 1954 03 14", "Date of birth: 1954 03 14", "Née le 14 03 54", "examen du 2026 03 14", "1954/03/14",
+		"Dr. j. tremblay", "mme j. tremblay", "Dr J. P. tremblay", "M. J. tremblay", "J. tremblay", "par J. tremblay", "Mrs. Smith", "Miss Smith", "Roy, J. Tremblay",
 	} {
 		require.True(t, AIPromptRefused("Conclusion pour "+text), text)
+		require.True(t, aiHoldsIdentifier("Conclusion pour "+text), text)
 	}
 	for _, text := range []string{
 		"Pre PCI", "Pre TAVI", "Pre procedure", "Mobitz I. Sinus rhythm.", "Troponin I. Sinus rhythm.", "Troponine I. Rythme sinusal.", "Grade I. LVEF ~55 %",
 		"mode M. Sténose aortique", "Vmax 230 ms. Durée 12 s", "3 vaisseaux 80 90 100 %", "Patient 100 % paced", "MR: mild",
+		"CCS I. FEVG : ~55 %.", "BAV I. Rythme sinusal.", "Lead I. Sinus rhythm.", "ST elevation in lead I. Sinus rhythm.", "Dérivation I. Rythme sinusal.",
+		"Dérivations aVL, I. Rythme sinusal.", "Troponine 34 ng/L. Lire le tracé.", "Hb 120 g/L. FEVG : ~55 %.", "Température 38,5 °C. Rythme sinusal.",
+		"Stanford B. LVEF ~55%", "Rentrop I. FEVG ~55 %", "Rapport E/A. FEVG : ~55 %.", "Mitral regurgitation: I. LVEF ~55%", "do not miss left main disease",
+		"Model may miss occlusions.", "mRS score", "E. coli", "SYNTAX 22-32", "record the LVEF",
 	} {
 		require.False(t, aiHoldsIdentifier(text), text)
 	}
@@ -431,5 +439,53 @@ func TestTheSecondLookComparesNumbersAndSignsAsTheChatBackendDoes(t *testing.T) 
 	sent["F3"] = AIFact{Phrase: Text{FR: "FEVG : ~55 %.", EN: "LVEF: ~50%."}}
 	require.Equal(t, AITextNumber, CheckAIText("LVEF ~55%.", []string{"F3"}, sent, "en", nil), "a number of the other language")
 	sent["F4"] = AIFact{Phrase: Text{FR: "Tronc commun : aucune sténose."}, Vessel: "left_main"}
-	require.Empty(t, check("Aucun des 3 vaisseaux n'est atteint.", "F4"))
+	require.Empty(t, check("Maladie de 3 vaisseaux.", "F4"))
+	require.Equal(t, AITextNumber, check("Aucun des 4 vaisseaux n'est atteint.", "F4"))
+	require.Equal(t, AITextNumber, CheckAIText("FEVG à ~40 %.", []string{"F2"}, sent, "fr", missing), "a number of a missing result that the text does not name")
+	require.Empty(t, check("Sans résultat : FEVG < 40 %."), "what is missing is said from no result")
+	require.Equal(t, AITextUnknownFact, check("Coronaires normales. Sans résultat : FEVG < 40 %."))
+	require.Equal(t, AITextUnknownFact, CheckAIText("Sans résultat : FEVG.", nil, sent, "fr", nil))
+}
+
+func TestACoronaryTextIsWrittenFromEveryResultWithASevereLesion(t *testing.T) {
+	vessel := func(name, degree string, percent int) AIFact {
+		return AIFact{Phrase: Text{FR: name}, Vessel: name, Segments: []AISegment{{Name: name, Severity: degree, Percent: &percent}}}
+	}
+	sent := map[string]AIFact{"F1": vessel("lcx", "not_flagged", 0), "F2": {Phrase: Text{FR: "FEVG : ~55 %."}}, "F3": vessel("rca", "moderate", 60)}
+	check := func(used ...string) string {
+		return CheckAIText("Aucune sténose significative de la Cx.", used, sent, "fr", nil)
+	}
+	require.Empty(t, check("F1"))
+	for _, left := range []AIFact{vessel("left_main", "severe", 50), vessel("lad", "critical", 95), vessel("rca", "occluded", 100),
+		{Phrase: Text{FR: "x"}, Count: &AICount{Vessels: []string{"rca"}}}} {
+		sent["F4"] = left
+		require.Equal(t, AITextLesionLeftOut, check("F1"))
+		require.Empty(t, check("F1", "F4"))
+		require.Empty(t, check("F2"), "a text about the echo")
+	}
+}
+
+func TestACountThatCannotBeIsNotSent(t *testing.T) {
+	count := func(value, details string) *AICount {
+		return aiCountOf(Fact{ID: aiCountConcept, Value: []byte(value), Details: []byte(details)})
+	}
+	require.NotNil(t, count("2", `{"vessels":["lad","lcx"],"leftMain":true}`))
+	for value, details := range map[string]string{"1": `{"vessels":["rca"],"leftMain":true}`, "0": `{"vessels":[],"leftMain":true}`, "2": `{"vessels":["lad","lad"]}`} {
+		require.Nil(t, count(value, details), details)
+	}
+}
+
+func TestACharacterThatIsNotSeenIsRefused(t *testing.T) {
+	for _, unseen := range []string{"\u034f", "\ufe0f", "\u3164", "\u115f", "\U000e0101", "\u200b"} {
+		require.True(t, AIUnprinted("Conclusion "+unseen+"brève"), "%+q", unseen)
+	}
+	require.False(t, AIUnprinted("Sténose sévère de l’IVA (~80 %) ≥ 70"))
+}
+
+func TestTheBasisChangesWithTheReasonOfAMissingResult(t *testing.T) {
+	basis := func(reason string) string {
+		return AIBasis("t", "1.2", 1, AIField{ID: "f"}, nil, []Omitted{{Element: "coronary_rca", Reason: Text{FR: reason, EN: reason}}})
+	}
+	require.Equal(t, basis("aucun résultat"), basis("aucun résultat"))
+	require.NotEqual(t, basis("aucun résultat"), basis("résultat provisoire"))
 }

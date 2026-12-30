@@ -581,7 +581,7 @@
           "report templates"
         ],
         "summary": "Write one AI field of a report template from the results of an exam",
-        "description": "Exists only when REPORT_TEMPLATES_ENABLED and REPORT_TEMPLATE_AI_FIELDS_ENABLED are on. Requires report_templates.use. The request and the inputs come from the stored template; the model summarizes the results and every statement of its text is checked against them. writtenBy is rule when no text of the model passed the check. See docs/report-templates.md.",
+        "description": "Exists only when REPORT_TEMPLATES_ENABLED and REPORT_TEMPLATE_AI_FIELDS_ENABLED are on. Requires report_templates.use. The request and the inputs come from the stored template; the chat model returns a plan (which statements, about which results, in which order) and code writes every word of the text. writtenBy is rule when no plan of the model could be used. See docs/report-templates.md.",
         "security": [
           {
             "bearerAuth": []
