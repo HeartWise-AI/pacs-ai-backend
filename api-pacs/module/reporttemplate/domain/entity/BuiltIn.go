@@ -1,6 +1,9 @@
 package entity
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // Built-in templates ship with the code: a release updates them, nobody edits
 // them, everybody may duplicate them.
@@ -88,11 +91,9 @@ func diagnosticAngiography() *Content {
 				pick("asa-ticagrelor-12m", "AAS (aspirine) à vie + ticagrélor pendant 12 mois", "Aspirin for life + ticagrelor for 12 months"),
 				pick("asa-prasugrel-12m", "AAS (aspirine) à vie + prasugrel pendant 12 mois", "Aspirin for life + prasugrel for 12 months"),
 				// No duration was given for the DOAC: "with" keeps the 3 to 7 days on the aspirin alone.
-				pick("doac-asa-clopidogrel-12m", "AOD (anticoagulant oral direct), avec AAS (aspirine) pendant 3 à 7 jours et clopidogrel pendant 12 mois",
-					"DOAC (direct oral anticoagulant), with aspirin for 3 to 7 days and clopidogrel for 12 months"),
+				pick("doac-asa-clopidogrel-12m", "Fibrillation auriculaire : AOD (anticoagulant oral direct), avec AAS (aspirine) pendant 3 à 7 jours et clopidogrel pendant 12 mois",
+					"Atrial fibrillation: DOAC (direct oral anticoagulant), with aspirin for 3 to 7 days and clopidogrel for 12 months"),
 				pick("asa", "AAS seul en attendant", "ASA alone for now"),
-				pick("asa-clopidogrel", "AAS et clopidogrel", "ASA and clopidogrel"),
-				pick("asa-ticagrelor", "AAS et ticagrélor", "ASA and ticagrelor"),
 				pick("unchanged", "Traitement antiplaquettaire inchangé", "Antiplatelet treatment unchanged"),
 			}},
 		},
@@ -115,6 +116,41 @@ func diagnosticAngiography() *Content {
 			}},
 		},
 	}
+}
+
+// ForAnswers returns the version of a template that a report was begun with. The first version of
+// .coro had another question on the antiplatelet treatment: a report that holds its answer, open
+// while the server was updated, is filled with that version and keeps its words. Any other
+// template is returned as it is: a stored one holds its own questions.
+func ForAnswers(template Template, answers map[string]Answer) Template {
+	if _, begun := answers["antiplatelet"]; begun && template.ID == "builtin-coro" && template.Origin == OriginBuiltIn {
+		template.Version, template.UpdatedAt, template.Content = 1, template.CreatedAt, firstDiagnosticAngiography()
+	}
+	return template
+}
+
+// firstDiagnosticAngiography is the first version of .coro: no section for a PCI that was done,
+// and the treatments without a duration.
+func firstDiagnosticAngiography() *Content {
+	content := diagnosticAngiography()
+	content.Sections = slices.DeleteFunc(content.Sections, func(section Section) bool { return section.ID == "pci" })
+	content.Questions = slices.DeleteFunc(content.Questions, func(question Question) bool { return question.ID == "stented-vessels" })
+	for index := range content.Questions {
+		switch question := &content.Questions[index]; question.ID {
+		case "treatment":
+			question.Options = slices.DeleteFunc(question.Options, func(option Option) bool { return option.ID == "pci-done" })
+		case "antithrombotic":
+			*question = Question{ID: "antiplatelet", Label: Text{FR: "Traitement antiplaquettaire", EN: "Antiplatelet treatment"}, Agreement: "m", Options: []Option{
+				pick("asa", "AAS seul en attendant", "ASA alone for now"),
+				pick("asa-clopidogrel", "AAS et clopidogrel", "ASA and clopidogrel"),
+				pick("asa-ticagrelor", "AAS et ticagrélor", "ASA and ticagrelor"),
+				pick("unchanged", "Traitement antiplaquettaire inchangé", "Antiplatelet treatment unchanged"),
+			}}
+		}
+	}
+	recommendation := content.Sections[len(content.Sections)-1].Content
+	recommendation[len(recommendation)-1] = asked("antiplatelet")
+	return content
 }
 
 // BuiltInTemplate returns one built-in template.

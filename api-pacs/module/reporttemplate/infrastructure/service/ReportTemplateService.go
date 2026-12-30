@@ -626,6 +626,7 @@ func (service *ReportTemplateService) Render(ctx context.Context, actor Actor, i
 	if err != nil {
 		return entity.Report{}, err
 	}
+	template = entity.ForAnswers(template, answers)
 	if err := template.Content.CheckAnswers(answers); err != nil {
 		return entity.Report{}, err
 	}

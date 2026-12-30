@@ -381,6 +381,29 @@ func TestElementsMustExistWhenTheyAreAdded(t *testing.T) {
 	require.Equal(t, "non évalué", report.Sections[0].Sentences[0].Text.FR)
 }
 
+// A report open in a viewer while the server was updated holds an answer that .coro no longer offers.
+func TestAReportBegunWithARemovedOptionKeepsItsWords(t *testing.T) {
+	fixture := newFixture(t)
+	for option, want := range map[string]entity.Text{
+		"asa-clopidogrel": {FR: "AAS et clopidogrel", EN: "ASA and clopidogrel"},
+		"asa-ticagrelor":  {FR: "AAS et ticagrélor", EN: "ASA and ticagrelor"},
+	} {
+		report, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, map[string]entity.Answer{
+			"access": {Option: "right-radial"}, "complication": {Option: "none"}, "treatment": {Option: "pci"}, "antiplatelet": {Option: option}})
+		require.NoError(t, err)
+		require.Empty(t, report.Pending, "it is not asked again")
+		require.Equal(t, 1, report.Template.Version)
+		recommendation := report.Sections[len(report.Sections)-1]
+		require.Equal(t, want, recommendation.Sentences[1].Text)
+	}
+	// A new report is not offered it.
+	report, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, report.Template.Version)
+	_, err = fixture.Render(context.Background(), member("u1"), "builtin-coro", study, map[string]entity.Answer{"antithrombotic": {Option: "asa-clopidogrel"}})
+	require.Error(t, err)
+}
+
 func TestABuiltInDotPhraseIsTaken(t *testing.T) {
 	fixture := newFixture(t)
 	_, err := fixture.Create(context.Background(), member("u1"), draft("CORO", "lvef"))

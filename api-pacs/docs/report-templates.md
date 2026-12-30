@@ -55,6 +55,11 @@ when one of its options is chosen.
 In `.coro`, "ICP réalisée pendant l'examen" opens the section of the PCI, where the user ticks the stented vessels. A copy made
 before that keeps what it had: its author adds the questions with Insert, Questions.
 
+The antithrombotic treatment of `.coro` is one of: aspirin + clopidogrel, aspirin + ticagrelor, aspirin + prasugrel, DOAC with
+aspirin and clopidogrel (named "Atrial fibrillation"), each with its durations; aspirin alone for now; antiplatelet treatment
+unchanged. "AAS et clopidogrel" and "AAS et ticagrélor", without a duration, are of its first version: a stored copy keeps them,
+and a report begun with that version is filled with it to the end (`entity.ForAnswers`).
+
 Element ids must exist when they are added. One that the registry drops later stays in the template and reads "non
 évalué". Texts with a full date, a health insurance number or a number of six digits or more are refused. This check
 does not find names. The last 20 versions are kept. Changes are logged in MedLog (`report-template`), without the text.

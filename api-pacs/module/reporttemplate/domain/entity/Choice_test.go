@@ -61,13 +61,46 @@ func TestTheRegimensReadAsGiven(t *testing.T) {
 		"asa-clopidogrel-12m": {FR: "AAS (aspirine) + clopidogrel (Plavix) pendant 12 mois", EN: "Aspirin + clopidogrel (Plavix) for 12 months"},
 		"asa-ticagrelor-12m":  {FR: "AAS (aspirine) à vie + ticagrélor pendant 12 mois", EN: "Aspirin for life + ticagrelor for 12 months"},
 		"asa-prasugrel-12m":   {FR: "AAS (aspirine) à vie + prasugrel pendant 12 mois", EN: "Aspirin for life + prasugrel for 12 months"},
-		"doac-asa-clopidogrel-12m": {FR: "AOD (anticoagulant oral direct), avec AAS (aspirine) pendant 3 à 7 jours et clopidogrel pendant 12 mois",
-			EN: "DOAC (direct oral anticoagulant), with aspirin for 3 to 7 days and clopidogrel for 12 months"},
+		"doac-asa-clopidogrel-12m": {FR: "Fibrillation auriculaire : AOD (anticoagulant oral direct), avec AAS (aspirine) pendant 3 à 7 jours et clopidogrel pendant 12 mois",
+			EN: "Atrial fibrillation: DOAC (direct oral anticoagulant), with aspirin for 3 to 7 days and clopidogrel for 12 months"},
 	} {
 		answers := afterPCI(&Answer{Options: []string{"lad"}}, &Answer{Option: id})
 		require.NoError(t, template.Content.CheckAnswers(answers))
 		lines := sectionOf(t, template.Content.Render(facts(t, "single-lad"), answers), "recommendation").Sentences
 		require.Equal(t, want, lines[1].Text)
+	}
+}
+
+func TestTheTreatmentsOfferedInCoro(t *testing.T) {
+	template, _ := BuiltInTemplate("builtin-coro")
+	for _, question := range template.Content.Questions {
+		if question.ID != "antithrombotic" {
+			continue
+		}
+		ids := []string{}
+		for _, option := range question.Options {
+			ids = append(ids, option.ID)
+		}
+		require.Equal(t, []string{"asa-clopidogrel-12m", "asa-ticagrelor-12m", "asa-prasugrel-12m", "doac-asa-clopidogrel-12m", "asa", "unchanged"}, ids)
+		return
+	}
+	require.Fail(t, "no antithrombotic question")
+}
+
+// A copy of the first version of .coro, stored before the options were removed.
+func TestAStoredCopyKeepsARemovedOption(t *testing.T) {
+	stored, err := json.Marshal(firstDiagnosticAngiography())
+	require.NoError(t, err)
+	content, err := DecodeContent(stored)
+	require.NoError(t, err)
+	require.NoError(t, content.Validate())
+	for option, want := range map[string]Text{
+		"asa-clopidogrel": {FR: "AAS et clopidogrel", EN: "ASA and clopidogrel"},
+		"asa-ticagrelor":  {FR: "AAS et ticagrélor", EN: "ASA and ticagrelor"},
+	} {
+		answers := map[string]Answer{"treatment": {Option: "pci"}, "antiplatelet": {Option: option}}
+		require.NoError(t, content.CheckAnswers(answers))
+		require.Equal(t, want, sectionOf(t, content.Render(facts(t, "single-lad"), answers), "recommendation").Sentences[1].Text)
 	}
 }
 
