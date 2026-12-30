@@ -962,7 +962,7 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			UpdatedAt:    execution.UpdatedAt,
 			// As stored on the execution before it was sent: no other
 			// record says whether its result is final.
-			ExamCoverage: entity.RecordedExamCoverage(trimmedPointerValue(execution.ProcessingRunID), execution.ExamCoverage),
+			ExamCoverage: sentExamCoverage(trimmedPointerValue(execution.ProcessingRunID), *execution),
 		})
 	}
 

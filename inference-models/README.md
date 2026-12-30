@@ -63,9 +63,12 @@ is rebuilt and released (`scripts/verify-model.py` checks the key).
 | `timeout_seconds` | whole number, 60 to 3600, optional | How long to wait for `minimum_series` before the smaller number below is enough. Given with `minimum_series_after_timeout` or not at all. |
 | `minimum_series_after_timeout` | whole number, 1 to `minimum_series` - 1, optional | The number of eligible series that is enough after the wait. Given with `timeout_seconds` or not at all. |
 
+- **What starts it:** the rule starts a run by itself only with `PARTIAL_EXAM_AUTOMATIC_RUNS=true` in
+  api-pacs. With `PARTIAL_EXAM_ENABLED=true` alone it applies to a run a clinician asks for.
 - **Absent `partial_exam`:** the model waits for the whole exam. This is the default, and the right
   choice for a model whose answer is only meaningful on the complete exam (an echo report) or that
-  reads a single image, an ECG, a structured report or the results of other models.
+  reads a single image, an ECG, a structured report or the results of other models. A clinician may
+  still run it on the stored videos of an angiogram that is growing.
 - **View labels** are those of the two view classifiers, read from their class mappings, and all the
   labels of one model come from one classifier. Angiogram
   (`DeepCoro_CLIP/procedure_view_classifier/models/class_mapping.json`, `main_structure`):

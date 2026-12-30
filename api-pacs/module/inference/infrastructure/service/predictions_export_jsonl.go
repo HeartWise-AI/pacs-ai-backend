@@ -357,6 +357,7 @@ func (service *InferencePredictionsService) exportPredictionsJSONL(
 		query.exams.RestrictToStudies, query.exams.StudyInstanceUIDs = cohort.restrict, cohort.studies
 		query.runsCreatedBefore = cohort.frozenAt
 	}
+	query.exams.LeaveOutProvisional = true
 	examQuery := query.exams
 	page, err := service.Repository.ListPredictionExams(ctx, examQuery)
 	if err != nil {
@@ -490,7 +491,9 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 			// A run on a part of an exam is no line of a research file: the
 			// file is read without the page that marks it provisional, and
 			// the run on the whole exam is the model's reading.
-			if entity.RecordedExamCoverage(row.RunID, row.ExamCoverage).IsProvisional() {
+			// One that was never sent read nothing: its line says so.
+			if coverage := entity.RecordedExamCoverage(row.RunID, row.ExamCoverage); coverage.IsProvisional() &&
+				(entity.IsPartialExamRunID(row.RunID) || !coverage.IsUnknown() || !neverSent(row.Status, row.StudyServiceJobID)) {
 				continue
 			}
 			if len(selected) >= remaining {

@@ -59,6 +59,9 @@ func (service *InferenceCommandService) requireStoredVideos(ctx context.Context,
 		return nil
 	}
 	stored := storedVideoSeries(facts)
+	if partialExamEnabled() { // the run is sent with these alone (growingPartialExam)
+		stored = len(modelSeriesOf(facts, []string{growingExamModality}).Complete)
+	}
 	if decision.Reason != examImagesMissing || stored < max(1, minimum) {
 		return errors.New(examRefusal(decision))
 	}

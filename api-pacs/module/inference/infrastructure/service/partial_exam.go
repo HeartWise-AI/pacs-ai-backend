@@ -72,7 +72,12 @@ import (
 // sent on the whole exam. No reader decides it from another record, and the
 // state of the runs above is read from the executions themselves.
 //
-// Switch: PARTIAL_EXAM_ENABLED (off by default), with the gate on.
+// Switches, both off by default: PARTIAL_EXAM_ENABLED, with the gate on, and
+// PARTIAL_EXAM_AUTOMATIC_RUNS for the runs nobody asked for (the first two of
+// the list above). With the first alone, only a person's run is made on a
+// part of an exam: by the model's rule when it has one, and for an angiogram
+// that is growing also of a model whose facts were read and have no rule
+// (growing_exam.go).
 
 // partialExamRule is the fact of one model.
 type partialExamRule struct {
@@ -113,9 +118,8 @@ var partialExamKeys = map[string]bool{
 // the minimum each give no rule at all, so the model waits for the whole
 // exam, as the validator of the facts would have refused them.
 func readPartialExamRule(facts map[string]interface{}) (*partialExamRule, string) {
-	requirements, _ := facts["input_requirements"].(map[string]interface{})
-	block, present := requirements["partial_exam"]
-	if !present || block == nil {
+	block := partialExamFact(facts)
+	if block == nil {
 		return nil, ""
 	}
 	partial, isObject := block.(map[string]interface{})
@@ -183,11 +187,36 @@ func factInteger(value interface{}) (int, bool) {
 }
 
 // cachedPartialExamRule is the rule of a model as its facts gave it. good:
-// the facts were read (a model without a rule has a nil one).
+// the facts were read (a model without a rule has a nil one). unreadable:
+// they have a partial_exam block that cannot be followed.
 type cachedPartialExamRule struct {
-	rule *partialExamRule
-	at   time.Time
-	good bool
+	rule       *partialExamRule
+	at         time.Time
+	good       bool
+	unreadable bool
+}
+
+// partialExamRuleState is what is known of a model's rule.
+type partialExamRuleState int
+
+const (
+	// partialExamRuleUnknown: the model could not be asked, or its block
+	// cannot be read. It is never taken for a model without a rule.
+	partialExamRuleUnknown partialExamRuleState = iota
+	// partialExamRuleNone: its facts were read, and have no partial_exam.
+	partialExamRuleNone
+	// partialExamRuleKnown: it has a rule that can be followed.
+	partialExamRuleKnown
+)
+
+func partialExamRuleStateOf(rule *partialExamRule, unreadable bool) partialExamRuleState {
+	switch {
+	case rule != nil:
+		return partialExamRuleKnown
+	case unreadable:
+		return partialExamRuleUnknown
+	}
+	return partialExamRuleNone
 }
 
 var (
@@ -204,13 +233,22 @@ func partialExamRuleKey(containerID, modelVersion string) string {
 	return strings.TrimSpace(containerID) + "\x00" + strings.TrimSpace(modelVersion)
 }
 
+// partialExamFact is input_requirements.partial_exam of a model's facts, nil
+// when they have none. Requirements that are not an object are returned as
+// they are: they say something that cannot be read, not that there is no rule.
+func partialExamFact(facts map[string]interface{}) interface{} {
+	if requirements, isObject := facts["input_requirements"].(map[string]interface{}); isObject {
+		return requirements["partial_exam"]
+	}
+	return facts["input_requirements"]
+}
+
 // partialExamBlock is the partial_exam block of a model's facts as JSON
 // ("null" for a model without one): what is kept of the facts.
 func partialExamBlock(facts map[string]interface{}) []byte {
-	requirements, _ := facts["input_requirements"].(map[string]interface{})
-	encoded, err := json.Marshal(requirements["partial_exam"])
+	encoded, err := json.Marshal(partialExamFact(facts))
 	if err != nil {
-		return []byte("null")
+		return []byte(`"not readable"`) // not "null", which says that there is no rule
 	}
 	return encoded
 }
@@ -249,11 +287,11 @@ func (service *InferenceCommandService) partialExamRuleOf(ctx context.Context, j
 		// Asked again in a moment; until then the rule read last stands.
 		retryAt := time.Now().Add(partialExamRuleFailureLifetime - partialExamRuleLifetime)
 		if known.good {
-			partialExamRules.Store(key, cachedPartialExamRule{rule: known.rule, good: true, at: retryAt})
+			partialExamRules.Store(key, cachedPartialExamRule{rule: known.rule, unreadable: known.unreadable, good: true, at: retryAt})
 			return known.rule
 		}
-		if rule, kept := service.keptPartialExamRule(ctx, job); kept {
-			partialExamRules.Store(key, cachedPartialExamRule{rule: rule, good: true, at: retryAt})
+		if rule, unreadable, kept := service.keptPartialExamRule(ctx, job); kept {
+			partialExamRules.Store(key, cachedPartialExamRule{rule: rule, unreadable: unreadable, good: true, at: retryAt})
 			return rule
 		}
 		log.Printf("[Partial exam] model facts cannot be read and none were kept; the model waits for the whole exam model=%s err=%v", job.ModelName, err)
@@ -267,7 +305,7 @@ func (service *InferenceCommandService) partialExamRuleOf(ctx context.Context, j
 				job.ModelName, job.ModelVersion, problem)
 		}
 	}
-	partialExamRules.Store(key, cachedPartialExamRule{rule: rule, good: facts != nil, at: time.Now()})
+	partialExamRules.Store(key, cachedPartialExamRule{rule: rule, unreadable: problem != "", good: facts != nil, at: time.Now()})
 	if facts != nil && strings.TrimSpace(job.ContainerID) != "" {
 		if saveErr := service.PartialExamRuns.SavePartialExamRule(ctx, strings.TrimSpace(job.ContainerID), strings.TrimSpace(job.ModelVersion), partialExamBlock(facts)); saveErr != nil {
 			log.Printf("[Partial exam] cannot keep the model's rule for when its container sleeps model=%s err=%v", job.ModelName, saveErr)
@@ -278,28 +316,29 @@ func (service *InferenceCommandService) partialExamRuleOf(ctx context.Context, j
 
 // keptPartialExamRule reads the rule kept of the job's container, when it
 // is of the job's version.
-func (service *InferenceCommandService) keptPartialExamRule(ctx context.Context, job entity.InferenceIngestionJob) (*partialExamRule, bool) {
+func (service *InferenceCommandService) keptPartialExamRule(ctx context.Context, job entity.InferenceIngestionJob) (rule *partialExamRule, unreadable, kept bool) {
 	containerID := strings.TrimSpace(job.ContainerID)
 	if containerID == "" {
-		return nil, false
+		return nil, false, false
 	}
 	version, block, found, err := service.PartialExamRuns.LoadPartialExamRule(ctx, containerID)
 	if err != nil || !found || strings.TrimSpace(version) != strings.TrimSpace(job.ModelVersion) {
-		return nil, false
+		return nil, false, false
 	}
 	return ruleOfPartialExamBlock(block)
 }
 
-// ruleOfPartialExamBlock reads a kept block; false when it cannot be read.
-func ruleOfPartialExamBlock(block []byte) (*partialExamRule, bool) {
+// ruleOfPartialExamBlock reads a kept block; kept is false when it is not
+// JSON, unreadable true when it is no rule that can be followed.
+func ruleOfPartialExamBlock(block []byte) (rule *partialExamRule, unreadable, kept bool) {
 	var value interface{}
 	if err := json.Unmarshal(block, &value); err != nil {
-		return nil, false
+		return nil, true, false
 	}
-	rule, _ := readPartialExamRule(map[string]interface{}{
+	rule, problem := readPartialExamRule(map[string]interface{}{
 		"input_requirements": map[string]interface{}{"partial_exam": value},
 	})
-	return rule, true
+	return rule, problem != "", true
 }
 
 // seedPartialExamRule reads and keeps the rule of a model whose container
@@ -311,51 +350,63 @@ func (service *InferenceCommandService) seedPartialExamRule(ctx context.Context,
 	if !partialExamEnabled() || service.PartialExamRuns == nil {
 		return
 	}
+	// The container answers now: what is only known as "could not be read" is
+	// asked again, whatever the time since.
+	key := partialExamRuleKey(job.ContainerID, job.ModelVersion)
+	if cached, ok := partialExamRules.Load(key); ok && !cached.(cachedPartialExamRule).good {
+		partialExamRules.Delete(key)
+	}
 	service.partialExamRuleOf(ctx, job)
 }
 
-// modelMayRunOnAPartialExam tells, without waking the model's container,
-// whether the model has a rule: from the rules read in this process, from
-// the one kept of the container, or, when neither knows the container (a
-// new deployment, a model no automatic job uses), from the container
-// itself if it is running. One that is stopped is never started for this:
-// a model that cannot be asked is not known to have a rule.
-func (service *InferenceCommandService) modelMayRunOnAPartialExam(ctx context.Context, containerID, modelVersion string) bool {
+// modelPartialExamRule tells, without waking the model's container, what is
+// known of the model's rule: from the rules read in this process, from the
+// one kept of the container, or, when neither knows the container (a new
+// deployment, a model no automatic job uses), from the container itself if
+// it is running. One that is stopped is never started for this: a model that
+// cannot be asked is not known to have a rule, nor to have none.
+func (service *InferenceCommandService) modelPartialExamRule(ctx context.Context, containerID, modelVersion string) partialExamRuleState {
 	containerID = strings.TrimSpace(containerID)
 	if !partialExamEnabled() || service.PartialExamRuns == nil || containerID == "" {
-		return false
+		return partialExamRuleUnknown
 	}
-	known, has := false, false
+	known, state := false, partialExamRuleNone
 	partialExamRules.Range(func(key, value interface{}) bool {
 		if cached := value.(cachedPartialExamRule); cached.good && strings.HasPrefix(key.(string), containerID+"\x00") {
-			known, has = true, has || cached.rule != nil
+			of := partialExamRuleStateOf(cached.rule, cached.unreadable)
+			// Of what was read under two versions, a rule stands first, then
+			// a block that cannot be read.
+			if !known || of == partialExamRuleKnown || (of == partialExamRuleUnknown && state == partialExamRuleNone) {
+				state = of
+			}
+			known = true
 		}
 		return true
 	})
 	if known {
-		return has
+		return state
 	}
 	_, block, found, err := service.PartialExamRuns.LoadPartialExamRule(ctx, containerID)
 	if err == nil && found {
-		rule, _ := ruleOfPartialExamBlock(block)
-		return rule != nil
+		rule, unreadable, _ := ruleOfPartialExamBlock(block)
+		return partialExamRuleStateOf(rule, unreadable)
 	}
 	if err != nil || !service.containerIsRunning(ctx, containerID) {
-		return false
+		return partialExamRuleUnknown
 	}
 	job := entity.InferenceIngestionJob{ContainerID: containerID, ModelVersion: strings.TrimSpace(modelVersion)}
 	facts, err := service.modelFacts(ctx, job)
 	if err != nil || facts == nil {
-		return false
+		return partialExamRuleUnknown
 	}
-	rule, _ := readPartialExamRule(facts)
-	partialExamRules.Store(partialExamRuleKey(containerID, job.ModelVersion), cachedPartialExamRule{rule: rule, good: true, at: time.Now()})
+	rule, problem := readPartialExamRule(facts)
+	partialExamRules.Store(partialExamRuleKey(containerID, job.ModelVersion), cachedPartialExamRule{rule: rule, unreadable: problem != "", good: true, at: time.Now()})
 	if job.ModelVersion != "" {
 		if saveErr := service.PartialExamRuns.SavePartialExamRule(ctx, containerID, job.ModelVersion, partialExamBlock(facts)); saveErr != nil {
 			log.Printf("[Partial exam] cannot keep the model's rule for when its container sleeps container=%s err=%v", containerID, saveErr)
 		}
 	}
-	return rule != nil
+	return partialExamRuleStateOf(rule, problem != "")
 }
 
 // deployedModelVersion is the version of the model's current deployment,
@@ -400,7 +451,11 @@ func (service *InferenceCommandService) modelFacts(ctx context.Context, job enti
 	if err != nil {
 		return nil, err
 	}
-	return facts.Data.En, nil
+	if facts.Data.En == nil && facts.InputRequirements == nil {
+		return nil, nil // not a facts document: nothing is known of the model
+	}
+	// The requirements are beside the texts, not in them.
+	return map[string]interface{}{"input_requirements": facts.InputRequirements}, nil
 }
 
 // modelSeries is what a model can take of an exam: the wholly stored series
@@ -477,6 +532,17 @@ type PartialExamRunStore interface {
 func partialExamEnabled() bool {
 	enabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("PARTIAL_EXAM_ENABLED")))
 	return enabled && examCompleteGateEnabled()
+}
+
+// partialExamAutomaticRunsEnabled reads the switch of the automatic runs on
+// a part of an exam (early, after the timeout, at the closing), read anew on
+// every call. Off by default, and it needs PARTIAL_EXAM_ENABLED: without it
+// the only runs on a part of an exam are those a person asks for, and what
+// they gave is marked provisional all the same. The run on the complete exam
+// does not depend on it.
+func partialExamAutomaticRunsEnabled() bool {
+	enabled, _ := strconv.ParseBool(strings.TrimSpace(os.Getenv("PARTIAL_EXAM_AUTOMATIC_RUNS")))
+	return enabled && partialExamEnabled()
 }
 
 // examCoverageAtBirth is what an execution api-pacs will send is created
@@ -558,8 +624,11 @@ func (service *InferenceCommandService) examCoverageForDispatch(
 		return nil, nil, nil
 	}
 	// A run on a part of the exam is sent with the series it was planned
-	// on, and no other run is.
-	if (stored.Kind == entity.ExamCoveragePartial) != (selection.PartialExam != nil) || stored.IsUnknown() {
+	// on, or with those the user picked while the exam was still arriving
+	// (pickedSeriesCoverage), and no other run is.
+	onAPart := selection.PartialExam != nil ||
+		(len(selection.SeriesInstanceUIDs) > 0 && stored.Reason == entity.ExamCoverageReasonPickedSeries && stored.Kind == entity.ExamCoveragePartial)
+	if (stored.Kind == entity.ExamCoveragePartial) != onAPart || stored.IsUnknown() {
 		return nil, nil, errExamCoverageMismatch
 	}
 	if stored.Kind == entity.ExamCoverageWhole {
@@ -722,6 +791,9 @@ const partialExamRunOrigin = "partial-exam"
 // failed, or it waited the longest time allowed): no run on the complete
 // exam will follow, so a model with a timeout rule runs now on what is there.
 func (service *InferenceCommandService) startPartialRun(ctx context.Context, job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, closing bool) (bool, error) {
+	if !partialExamAutomaticRunsEnabled() {
+		return false, nil
+	}
 	rule := service.partialExamRuleOf(ctx, job)
 	if rule == nil || service.hasActiveManualProcessingRun(ctx, candidate) {
 		return false, nil
@@ -946,14 +1018,38 @@ func (service *InferenceCommandService) viewerPartialExam(ctx context.Context, t
 // exam, by the rule the work list is read with (provisionalExecutionSQL):
 // the run of one model on a partial exam, the automatic one or one asked
 // from the viewer. An execution that still waits to be sent with the
-// coverage it was born with is not known to be one.
+// coverage it was born with is not known to be one, nor is one that ended
+// without having been sent.
 func onAPartOfTheExam(run entity.InferenceIngestionProcessingRun, execution entity.InferenceIngestionProcessingJob) bool {
 	if run.IsPartialExam() {
 		return true
 	}
 	coverage := execution.ExamCoverage
-	return coverage.IsProvisional() &&
-		!(coverage.IsUnknown() && execution.Status == entity.InferenceIngestionProcessingJobStatusPending)
+	return coverage.IsProvisional() && !(coverage.IsUnknown() && neverSent(execution.Status, execution.StudyServiceJobID))
+}
+
+// sentExamCoverage is the coverage to say of a stored execution
+// (entity.RecordedExamCoverage): nothing for one on the whole exam that waits
+// or ended without having been sent, whose coverage was never known.
+func sentExamCoverage(runID string, execution entity.InferenceIngestionProcessingJob) *entity.ExamCoverage {
+	coverage := entity.RecordedExamCoverage(runID, execution.ExamCoverage)
+	if !entity.IsPartialExamRunID(runID) && coverage.IsUnknown() && neverSent(execution.Status, execution.StudyServiceJobID) {
+		return nil
+	}
+	return coverage
+}
+
+// neverSent reports whether an execution with the coverage it was born with
+// was not sent: it waits, or it ended without a job (provisionalExecutionSQL).
+func neverSent(status entity.InferenceIngestionProcessingJobStatus, studyServiceJobID *string) bool {
+	switch status {
+	case entity.InferenceIngestionProcessingJobStatusPending:
+		return true
+	case entity.InferenceIngestionProcessingJobStatusFailed, entity.InferenceIngestionProcessingJobStatusCancelled,
+		entity.InferenceIngestionProcessingJobStatusSkipped:
+		return trimmedPointerValue(studyServiceJobID) == ""
+	}
+	return false
 }
 
 // worklistExamCoverage is what the live work list event says of the result

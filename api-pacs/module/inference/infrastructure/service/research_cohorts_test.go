@@ -296,6 +296,7 @@ func TestFilterCohortExportsItsLiveSelectionWithoutRawIdentifiers(t *testing.T) 
 	require.Equal(t, "DeepCORO-JEPA", query.ModelName)
 	require.Equal(t, "XA", query.Modality)
 	require.False(t, query.RestrictToStudies, "a live filters cohort is not a list")
+	require.True(t, query.LeaveOutProvisional, "an exam with only a provisional result is not in a cohort")
 	require.Nil(t, fixture.predictions.executionQueries[0].RunsCreatedBefore)
 
 	for _, raw := range []string{syntheticMRN, syntheticAccession, syntheticUID, "user-a", "html_report"} {
@@ -349,6 +350,7 @@ func TestFrozenVersionsMakeCohortExportsReproducible(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, types.ResearchCohortSnapshot{Version: 1, StudyCount: 1, FrozenBy: "user-a", FrozenAt: predictionsTestNow}, first)
 	require.Equal(t, repositoryTypes.PredictionsExamStatusCompleted, fixture.predictions.examQueries[0].Status, "freeze resolves the filters")
+	require.True(t, fixture.predictions.examQueries[0].LeaveOutProvisional, "an exam with only a provisional result is not frozen")
 	frozenEvent := fixture.cohortLog.events[1]
 	require.Equal(t, medlog.CohortFrozen, frozenEvent.Action)
 	require.Equal(t, 1, frozenEvent.Version)
