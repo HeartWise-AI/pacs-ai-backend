@@ -171,7 +171,7 @@ func TestTheRunningJobOfARetiredModelQueriesNoPACS(t *testing.T) {
 		for _, model := range []string{"EchoModel", "OtherModel"} {
 			require.NoError(t, service.executeInferenceIngestionJob(context.Background(), entity.InferenceIngestionJob{
 				ID: "job-" + model, TenantID: "tenant-a", ModelName: model, DICOMModality: "PACS", Status: entity.InferenceIngestionJobStatusRunning,
-			}, noon, map[string][]orthancAPITypes.QueryModalityStudyAnswersResponse{}))
+			}, noon, map[string][]orthancAPITypes.QueryModalityStudyAnswersResponse{}, nil))
 		}
 		require.Equal(t, asked, query.calls, "setting %q", setting)
 	}

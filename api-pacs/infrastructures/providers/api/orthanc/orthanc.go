@@ -223,9 +223,10 @@ func (o *OrthancAPI) FindModalityStudies(ctx context.Context, modalityID string,
 	return queryModalitiesAnswersResponse, queryModalitiesResponse.ID, nil
 }
 
-// FindModalitySeriesByStudy find modality series by study
+// FindModalitySeriesByStudy find modality series by study, for as long as ctx
+// lasts
 func (o *OrthancAPI) FindModalitySeriesByStudy(ctx context.Context, modalityID, localAET, studyInstanceUID string) ([]types.QueryModalitySeriesAnswersResponse, error) {
-	return o.findModalitySeries(context.Background(), modalityID, localAET, studyInstanceUID)
+	return o.findModalitySeries(ctx, modalityID, localAET, studyInstanceUID)
 }
 
 // findModalitySeries asks a modality for the series of a study and stops
@@ -602,6 +603,10 @@ func (o *OrthancAPI) RetrieveModalityStudy(ctx context.Context, queryID string, 
 // modality reports no series of the study, so success and DuplicateRecord
 // both mean the modality has the study.
 func (o *OrthancAPI) RetrieveModalityStudyBySeries(ctx context.Context, modalityID, localAet, studyInstanceUID string, interactive bool) ([]types.QueryModalityResponse, error) {
+	followUp := FollowUpNumber(ctx) > 0
+	if !followUp {
+		DropWaitingFollowUps(studyInstanceUID) // this retrieve brings what they would
+	}
 	remote, err := o.FindModalitySeriesByStudy(ctx, modalityID, localAet, studyInstanceUID)
 	if err != nil {
 		return nil, err
@@ -695,6 +700,10 @@ func (o *OrthancAPI) RetrieveModalityStudyBySeries(ctx context.Context, modality
 		} else {
 			// Background moves wait in api-pacs for a background slot; the
 			// caller keeps this ID (see move_supervisor.go).
+			if followUp && len(results) == 0 && !o.followUpMayStart(ctx) {
+				return nil, ErrFollowUpMustWait
+			}
+			markFollowUp(ctx, request)
 			id := queuedMoveIDPrefix + ksuid.New().String()
 			seriesMoves.enqueue(id, modalityID, request, series...)
 			answer = types.QueryModalityResponse{ID: id, Path: "/jobs/" + id}
@@ -714,7 +723,7 @@ func (o *OrthancAPI) RetrieveModalityStudyBySeries(ctx context.Context, modality
 		// Every series of the PACS is complete locally.
 		return nil, errors.New(apiError.DuplicateRecord)
 	}
-	if !interactive {
+	if !interactive && !followUp { // the supervisor sends a follow-up: its caller waits for nothing
 		if err := o.DispatchBackgroundMoves(); err != nil {
 			// The supervisor sends them on its next pass.
 			log.Printf("[retrieve] cannot send background moves of study now: %v", err)
@@ -762,6 +771,7 @@ func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityIDs []string,
 	}
 	// Read last: a move that started while the store was read is seen.
 	facts.MovesActive = seriesMoves.unfinishedForStudy(studyInstanceUID, seriesInstanceUIDs)
+	facts.FollowUps = seriesMoves.followUps(studyInstanceUID)
 	facts.ShortVerified = len(short) > 0 && len(short) == facts.Missing && len(verified) == len(short) && !facts.MovesActive
 	for index := range facts.SeriesFacts {
 		series := &facts.SeriesFacts[index]
@@ -1210,7 +1220,7 @@ func (o *OrthancAPI) submitSeriesMove(modalityID string, request map[string]inte
 	}
 
 	buf := new(bytes.Buffer)
-	if err := json.NewEncoder(buf).Encode(request); err != nil {
+	if err := json.NewEncoder(buf).Encode(withoutFollowUp(request)); err != nil {
 		return types.QueryModalityResponse{}, err
 	}
 

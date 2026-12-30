@@ -412,6 +412,7 @@ func (service *InferenceCommandService) requireCompleteExam(ctx context.Context,
 		return err
 	}
 	query.series = pickedSeries
+	orthancProvider.DropWaitingFollowUps(studyInstanceUID) // follow_up_moves.go
 	decision, _, err := service.settledExamCompleteness(ctx, query)
 	if err != nil {
 		return err
