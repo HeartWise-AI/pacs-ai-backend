@@ -624,8 +624,11 @@ func (service *InferenceCommandService) examCoverageForDispatch(
 		return nil, nil, nil
 	}
 	// A run on a part of the exam is sent with the series it was planned
-	// on, and no other run is.
-	if (stored.Kind == entity.ExamCoveragePartial) != (selection.PartialExam != nil) || stored.IsUnknown() {
+	// on, or with those the user picked while the exam was still arriving
+	// (pickedSeriesCoverage), and no other run is.
+	onAPart := selection.PartialExam != nil ||
+		(len(selection.SeriesInstanceUIDs) > 0 && stored.Reason == entity.ExamCoverageReasonPickedSeries && stored.Kind == entity.ExamCoveragePartial)
+	if (stored.Kind == entity.ExamCoveragePartial) != onAPart || stored.IsUnknown() {
 		return nil, nil, errExamCoverageMismatch
 	}
 	if stored.Kind == entity.ExamCoverageWhole {

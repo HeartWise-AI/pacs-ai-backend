@@ -2070,6 +2070,54 @@ func TestAViewerRunOfAModelWithoutTheFactAndARunOnPickedSeries(t *testing.T) {
 	})
 }
 
+// Picked series are all stored while the rest of the exam still arrives: the
+// run is made on them as before, and its result is provisional. Recorded as
+// one of the whole exam, it could be shown in the place of the automatic run
+// (review ss-prov2, 2).
+func TestARunOnPickedSeriesOfAGrowingExamIsProvisional(t *testing.T) {
+	exam := partialAngiogram(5, 6)
+	pickedOnly := storedFacts(func(f *orthancAPITypes.StudyStoredFacts) { f.Picked, f.Series, f.LocalSeries = true, 2, 2 })
+	input := viewerRunInput()
+	input.SeriesInstanceUIDs, input.RunPhase = []string{exam.SeriesFacts[0].SeriesInstanceUID, exam.SeriesFacts[1].SeriesInstanceUID}, "diagnostic"
+	run := func(t *testing.T, whole orthancAPITypes.StudyStoredFacts, enabled string) (serviceTypes.DispatchStudyRequest, *entity.ExamCoverage) {
+		fixture, _ := partialViewerFixture(t, coronaryFacts, exam)
+		t.Setenv("PARTIAL_EXAM_ENABLED", enabled)
+		fixture.service.OrthancCommandServiceInterface.(*gateOrthanc).facts = []orthancAPITypes.StudyStoredFacts{pickedOnly, whole}
+
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), input)
+
+		require.NoError(t, err)
+		request := <-fixture.dispatchCalls
+		require.Equal(t, input.SeriesInstanceUIDs, request.SeriesInstanceUIDs)
+		require.Equal(t, "diagnostic", request.RunPhase)
+		require.Nil(t, request.PartialExam, "the model reads what the user picked, by no rule of its own")
+		return request, fixture.plans[0].Executions[0].ExamCoverage
+	}
+	t.Run("still arriving", func(t *testing.T) {
+		request, stored := run(t, exam, "true")
+		require.Equal(t, entity.ExamCoveragePartial, request.ExamCoverage.Kind)
+		require.Equal(t, entity.ExamCoverageReasonPickedSeries, request.ExamCoverage.Reason)
+		require.Equal(t, 2, *request.ExamCoverage.SeriesRead)
+		require.Equal(t, 6, *request.ExamCoverage.SeriesAnnounced)
+		require.True(t, stored.IsProvisional())
+		require.False(t, stored.IsUnknown(), "said from the row that creates it")
+	})
+	t.Run("a retrieval is under way", func(t *testing.T) {
+		request, _ := run(t, arrivingExam, "true")
+		require.Equal(t, entity.ExamCoveragePartial, request.ExamCoverage.Kind)
+	})
+	t.Run("the whole exam is stored", func(t *testing.T) {
+		request, _ := run(t, partialAngiogram(6, 6), "true")
+		require.Equal(t, entity.ExamCoverageWhole, request.ExamCoverage.Kind)
+		require.Equal(t, entity.ExamCoverageReasonPickedSeries, request.ExamCoverage.Reason)
+	})
+	t.Run("the switch is off", func(t *testing.T) {
+		request, stored := run(t, exam, "false")
+		require.Nil(t, request.ExamCoverage)
+		require.Nil(t, stored)
+	})
+}
+
 // A run a clinician asked for on the stored part of an exam never stands for
 // the automatic one: whatever it gave, and whether the model has a rule or
 // not, the complete exam is then sent as a run and a job of its own. While the
