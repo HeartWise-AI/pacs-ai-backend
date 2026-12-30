@@ -212,7 +212,7 @@ func writeError(w http.ResponseWriter, err error) {
 		case apiError.MissingRecord:
 			status, message = http.StatusNotFound, "Not found."
 		case apiError.ReportTemplateAIShare:
-			status, message = http.StatusForbidden, "Only an administrator can share a template that holds an AI field, or change the AI field of a shared one."
+			status, message = http.StatusForbidden, "Sharing a template that holds an AI field, or changing what the AI field of a shared one reads, needs the permission to manage report templates."
 		case apiError.ReportTemplateLimit:
 			status, message = http.StatusConflict, "You have the most report templates a user can have. Delete one first."
 			data = map[string]int{"limit": entity.MaxTemplatesPerUser}

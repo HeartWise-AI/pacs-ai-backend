@@ -355,7 +355,11 @@ func TestATextThatCannotComeFromWhatWasSentIsNotShown(t *testing.T) {
 	}
 	for _, text := range []string{good, "Maladie de 3 vaisseaux.", "IVA : prox_lad.", "Sténose sévère de l'IVA (80 %) ; OM1 et D1 sans sténose."} {
 		fixture, chat := aiFixture(t)
-		chat.answer = func(FieldRequest) FieldAnswer { return saying(text, "F1", "F3") }
+		used := []string{"F1", "F3"}
+		if strings.Contains(text, "SYNTAX") {
+			used = []string{"F1", "F2", "F3"}
+		}
+		chat.answer = func(FieldRequest) FieldAnswer { return saying(text, used...) }
 		result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 		require.NoError(t, err)
 		if strings.Contains(text, "_") {
@@ -364,7 +368,7 @@ func TestATextThatCannotComeFromWhatWasSentIsNotShown(t *testing.T) {
 		}
 		require.Equal(t, AIFieldWritten, result.State, text)
 		require.Equal(t, text, result.Text)
-		require.Len(t, result.NotIncluded, 1)
+		require.Len(t, result.NotIncluded, 3-len(used))
 	}
 }
 
@@ -1254,7 +1258,7 @@ func TestALineIsSentWithItsAccentsInOneWriting(t *testing.T) {
 
 func TestAResultLeftOutOfTheReportHasItsLabel(t *testing.T) {
 	ctx := context.Background()
-	fixture, _ := aiFixture(t)
+	fixture, chat := aiFixture(t)
 	stored, err := fixture.Get(ctx, member("u1"), storedID)
 	require.NoError(t, err)
 	content := *stored.Content
@@ -1268,6 +1272,8 @@ func TestAResultLeftOutOfTheReportHasItsLabel(t *testing.T) {
 	require.Equal(t, "diseased_vessel_count", result.Missing[0].Element)
 	require.NotEqual(t, "diseased_vessel_count", result.Missing[0].Label.FR)
 	require.Equal(t, "section absente de ce rapport", result.Missing[0].Reason.FR)
+	// The exam has this result: the chat backend is not told that it is missing, the text would say so.
+	require.Empty(t, chat.requests[0].Missing)
 }
 
 // withField is the content with its AI field changed; the content given is left as it is.
@@ -1304,4 +1310,19 @@ func TestAPlaceIsGivenBackWhenTheWriterBreaks(t *testing.T) {
 	require.Equal(t, AIFieldWritten, result.State, "not limited: the places were given back")
 	// The places are those of this service: another one starts with none taken.
 	require.Empty(t, fixture.fieldsInFlight)
+}
+
+func TestAResultMadeFromAProvisionalOneIsProvisional(t *testing.T) {
+	line := &entity.Text{FR: "x", EN: "x"}
+	facts := []entity.Fact{
+		{ID: "a", State: "assessed", Sentence: line, Source: &entity.FactSource{JobID: "j"}},
+		{ID: "b", State: "assessed", Sentence: line, DerivedFrom: []string{"a"}},
+		{ID: "c", State: "assessed", Sentence: line},
+	}
+	template := entity.Template{Content: &entity.Content{Sections: []entity.Section{{ID: "s", Content: []entity.Item{
+		{Type: entity.ItemAI, AI: &entity.AIField{ID: "f", Inputs: []string{"a", "b", "c"}}}}}}}}
+	_, read, _, _, found := aiFieldOf(template, study, "f", facts, map[string]bool{"j": true}, nil)
+	require.True(t, found)
+	require.Len(t, read, 3)
+	require.Equal(t, []bool{true, true, false}, []bool{read[0].Provisional, read[1].Provisional, read[2].Provisional})
 }

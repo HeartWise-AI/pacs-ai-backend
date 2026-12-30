@@ -392,8 +392,18 @@ func aiFieldOf(template entity.Template, studyInstanceUID, fieldID string, facts
 		return entity.AIField{}, nil, nil, "", false
 	}
 	read, missing = entity.AIFacts(ids, facts)
+	runOf := map[string]string{}
+	for _, fact := range facts {
+		if fact.Source != nil {
+			runOf[fact.ID] = strings.TrimSpace(fact.Source.JobID)
+		}
+	}
 	for index := range read {
-		read[index].Provisional = provisional[strings.TrimSpace(read[index].Source.JobID)]
+		source := read[index].Source
+		read[index].Provisional = provisional[strings.TrimSpace(source.JobID)]
+		for _, id := range source.DerivedFrom {
+			read[index].Provisional = read[index].Provisional || provisional[runOf[id]]
+		}
 	}
 	labels := map[string]entity.Text{}
 	for _, fact := range facts {
@@ -623,6 +633,8 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 
 // missingOf names to the chat backend the results the field reads that this exam does not
 // have: the vessel, or the label of the element. An element known by its code only is not named.
+// A result the exam has, that the field does not read, is not missing: it is left out here, and
+// the user reads why in the report.
 func missingOf(missing []entity.Omitted, resolved []entity.Fact, language string) []FieldMissing {
 	vessels := map[string]string{}
 	for _, fact := range resolved {
@@ -630,6 +642,9 @@ func missingOf(missing []entity.Omitted, resolved []entity.Fact, language string
 	}
 	named := []FieldMissing{}
 	for _, omitted := range missing {
+		if omitted.Reason == aiNotInReport || omitted.Reason == aiPhraseTooLong || omitted.Reason == aiPhraseUnreadable {
+			continue
+		}
 		label, vessel := norm.NFC.String(strings.Join(strings.Fields(inOneLanguage(omitted.Label, language)), " ")), vessels[omitted.Element]
 		if label == "" || entity.AIUnprinted(label) || utf8.RuneCountInString(label) > maxFieldMissingLabel || (label == omitted.Element && vessel == "") {
 			continue

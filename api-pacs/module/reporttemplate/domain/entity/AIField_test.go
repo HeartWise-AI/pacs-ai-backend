@@ -381,3 +381,38 @@ func TestAFactIsTheLineOfTheReportAndNothingIsWrittenForIt(t *testing.T) {
 	require.Equal(t, Text{FR: "unlabelled", EN: "unlabelled"}, missing[1].Label, "never \"removed element\" for a result that lacks a label")
 	require.Equal(t, "absent", missing[2].Element)
 }
+
+func TestALetterOfAGradeOrAModeIsNotAnInitial(t *testing.T) {
+	for _, text := range []string{
+		"Diastolic dysfunction: grade I. LVEF: ~55%.", "Dysfonction diastolique : grade I. Sténose aortique : modérée.",
+		"Classe NYHA I. FEVG : ~55 %.", "Mesures en mode M. FEVG : ~55 %.", "Décrire le grade I. Décrire la valve aortique.",
+	} {
+		require.False(t, aiHoldsIdentifier(text), text)
+	}
+	_, named := aiPossibleName("Donner le grade I. Décrire la valve aortique.")
+	require.False(t, named)
+	for _, text := range []string{
+		"J. Tremblay", "Conclusion pour A. B. Tremblay", "pour M. tremblay", "pour miss tremblay", "pour Pr. tremblay", "pour Pr tremblay",
+		"pour DR tremblay", "pour DRE tremblay", "pour mmes tremblay", "docteurs tremblay",
+	} {
+		require.True(t, aiHoldsIdentifier(text), text)
+	}
+	require.False(t, aiHoldsIdentifier("Intervalle PR prolongé, CD moyenne sévère, IM modérée."))
+}
+
+func TestTheSecondLookComparesNumbersAndSignsAsTheChatBackendDoes(t *testing.T) {
+	line := func(text string) AIFact { return AIFact{Phrase: Text{FR: text, EN: text}} }
+	sent := map[string]AIFact{"F1": line("FFR prédite de l'IVA : 0,80."), "F2": line("Vmax aortique inférieure à 2 m/s."), "F3": line("FEVG : ~55 %.")}
+	missing := []string{"FEVG < 40 %"}
+	check := func(text string, used ...string) string { return CheckAIText(text, used, sent, "fr", missing) }
+	require.Empty(t, check("FFR prédite de l'IVA à 0,8.", "F1"))
+	require.Empty(t, check("Vmax aortique < 2 m/s.", "F2"))
+	require.Empty(t, check("FEVG à ~55 %. FEVG < 40 % : sans résultat.", "F3"))
+	require.Equal(t, AITextFormat, check("FEVG à ~55 % <b>.", "F3"))
+	require.Equal(t, AITextNumber, check("FEVG à ~55 %, FFR à 0,80.", "F3"), "a number of a result the text does not say it uses")
+	require.Equal(t, AITextNumber, check("FEVG à ~55 %, atteinte de 3 vaisseaux.", "F3"), "a count of vessels without a coronary result")
+	sent["F3"] = AIFact{Phrase: Text{FR: "FEVG : ~55 %.", EN: "LVEF: ~50%."}}
+	require.Equal(t, AITextNumber, CheckAIText("LVEF ~55%.", []string{"F3"}, sent, "en", nil), "a number of the other language")
+	sent["F4"] = AIFact{Phrase: Text{FR: "Tronc commun : aucune sténose."}, Vessel: "left_main"}
+	require.Empty(t, check("Aucun des 3 vaisseaux n'est atteint.", "F4"))
+}

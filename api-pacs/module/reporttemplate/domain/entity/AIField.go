@@ -57,18 +57,34 @@ var aiIdentifierPatterns = []*regexp.Regexp{
 	// A name after a title, in capitals or not, also glued to its full stop. "MR" is a
 	// regurgitation or a resonance, "dr" and "m" a part of an abbreviation: those only
 	// as a title is written.
-	regexp.MustCompile(`\b(?:(?i:mme|mlle|mrs|monsieur|madame|mademoiselle|docteure?|prof|professeure?)|[Dd]re?|Mr|Ms|Miss)\b(?:\. *| +)\p{L}[\p{L}'-]+`),
-	regexp.MustCompile(`\bM\. *\p{L}[\p{L}'-]{2,}`),
+	regexp.MustCompile(`\b(?:(?i:mmes?|mlles?|mrs|miss|monsieur|messieurs|madame|mesdames|mademoiselle|docteure?s?|prof|professeure?s?)|[Dd]re?s?|DRE?S?|Pre?s?|Mr|Ms)\b(?:\. *| +)\p{L}[\p{L}'-]+`),
 	regexp.MustCompile(`(?i:\b(?:patient|patiente|nom|name))\s*:\s*\p{L}`),
-	// An initial and a name: "J. Tremblay", "A. B. Tremblay".
-	regexp.MustCompile(`\b\p{Lu}\. ?\p{Lu}[\p{L}'-]{2,}`),
 	regexp.MustCompile(`(?i)\b\d{1,2}(?:er)? (?:janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre|january|february|march|april|may|june|july|august|september|october|november|december)\b`),
 	regexp.MustCompile(`(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}(?:st|nd|rd|th)?,? (?:19|20)\d{2}\b`),
 	regexp.MustCompile(`(?i)\b(?:dossier|mrn|nam|ramq|nas|sin|dob|ddn|accession|record|chart)\b[ #:n°o.]*\d{3,}`),
 }
 
+// An initial and a name, "J. Tremblay", also "M. tremblay". The letter of a class, a grade or a
+// mode that ends a sentence is none: "grade I. LVEF ~55 %", "mode M. Sténose aortique".
+var (
+	aiInitialName = regexp.MustCompile(`(?:(\p{L}+)[ .]+)?\b(?:\p{Lu}\. ?(\p{Lu}[\p{L}'-]{2,})|M\. *(\p{L}[\p{L}'-]{2,}))`)
+	aiLettered    = foldedWords("grade grades classe class type mode stade stage killip nyha onde wave groupe group vitamine vitamin niveau level catégorie category")
+)
+
+func aiInitialAndName(text string) bool {
+	for _, found := range aiInitialName.FindAllStringSubmatch(text, -1) {
+		if !aiLettered[aiFoldedWord(found[1])] {
+			return true
+		}
+	}
+	return false
+}
+
 func aiHoldsIdentifier(text string) bool {
 	text = aiPlain(text)
+	if aiInitialAndName(text) {
+		return true
+	}
 	for _, pattern := range append(append([]*regexp.Regexp{}, identifierPatterns...), aiIdentifierPatterns...) {
 		if pattern.MatchString(text) {
 			return true

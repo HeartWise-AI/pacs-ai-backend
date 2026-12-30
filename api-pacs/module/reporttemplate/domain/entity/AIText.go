@@ -148,11 +148,19 @@ func aiCountOf(fact Fact) *AICount {
 
 var aiNumber = regexp.MustCompile(`\d+(?:[.,]\d+)?`)
 
-// aiNumbers are the numbers of a text. The digits of a name (D1, OM1, 1.2.3) count too.
+// aiNumbers are the numbers of a text, written as the chat backend compares them: 0,80 is 0.8.
+// The digits of a name (D1, OM1, 1.2.3) count too.
 func aiNumbers(text string) map[string]bool {
 	numbers := map[string]bool{}
 	for _, number := range aiNumber.FindAllString(aiPlain(text), -1) {
-		numbers[strings.ReplaceAll(number, ",", ".")] = true
+		number = strings.ReplaceAll(number, ",", ".")
+		if strings.Contains(number, ".") {
+			number = strings.TrimRight(strings.TrimRight(number, "0"), ".")
+		}
+		if number = strings.TrimLeft(number, "0"); number == "" || number[0] == '.' {
+			number = "0" + number
+		}
+		numbers[number] = true
 	}
 	return numbers
 }
@@ -160,7 +168,7 @@ func aiNumbers(text string) map[string]bool {
 // CheckAIText is the second look at a text of the chat backend, whoever wrote it there.
 // The chat backend checks what the text says; this is what can be checked again without
 // its rules: a text on one line of plain prose, no identifier, no number that is not in
-// what was sent (a count of vessels, 0 to 3, apart), and only results that were sent. It
+// a result the text says it uses (a count of vessels, 0 to 3, apart), and only results that were sent. It
 // returns the code of what is wrong, "" when nothing is.
 func CheckAIText(text string, used []string, sent map[string]AIFact, language string, missing []string) string {
 	switch {
@@ -168,7 +176,7 @@ func CheckAIText(text string, used []string, sent map[string]AIFact, language st
 		return AITextEmpty
 	case utf8.RuneCountInString(text) > MaxAITextLength:
 		return AITextTooLong
-	case AIUnprinted(text) || strings.ContainsAny(text, "<>{}[]*_`#|\\") && aiMarkup(text, sent, language):
+	case AIUnprinted(text) || strings.ContainsAny(text, "<>{}[]*_`#|\\") && aiMarkup(text, sent, language, missing):
 		return AITextFormat
 	case aiHoldsIdentifier(text):
 		return AITextIdentifier
@@ -183,15 +191,19 @@ func CheckAIText(text string, used []string, sent map[string]AIFact, language st
 	if len(used) == 0 {
 		return AITextUnknownFact
 	}
-	allowed := map[string]bool{"0": true, "1": true, "2": true, "3": true}
+	allowed := map[string]bool{}
 	keep := func(text string) {
 		for number := range aiNumbers(text) {
 			allowed[number] = true
 		}
 	}
-	for _, fact := range sent {
-		if keep(fact.Phrase.FR); language == "en" {
-			keep(fact.Phrase.EN)
+	for _, id := range used {
+		fact := sent[id]
+		keep(inLanguage(fact.Phrase.Filled(), language))
+		if fact.Vessel != "" || fact.Count != nil {
+			for _, number := range []string{"0", "1", "2", "3"} {
+				allowed[number] = true
+			}
 		}
 		for _, segment := range fact.Segments {
 			if segment.Percent != nil {
@@ -210,15 +222,24 @@ func CheckAIText(text string, used []string, sent map[string]AIFact, language st
 	return ""
 }
 
-// aiMarkup reports whether the text holds a sign of markup that no line of the results has.
-func aiMarkup(text string, sent map[string]AIFact, language string) bool {
-	for _, r := range "<>{}[]*_`#|\\" {
+var aiTag = regexp.MustCompile(`<\s*[\p{L}/!?]`)
+
+// aiMarkup reports whether the text holds a sign of markup that no line of the results and no
+// name of a missing one has. "<" and ">" compare a value, unless they open a tag.
+func aiMarkup(text string, sent map[string]AIFact, language string, missing []string) bool {
+	if aiTag.MatchString(text) {
+		return true
+	}
+	for _, r := range "{}[]*_`#|\\" {
 		if !strings.ContainsRune(text, r) {
 			continue
 		}
 		printed := false
 		for _, fact := range sent {
-			printed = printed || strings.ContainsRune(inLanguage(fact.Phrase, language), r)
+			printed = printed || strings.ContainsRune(inLanguage(fact.Phrase.Filled(), language), r)
+		}
+		for _, label := range missing {
+			printed = printed || strings.ContainsRune(label, r)
 		}
 		if !printed {
 			return true
