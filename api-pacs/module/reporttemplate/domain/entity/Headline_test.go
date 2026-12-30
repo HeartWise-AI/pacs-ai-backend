@@ -50,6 +50,8 @@ func written(headline Headline) (fr, en string) {
 func TestHeadlineOfAnExam(t *testing.T) {
 	const jepa, noStenosisFR, noStenosisEN = "DeepCORO-JEPA", "Pas de sténose significative", "No significant stenosis"
 	const quietFR, quietEN = "FEVG ~58 %, pas d'anomalie détectée", "LVEF ~58%, no abnormality detected"
+	const lowAreaFR = "Valve aortique, mesures discordantes : surface valvulaire sous 1,0 cm² sans vitesse ni gradient de sténose sévère"
+	const lowAreaEN = "Aortic valve, discordant measurements: valve area under 1.0 cm² without a velocity or gradient of severe stenosis"
 	exams := readHeadlineExams(t)
 	cases := map[string]struct{ level, model, fr, en string }{
 		"severe":           {LevelAbnormal, jepa, "Sténose sévère de l'IVA proximale (~80 %)", "Severe stenosis of the prox LAD (~80%)"},
@@ -79,10 +81,19 @@ func TestHeadlineOfAnExam(t *testing.T) {
 		// Nothing is known, or not of the whole tree: no headline, never a normal one.
 		"sides_not_checked": {level: LevelNone},
 		"sides_not_said":    {level: LevelNone},
-		"unreadable":        {level: LevelNone},
-		"old_none":          {level: LevelNone},
-		"provisional":       {level: LevelNone},
-		"newer_failed":      {level: LevelNone},
+		"sides_not_stated":  {level: LevelNone},
+		// Said once, in the lines.
+		"sides_not_stated_lesions": {LevelAbnormal, jepa, "Sténose sévère de l'IVA proximale (~80 %)", "Severe stenosis of the prox LAD (~80%)"},
+		// A valve area under 1.0 cm² with low velocities.
+		"echo_sr_low_area":              {LevelAbnormal, "echo-sr-measurements", lowAreaFR, lowAreaEN},
+		"echo_sr_low_area_quiet_models": {LevelAbnormal, "echo-sr-measurements", lowAreaFR, lowAreaEN},
+		"echo_sr_disagree": {LevelAbnormal, "echo-sr-measurements",
+			"Valve aortique, mesures discordantes : la vitesse, les gradients et la surface valvulaire ne donnent pas le même degré de sténose",
+			"Aortic valve, discordant measurements: the velocity, gradients and valve area do not give the same stenosis grade"},
+		"unreadable":   {level: LevelNone},
+		"old_none":     {level: LevelNone},
+		"provisional":  {level: LevelNone},
+		"newer_failed": {level: LevelNone},
 		// Another model of the exam found something: that is the headline.
 		"none_reduced_lvef":  {LevelAbnormal, "CathEF-CLIP", "FEVG ~30 %, réduite", "LVEF ~30%, reduced"},
 		"none_scad":          {LevelAbnormal, "DeepCORO-SCAD", "Dissection coronarienne spontanée suspectée", "Spontaneous coronary artery dissection suspected"},
@@ -192,6 +203,24 @@ func TestLinesOfAnExam(t *testing.T) {
 		"echo_sr": {
 			"none|Ventricule gauche|FEVG mesurée 55 %|Left ventricle|Measured LVEF 55%",
 			"abnormal|Valve aortique|Sténose aortique sévère|Aortic valve|Severe AS",
+		},
+		"echo_sr_low_area_quiet_models": {
+			"none|Ventricule gauche|FEVG mesurée 55 %|Left ventricle|Measured LVEF 55%",
+			"abnormal|Valve aortique|Mesures discordantes : surface valvulaire sous 1,0 cm² sans vitesse ni gradient de sténose sévère|Aortic valve|Discordant measurements: valve area under 1.0 cm² without a velocity or gradient of severe stenosis",
+			"none|Ventricule gauche|FEVG ~58 % (mesurée : 55 %)|Left ventricle|LVEF ~58% (measured: 55%)",
+			"none|Échocardiographie|Pas d'anomalie détectée|Echocardiography|No abnormality detected",
+		},
+		"sides_not_stated": {"none|Coronaires|Coronaires filmées non précisées|Coronary arteries|Imaged coronary arteries not stated"},
+		"sides_not_stated_lesions": { // four elements say it
+			"abnormal|Coronaires|Sténose sévère de l'IVA proximale (~80 %)|Coronary arteries|Severe stenosis of the prox LAD (~80%)",
+			"abnormal|Thrombus|CD moyenne|Thrombus|Mid RCA",
+			"abnormal|Physiologie prédite (IVA)|FFR prédite 0,71 et iFR prédite 0,84 anormales|Predicted physiology (LAD)|Predicted FFR 0.71 and iFR 0.84 abnormal",
+			"none|Coronaires|Coronaires filmées non précisées|Coronary arteries|Imaged coronary arteries not stated",
+			"abnormal|Score SYNTAX|23 ou plus, score estimé : 27,0|SYNTAX score|23 or more, estimated score: 27.0",
+		},
+		"syntax_low": {
+			"none|Score SYNTAX|Inférieur à 23, score estimé : 12,3|SYNTAX score|Under 23, estimated score: 12.3",
+			"none|Coronaires|Coronaires filmées non précisées|Coronary arteries|Imaged coronary arteries not stated",
 		},
 		"unreadable": {}, "provisional": {},
 	} {
@@ -490,4 +519,59 @@ func TestAFindingAlwaysSurfaces(t *testing.T) {
 	}
 	require.Empty(t, capitalized(""))
 	require.Empty(t, uncapitalized(""))
+}
+
+// A bracket is left out only when it says how a value was found.
+func TestAWarningInBracketsStays(t *testing.T) {
+	exam := quietExams(t)["echo"]
+	with := func(id, value, fr, en string) Headline {
+		facts := slices.Clone(exam.facts)
+		for index := range facts {
+			if facts[index].ID == id {
+				facts[index].Value, facts[index].Sentence = json.RawMessage(value), &Text{FR: fr, EN: en}
+			}
+		}
+		return HeadlineOf(exam.models, facts, exam.sides, true)
+	}
+	for grade, words := range map[string]Text{
+		"none":         {"Pas de sténose aortique au Doppler, surface < 1,0 cm2 (mesurée, discordante)", "No AS by Doppler, AVA < 1.0 cm2 (measured, discordant)"},
+		"none_or_mild": {"Pas de sténose aortique modérée ou sévère, surface < 1,0 cm2 (mesurée, discordante)", "No moderate or severe AS, AVA < 1.0 cm2 (measured, discordant)"},
+		"mild":         {"Sténose aortique légère, surface < 1,0 cm2 (mesurée, discordante)", "Mild AS, AVA < 1.0 cm2 (measured, discordant)"},
+	} {
+		headline := with("echo-sr.as-grade", `"`+grade+`"`, words.FR+".", words.EN+".")
+		require.Equal(t, LevelAbnormal, headline.Level, grade)
+		require.Equal(t, words, *headline.Text)
+		// One language is enough.
+		require.Equal(t, LevelAbnormal, with("echo-sr.as-grade", `"`+grade+`"`, "", words.EN+".").Level, grade)
+		require.Equal(t, LevelAbnormal, with("echo-sr.as-grade", `"`+grade+`"`, words.FR+".", "").Level, grade)
+	}
+	require.Equal(t, "Sténose aortique légère", with("echo-sr.as-grade", `"mild"`, "Sténose aortique légère (mesurée).", "Mild AS (measured).").Text.FR)
+
+	for line, expected := range map[Text]Text{
+		{"Valve aortique — Sténose aortique sévère (mesuré : 4,2 m/s) (discordant : non signalé par l'estimation IA)", "Aortic valve — Severe AS (measured: 4.2 m/s) (discordant: not flagged by the AI estimate)"}:             {"Sténose aortique sévère (discordant avec l'estimation IA)", "Severe AS (discordant with the AI estimate)"},
+		{"Valve aortique — Pas de sténose aortique au Doppler, surface < 1,0 cm2 (mesurée, discordante)", "Aortic valve — No AS by Doppler, AVA < 1.0 cm2 (measured, discordant)"}:                                              {"Pas de sténose aortique au Doppler, surface < 1,0 cm2 (mesures discordantes)", "No AS by Doppler, AVA < 1.0 cm2 (discordant measurements)"},
+		{"Ventricule gauche — FEVG modérément réduite (mesuré : 38 %) (discordant : non signalé par l'estimation IA)", "Left ventricle — Moderately reduced LVEF (measured: 38%) (discordant: not flagged by the AI estimate)"}: {"FEVG 55 %, modérément réduite (discordant avec l'estimation IA)", "LVEF 55%, moderately reduced (discordant with the AI estimate)"},
+		{"Valve mitrale — Insuffisance mitrale modérée (estimation IA, 90 %)", "Mitral valve — Moderate mitral regurgitation (AI estimate, 90 %)"}:                                                                              {"Insuffisance mitrale modérée", "Moderate mitral regurgitation"},
+	} {
+		value, err := json.Marshal([]map[string]string{{"fr": line.FR, "en": line.EN}})
+		require.NoError(t, err)
+		headline := with("panecho.conclusion", string(value), line.FR, line.EN)
+		require.Equal(t, LevelAbnormal, headline.Level)
+		require.Equal(t, expected, *headline.Text)
+	}
+	// The measured value beside the one of the model.
+	for bracket, expected := range map[string]string{
+		"": "FEVG ~58 %, pas d'anomalie détectée",
+		" (valeur mesurée à l'échographie : 35 %)":                                                              "FEVG ~58 % (mesurée : 35 %), pas d'anomalie détectée",
+		" (valeur mesurée à l'échographie : présente mais illisible, à vérifier dans le rapport d'échographie)": "FEVG ~58 % (mesure illisible), pas d'anomalie détectée",
+	} {
+		english := strings.NewReplacer("valeur mesurée à l'échographie : ", "measured by echo: ", "35 %", "35%").Replace(bracket)
+		headline := with("panecho.lvef", "57.8", "FEVG à l'échographie, estimation par IA : ~58 %"+bracket+".", "LVEF from the echo, AI estimate: ~58%"+english+".")
+		require.Equal(t, expected, headline.Text.FR)
+	}
+	// "At least 23" with an estimate under it.
+	facts := []Fact{{ID: "deepcoro-syntax.band", State: ElementAssessed, Source: &FactSource{ModelName: "DeepCORO-SYNTAX"}, Value: json.RawMessage("2"), Sentence: &Text{
+		FR: "Score SYNTAX de 23 ou plus. Score estimé : au moins 23 (somme gauche + droite 19,0 ; seuil du modèle 16,98).",
+		EN: "SYNTAX score 23 or more. Estimated score: at least 23 (sum left + right 19.0; model cut-off 16.98)."}}}
+	require.Equal(t, "23 ou plus, score estimé : au moins 23 (somme gauche + droite 19,0 ; seuil du modèle 16,98)", HeadlineOf([]string{"DeepCORO-SYNTAX"}, facts, CoronarySides{}, true).Lines[0].Text.FR)
 }

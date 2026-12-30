@@ -241,11 +241,15 @@ func oneOf(values string) func(headlineFacts, string) bool {
 // shown): the exam is then never called normal. sides is what CoronaryModel read, asked for
 // only when CoronarySidesDecide.
 func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete bool) Headline {
-	known := headlineFacts{}
+	known, sidesNotStated := headlineFacts{}, map[string]bool{}
 	for _, fact := range facts {
 		if fact.Sentence == nil {
 			fact.Sentence = &Text{} // an abnormal value without words is still a finding
 		}
+		// Every element repeats it: it is taken out here, and said once for the exam.
+		sentence := Text{FR: strings.ReplaceAll(fact.Sentence.FR, sidesNotStatedNote.FR, ""), EN: strings.ReplaceAll(fact.Sentence.EN, sidesNotStatedNote.EN, "")}
+		sidesNotStated[fact.ID] = sentence != *fact.Sentence || fact.Reason != nil && fact.Reason.Code == "sides_not_stated"
+		fact.Sentence = &sentence
 		known[fact.ID] = fact
 	}
 	headline := Headline{Level: LevelNone, Lines: []HeadlineLine{}}
@@ -268,6 +272,12 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 			}
 			line.Source, line.lead = source, model.lead
 			headline.Lines = append(headline.Lines, line)
+		}
+		if slices.ContainsFunc(model.elements, func(element headlineElement) bool { return sidesNotStated[element.id] }) {
+			undecided = true
+			if !slices.ContainsFunc(headline.Lines, func(line HeadlineLine) bool { return line.Text == sidesUnknown }) {
+				headline.Lines = append(headline.Lines, HeadlineLine{Topic: coronaryTopic, Text: sidesUnknown, Level: LevelNone, Source: source})
+			}
 		}
 		if !model.decides {
 			continue
@@ -342,7 +352,9 @@ var (
 	thrombusTopic   = Text{FR: "Thrombus", EN: "Thrombus"}
 	physiologyTopic = Text{FR: "Physiologie prédite (IVA)", EN: "Predicted physiology (LAD)"}
 	noStenosis      = Text{FR: "Pas de sténose significative", EN: "No significant stenosis"}
-	sidesUnknown    = Text{FR: "Coronaires filmées non précisées", EN: "Imaged coronary arteries not stated"}
+	// How the sentence of an element says it.
+	sidesNotStatedNote = Text{FR: " (coronaires filmées non précisées)", EN: " (imaged coronary arteries not stated)"}
+	sidesUnknown       = Text{FR: "Coronaires filmées non précisées", EN: "Imaged coronary arteries not stated"}
 
 	coronaryVessels = []string{"deepcoro-jepa.vessel.left-main", "deepcoro-jepa.vessel.lad", "deepcoro-jepa.vessel.lcx", "deepcoro-jepa.vessel.rca"}
 	// The degrees of the registry, the least first.
@@ -559,7 +571,7 @@ func (sides CoronarySides) readCoronaries(facts headlineFacts) (lines []Headline
 	var call string
 	if facts.value(physiologyElement, &call) && call == "abnormal" {
 		_, text := splitLabel(facts[physiologyElement].Sentence.Filled())
-		text = capital(withoutBrackets(text))
+		text = capital(withoutDetails(text))
 		lines = append(lines, abnormal(physiologyTopic, text, Text{FR: text.FR + ", IVA", EN: text.EN + ", LAD"}, 1))
 	}
 	return lines, nothing
@@ -658,15 +670,21 @@ var (
 	rightVentricleTopic = Text{FR: "Ventricule droit", EN: "Right ventricle"}
 	aorticValveTopic    = Text{FR: "Valve aortique", EN: "Aortic valve"}
 
-	brackets = regexp.MustCompile(`\s*\([^()]*\)`)
+	// The brackets that only say how a value was found. Any other one stays: it may limit the
+	// finding or contradict it ("mesurée, discordante").
+	detailBrackets = regexp.MustCompile(`\s*\((?:gauche \+ droite|left \+ right|gauche [\d,]+ \+ droite [\d,]+|left [\d.]+ \+ right [\d.]+|` +
+		`mesurée?|measured|IVA proximale et moyenne|prox and mid LAD|[^()]*(?:probabilité anormale|probability abnormal) [^()]*)\)`)
+	// "(valeur mesurée à l'échographie : 55 %)", beside the LVEF that a model estimates.
+	measuredBeside = map[string]*regexp.Regexp{"fr": regexp.MustCompile(`\(valeur mesurée à l'échographie : ([^()]*)\)`), "en": regexp.MustCompile(`\(measured by echo: ([^()]*)\)`)}
+	onlyPercent    = regexp.MustCompile(`^[\d.,]+ ?%$`)
 	// The number of "FEVG à l'échographie, estimation par IA : ~58 %."
 	printedNumber = map[string]*regexp.Regexp{"fr": regexp.MustCompile(`^[^:]+ : ([~<]?[\d,]+ %)`), "en": regexp.MustCompile(`^[^:]+: ([~<]?[\d.]+%)`)}
 	// Where a line of an echo report says how it knows: "(estimation IA, 38 %)".
 	howKnown = regexp.MustCompile(` \((?:estimation IA|mesuré|AI estimate|measured).*$`)
 )
 
-func withoutBrackets(text Text) Text {
-	return Text{FR: brackets.ReplaceAllString(text.FR, ""), EN: brackets.ReplaceAllString(text.EN, "")}
+func withoutDetails(text Text) Text {
+	return Text{FR: detailBrackets.ReplaceAllString(text.FR, ""), EN: detailBrackets.ReplaceAllString(text.EN, "")}
 }
 
 // readSyntax shortens "Score SYNTAX inférieur à 23. Score estimé : 12,3 (gauche ...)." The
@@ -676,7 +694,7 @@ func readSyntax(facts headlineFacts) ([]HeadlineLine, *statement) {
 	if !facts.value("deepcoro-syntax.band", &class) {
 		return nil, nil
 	}
-	sentence := withoutBrackets(facts["deepcoro-syntax.band"].Sentence.Filled())
+	sentence := withoutDetails(facts["deepcoro-syntax.band"].Sentence.Filled())
 	classFR, scoreFR, okFR := strings.Cut(withoutFinalStop(sentence.FR), ". ")
 	classEN, scoreEN, okEN := strings.Cut(withoutFinalStop(sentence.EN), ". ")
 	shortFR, namedFR := strings.CutPrefix(classFR, "Score SYNTAX ")
@@ -712,7 +730,19 @@ func (facts headlineFacts) number(id string) (Text, bool) {
 
 func (facts headlineFacts) lvef(id string) (Text, bool) {
 	number, found := facts.number(id)
-	return Text{FR: "FEVG " + number.FR, EN: "LVEF " + number.EN}, found
+	if !found {
+		return Text{FR: "FEVG", EN: "LVEF"}, false
+	}
+	text := Text{FR: "FEVG " + number.FR, EN: "LVEF " + number.EN}
+	fr, en := measuredBeside["fr"].FindStringSubmatch(facts[id].Sentence.FR), measuredBeside["en"].FindStringSubmatch(facts[id].Sentence.EN)
+	switch {
+	case fr == nil && en == nil:
+	case fr != nil && en != nil && onlyPercent.MatchString(fr[1]) && onlyPercent.MatchString(en[1]):
+		text = Text{FR: text.FR + " (mesurée : " + fr[1] + ")", EN: text.EN + " (measured: " + en[1] + ")"}
+	default:
+		text = Text{FR: text.FR + " (mesure illisible)", EN: text.EN + " (measurement unreadable)"}
+	}
+	return text, true
 }
 
 // readAngiogramLVEF: the call is "below 40%" or not, so a value that is not flagged gets no
@@ -731,9 +761,7 @@ func readAngiogramLVEF(facts headlineFacts) ([]HeadlineLine, *statement) {
 		return []HeadlineLine{{Topic: leftVentricleTopic, Text: text, Level: LevelNone}}, nil
 	case !found && reduced:
 		text = Text{FR: "FEVG réduite", EN: "Reduced LVEF"}
-	case !found:
-		text = Text{FR: "FEVG", EN: "LVEF"}
-	case !contradicts:
+	case found && !contradicts:
 		text = Text{FR: text.FR + ", réduite", EN: text.EN + ", reduced"}
 	}
 	if contradicts {
@@ -818,10 +846,20 @@ func readMeasuredEcho(facts headlineFacts) (lines []HeadlineLine, _ *statement) 
 			Text: Text{FR: "FEVG mesurée " + text.FR, EN: "Measured LVEF " + text.EN}})
 	}
 	var grade string
-	if facts.value("echo-sr.as-grade", &grade) {
-		text := withoutBrackets(facts["echo-sr.as-grade"].Sentence.Filled())
+	fact := facts["echo-sr.as-grade"]
+	if reason := fact.Reason; reason != nil && fact.Source != nil && discordant(reason.Text) {
+		// Not graded: the values contradict each other, and one of them is that of a stenosis.
+		before := func(text, advice string) string { found, _, _ := strings.Cut(text, advice); return capitalized(found) }
+		words := reason.Text.Filled()
+		text := Text{FR: before(words.FR, ", à vérifier"), EN: before(words.EN, ", check the")}
+		alone := Text{FR: "Valve aortique, " + uncapitalized(text.FR), EN: "Aortic valve, " + uncapitalized(text.EN)}
+		lines = append(lines, abnormal(aorticValveTopic, text, alone, echoRank("", aorticValveTopic.EN)))
+	} else if facts.value("echo-sr.as-grade", &grade) {
+		text := withoutDetails(fact.Sentence.Filled())
 		text = Text{FR: withoutFinalStop(text.FR), EN: withoutFinalStop(text.EN)}
-		if grade == "mild" || grade == "moderate" || grade == "severe" {
+		if discordant(*fact.Sentence) { // a valve area under 1.0 cm² with low velocities
+			lines = append(lines, abnormal(aorticValveTopic, text, text, max(echoRank(grade, aorticValveTopic.EN), echoRank("", aorticValveTopic.EN))))
+		} else if grade == "mild" || grade == "moderate" || grade == "severe" {
 			lines = append(lines, abnormal(aorticValveTopic, text, text, echoRank(grade, aorticValveTopic.EN)))
 		} else {
 			lines = append(lines, HeadlineLine{Topic: aorticValveTopic, Text: text, Level: LevelNone})
@@ -829,6 +867,25 @@ func readMeasuredEcho(facts headlineFacts) (lines []HeadlineLine, _ *statement) 
 	}
 	return lines, nil
 }
+
+// discordant tells whether a text says that measurements contradict each other.
+func discordant(text Text) bool {
+	return strings.Contains(strings.ToLower(text.FR), "discordan") || strings.Contains(strings.ToLower(text.EN), "discordan")
+}
+
+// discordance is what stays of the end of a line of an echo report that says how it knows.
+func discordance(full, finding Text) Text {
+	how := Text{FR: strings.TrimPrefix(full.FR, finding.FR), EN: strings.TrimPrefix(full.EN, finding.EN)}
+	switch {
+	case !discordant(how):
+		return Text{}
+	case strings.Contains(how.EN, "not flagged by the AI") || strings.Contains(how.FR, "l'estimation IA"):
+		return Text{FR: " (discordant avec l'estimation IA)", EN: " (discordant with the AI estimate)"}
+	}
+	return Text{FR: " (mesures discordantes)", EN: " (discordant measurements)"}
+}
+
+func (text Text) with(more Text) Text { return Text{FR: text.FR + more.FR, EN: text.EN + more.EN} }
 
 // readEcho reads the conclusion of the model's own report: its findings, or an empty list
 // when it looked and flagged nothing. A conclusion that says that something is missing is not
@@ -867,6 +924,7 @@ func readEcho(model string) func(headlineFacts) ([]HeadlineLine, *statement) {
 				continue // the note that points to rows of the report; the conclusion is then not empty
 			}
 			topic, finding := Text{FR: topicFR, EN: topicEN}, Text{FR: howKnown.ReplaceAllString(textFR, ""), EN: howKnown.ReplaceAllString(textEN, "")}
+			limit := discordance(Text{FR: textFR, EN: textEN}, finding)
 			if strings.HasSuffix(finding.EN, "reduced LVEF") {
 				// Read from the measured value: its number, not the model's.
 				measured, found := facts.number(measuredLVEF)
@@ -874,12 +932,14 @@ func readEcho(model string) func(headlineFacts) ([]HeadlineLine, *statement) {
 				if found && word != finding.FR {
 					finding = Text{FR: "FEVG " + measured.FR + ", " + word, EN: "LVEF " + measured.EN + ", " + uncapitalized(strings.TrimSuffix(finding.EN, " LVEF"))}
 				}
+				finding = finding.with(limit)
 				ventricle = abnormal(leftVentricleTopic, finding, finding, echoRank(textEN, topicEN))
 				hasLVEF = true
 			} else if strings.HasSuffix(finding.EN, "reduced LV systolic function") {
-				ventricle = leftVentricle(lvef, hasLVEF, finding)
+				ventricle = leftVentricle(lvef, hasLVEF, finding.with(limit))
 				hasLVEF = true
 			} else {
+				finding = finding.with(limit)
 				findings = append(findings, abnormal(topic, finding, finding, echoRank(finding.EN, topic.EN)))
 			}
 		}

@@ -55,11 +55,12 @@ type WorklistHeadline struct {
 	Lines       []WorklistHeadlineLine `json:"lines"`
 }
 
-// WorklistHeadlines holds the studies with a result the user may see. A study
-// without one, or that the user may not see, is absent from both fields.
+// WorklistHeadlines holds the studies with a result the user may see.
 type WorklistHeadlines struct {
 	Studies map[string]WorklistHeadline `json:"studies"`
-	// NotRead are the studies the user may see that could not be read this
-	// time (time limit, no free slot, a failed read); empty, never null.
+	// NotRead is empty when everything was read. When something was not (time
+	// limit, no free slot, a failed read), it names every study asked for that
+	// is not in Studies, in the order asked, whatever the reason: it does not
+	// say which exist, have a result or are another user's. Never null.
 	NotRead []string `json:"notRead"`
 }
