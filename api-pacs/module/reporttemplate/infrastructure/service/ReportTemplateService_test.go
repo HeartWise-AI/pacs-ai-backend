@@ -404,6 +404,47 @@ func TestAReportBegunWithARemovedOptionKeepsItsWords(t *testing.T) {
 	require.Error(t, err)
 }
 
+// The questions of the first .coro were on the screen when the server was updated, and are answered after.
+func TestAReportAskedBeforeTheUpdateIsAnsweredAfter(t *testing.T) {
+	fixture := newFixture(t)
+	render := func(more map[string]entity.Answer) (entity.Report, error) {
+		answers := map[string]entity.Answer{"access": {Option: "right-radial"}, "complication": {Option: "none"}, "treatment": {Option: "cabg"}}
+		for id, answer := range more {
+			answers[id] = answer
+		}
+		return fixture.Render(context.Background(), member("u1"), "builtin-coro", study, answers)
+	}
+	for name, tc := range map[string]struct {
+		answer entity.Answer
+		want   entity.Text
+		state  string
+	}{
+		"an option still offered": {entity.Answer{Option: "asa"}, entity.Text{FR: "AAS seul en attendant", EN: "ASA alone for now"}, entity.SentenceWritten},
+		"unchanged":               {entity.Answer{Option: "unchanged"}, entity.Text{FR: "Traitement antiplaquettaire inchangé", EN: "Antiplatelet treatment unchanged"}, entity.SentenceWritten},
+		"a removed option":        {entity.Answer{Option: "asa-clopidogrel"}, entity.Text{FR: "AAS et clopidogrel", EN: "ASA and clopidogrel"}, entity.SentenceWritten},
+		"own words":               {entity.Answer{Text: "AAS 6 semaines"}, entity.Text{FR: "AAS 6 semaines", EN: "AAS 6 semaines"}, entity.SentenceWritten},
+		"skipped":                 {entity.Answer{Skipped: true}, entity.Text{FR: "non précisé", EN: "not specified"}, entity.SentenceNotSpecified},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report, err := render(map[string]entity.Answer{"antiplatelet": tc.answer})
+			require.NoError(t, err)
+			require.Empty(t, report.Pending)
+			line := report.Sections[len(report.Sections)-1].Sentences[1]
+			require.Equal(t, tc.want, line.Text)
+			require.Equal(t, tc.state, line.State)
+		})
+	}
+	// Left without an answer: the report goes on with the present version and asks its question.
+	report, err := render(nil)
+	require.NoError(t, err)
+	require.Len(t, report.Pending, 1)
+	require.Equal(t, "antithrombotic", report.Pending[0].ID)
+	// Two treatments for one line: neither is chosen for the user.
+	_, err = render(map[string]entity.Answer{"antiplatelet": {Option: "asa"}, "antithrombotic": {Option: "asa-prasugrel-12m"}})
+	var refused *entity.InvalidError
+	require.True(t, errors.As(err, &refused))
+}
+
 func TestABuiltInDotPhraseIsTaken(t *testing.T) {
 	fixture := newFixture(t)
 	_, err := fixture.Create(context.Background(), member("u1"), draft("CORO", "lvef"))

@@ -44,7 +44,8 @@ func BuiltInTemplates() []Template {
 	return templates
 }
 
-// stentedVessels are the vessels in the words of the coronary models' reports.
+// stentedVessels are the vessels in the words of the coronary models' reports, and the PCI
+// without a stent.
 func stentedVessels() []Option {
 	return []Option{
 		pick("left-main", "tronc commun", "left main"),
@@ -57,6 +58,8 @@ func stentedVessels() []Option {
 		pick("pda", "IVP", "PDA"),
 		pick("plv", "RVG", "PLV"),
 		pick("graft", "pontage", "bypass graft"),
+		{ID: "no-stent", Label: Text{FR: "aucun stent", EN: "no stent"}, Exclusive: true,
+			Sentence: &Text{FR: "ICP sans implantation de stent", EN: "PCI without stent implantation"}},
 	}
 }
 
@@ -82,7 +85,10 @@ func diagnosticAngiography() *Content {
 			// Asked only where the "pci" section is shown. It has no condition of its own, so that it
 			// can be inserted in a template without this "treatment" question.
 			{ID: "stented-vessels", Label: Text{FR: "Vaisseaux traités par stent", EN: "Stented vessels"}, Agreement: "mp",
-				Multiple: true, Options: stentedVessels()},
+				Multiple: true, Options: stentedVessels(),
+				// Neither "no stent" nor a skipped question may read as a stent implanted.
+				Before:    &Text{FR: "Implantation de stent : ", EN: "Stent implantation: "},
+				IfSkipped: &Text{FR: "Implantation de stent non précisée", EN: "Stent implantation not specified"}},
 			// Another id than the "antiplatelet" of the first version: a copy made of that version
 			// keeps its own question, and the builder offers this one beside it.
 			{ID: "antithrombotic", Label: Text{FR: "Traitement antithrombotique", EN: "Antithrombotic treatment"}, Agreement: "m", Options: []Option{
@@ -106,9 +112,7 @@ func diagnosticAngiography() *Content {
 				"deepcoro-jepa.vessel.rca", "deepcoro-jepa.dominance", "deepcoro-jepa.lad.physiology")},
 			// Only when PCI was done: a recommended PCI has no stent yet.
 			{ID: "pci", Title: Text{FR: "Intervention coronarienne percutanée (ICP)", EN: "Percutaneous coronary intervention (PCI)"},
-				IfNoResult: NoResultNotAssessed, ShowIf: &Condition{Question: "treatment", In: []string{"pci-done"}}, Content: []Item{
-					said("Implantation de stent : ", "Stent implantation: "), asked("stented-vessels"),
-				}},
+				IfNoResult: NoResultNotAssessed, ShowIf: &Condition{Question: "treatment", In: []string{"pci-done"}}, Content: []Item{asked("stented-vessels")}},
 			{ID: "conclusion", Title: Text{FR: "Conclusion", EN: "Conclusion"}, IfNoResult: NoResultNotAssessed,
 				Content: lines("diseased_vessel_count", "syntax_band")},
 			{ID: "recommendation", Title: Text{FR: "Recommandation", EN: "Recommendation"}, IfNoResult: NoResultNotAssessed, Content: []Item{

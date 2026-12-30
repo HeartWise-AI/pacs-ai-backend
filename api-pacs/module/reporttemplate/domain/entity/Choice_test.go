@@ -3,6 +3,7 @@ package entity
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -36,12 +37,14 @@ func TestTheStentedVesselsAreThoseTicked(t *testing.T) {
 		answer Answer
 		want   Text
 	}{
-		"one":                 {Answer{Options: []string{"lad"}}, Text{FR: "Implantation de stent : IVA", EN: "Stent implantation: LAD"}},
-		"order of the list":   {Answer{Options: []string{"rca", "left-main", "lad"}}, Text{FR: "Implantation de stent : tronc commun, IVA et CD", EN: "Stent implantation: left main, LAD and RCA"}},
-		"with own words":      {Answer{Options: []string{"lad"}, Text: " septale "}, Text{FR: "Implantation de stent : IVA et septale", EN: "Stent implantation: LAD and septale"}},
-		"own words alone":     {Answer{Text: "septale"}, Text{FR: "Implantation de stent : septale", EN: "Stent implantation: septale"}},
-		"of an older viewer":  {Answer{Option: "graft"}, Text{FR: "Implantation de stent : pontage", EN: "Stent implantation: bypass graft"}},
-		"skipped by the user": {Answer{Skipped: true}, Text{FR: "Implantation de stent : vaisseaux traités par stent non précisés", EN: "Stent implantation: stented vessels not specified"}},
+		"one":                          {Answer{Options: []string{"lad"}}, Text{FR: "Implantation de stent : IVA", EN: "Stent implantation: LAD"}},
+		"order of the list":            {Answer{Options: []string{"rca", "left-main", "lad"}}, Text{FR: "Implantation de stent : tronc commun, IVA et CD", EN: "Stent implantation: left main, LAD and RCA"}},
+		"with own words":               {Answer{Options: []string{"lad"}, Text: " septale "}, Text{FR: "Implantation de stent : IVA et septale", EN: "Stent implantation: LAD and septale"}},
+		"own words alone":              {Answer{Text: "septale"}, Text{FR: "Implantation de stent : septale", EN: "Stent implantation: septale"}},
+		"of an older viewer":           {Answer{Option: "graft"}, Text{FR: "Implantation de stent : pontage", EN: "Stent implantation: bypass graft"}},
+		"no stent":                     {Answer{Options: []string{"no-stent"}}, Text{FR: "ICP sans implantation de stent", EN: "PCI without stent implantation"}},
+		"no stent, of an older viewer": {Answer{Option: "no-stent"}, Text{FR: "ICP sans implantation de stent", EN: "PCI without stent implantation"}},
+		"skipped by the user":          {Answer{Skipped: true}, Text{FR: "Implantation de stent non précisée", EN: "Stent implantation not specified"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			answers := afterPCI(&tc.answer, &Answer{Option: "asa-ticagrelor-12m"})
@@ -50,6 +53,7 @@ func TestTheStentedVesselsAreThoseTicked(t *testing.T) {
 			require.Empty(t, report.Pending)
 			sentence := sectionOf(t, report, "pci").Sentences[0]
 			require.Equal(t, tc.want, sentence.Text)
+			require.Nil(t, sentence.Label)
 			require.Equal(t, SourceQuestion, sentence.Source.Kind)
 		})
 	}
@@ -122,12 +126,14 @@ func TestAChoiceNobodyMadeIsAskedAndNeverFilled(t *testing.T) {
 func TestStentsAreAskedOnlyWhenPCIWasDone(t *testing.T) {
 	template, _ := BuiltInTemplate("builtin-coro")
 	for _, treatment := range []string{"medical", "pci", "cabg", "heart-team"} {
-		answers := afterPCI(&Answer{Options: []string{"lad"}}, &Answer{Option: "asa"})
-		answers["treatment"] = Answer{Option: treatment}
-		report := template.Content.Render(facts(t, "single-lad"), answers)
-		require.Empty(t, report.Pending)
-		require.Empty(t, report.Omitted)
-		require.NotContains(t, plain(report, false), "stent", treatment)
+		for name, vessels := range map[string]*Answer{"not asked": nil, "an answer of before does not count": {Options: []string{"lad"}}} {
+			answers := afterPCI(vessels, &Answer{Option: "asa"})
+			answers["treatment"] = Answer{Option: treatment}
+			report := template.Content.Render(facts(t, "single-lad"), answers)
+			require.Empty(t, report.Pending, "%s: %s", treatment, name)
+			require.Empty(t, report.Omitted)
+			require.NotContains(t, plain(report, false), "stent", "%s: %s", treatment, name)
+		}
 	}
 }
 
@@ -142,6 +148,8 @@ func TestAnswersWithSeveralOptions(t *testing.T) {
 		"none":                    {"stented-vessels": {Options: []string{}}},
 		"both forms":              {"stented-vessels": {Option: "lad", Options: []string{"rca"}}},
 		"chosen and skipped":      {"stented-vessels": {Options: []string{"lad"}, Skipped: true}},
+		"no stent and a vessel":   {"stented-vessels": {Options: []string{"lad", "no-stent"}}},
+		"no stent and own words":  {"stented-vessels": {Options: []string{"no-stent"}, Text: "septale"}},
 		"of an element":           {"element:deepcoro-jepa.vessel.lad": {Options: []string{"lad"}}},
 	} {
 		require.Error(t, template.Content.CheckAnswers(answers), name)
@@ -189,6 +197,31 @@ func TestAMultipleQuestionNeedsOptionsAndIsStoredOnlyWhenSet(t *testing.T) {
 	var refused *InvalidError
 	require.True(t, errors.As(content.Validate(), &refused))
 	require.Equal(t, InvalidError{Field: "questions[0].options", Reason: ReasonRequired}, *refused)
+}
+
+func TestTheWordsOfAQuestionAreValidated(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change        func(*Question)
+		field, reason string
+	}{
+		"exclusive, one answer":   {func(q *Question) { q.Multiple, q.Options[0].Exclusive = false, true }, "questions[0].options[0].exclusive", ReasonFormat},
+		"sentence, not exclusive": {func(q *Question) { q.Options[0].Sentence = &Text{FR: "a"} }, "questions[0].options[0].sentence", ReasonFormat},
+		"empty sentence":          {func(q *Question) { q.Options[0].Exclusive, q.Options[0].Sentence = true, &Text{} }, "questions[0].options[0].sentence", ReasonRequired},
+		"a date before":           {func(q *Question) { q.Before = &Text{FR: "Examen du 2031-02-03"} }, "questions[0].before", ReasonIdentifier},
+		"long, skipped":           {func(q *Question) { q.IfSkipped = &Text{FR: strings.Repeat("a", 201)} }, "questions[0].ifSkipped", ReasonTooLong},
+	} {
+		t.Run(name, func(t *testing.T) {
+			content := validContent()
+			content.Questions[0].Multiple = true
+			tc.change(&content.Questions[0])
+			var refused *InvalidError
+			require.True(t, errors.As(content.Validate(), &refused))
+			require.Equal(t, InvalidError{Field: tc.field, Reason: tc.reason}, *refused)
+		})
+	}
+	content := validContent()
+	content.Questions[0].Before = &Text{FR: "Voie"}
+	require.Equal(t, []string{"fr"}, Languages(content))
 }
 
 // The questions can be inserted by hand in a copy made of the first version of .coro.

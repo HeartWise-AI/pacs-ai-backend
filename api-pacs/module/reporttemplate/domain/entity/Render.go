@@ -225,8 +225,12 @@ func (content Content) CheckAnswers(answers map[string]Answer) error {
 			return invalid("answers", ReasonFormat)
 		}
 		for index, option := range answer.Options {
-			if question.option(option) == nil {
+			chosen := question.option(option)
+			if chosen == nil {
 				return invalid("answers", ReasonUnknown)
+			}
+			if chosen.Exclusive && (len(answer.Options) > 1 || strings.TrimSpace(answer.Text) != "") {
+				return invalid("answers", ReasonFormat)
 			}
 			if slices.Contains(answer.Options[:index], option) {
 				return invalid("answers", ReasonDuplicate)
@@ -483,9 +487,19 @@ func (r *renderer) omit(id string, label, reason Text) {
 
 func (r *renderer) answer(id string, source Source) part {
 	answer, question := r.answers[id], r.questions[id]
+	before := Text{}
+	if question.Before != nil {
+		before = question.Before.Filled()
+	}
+	after := func(text Text) Text {
+		return Text{FR: appendWords(before.FR, text.FR), EN: appendWords(before.EN, text.EN)}
+	}
 	given := []Text{}
 	for _, option := range question.Options {
 		if answer.chose(option.ID) {
+			if option.Exclusive && option.Sentence != nil {
+				return part{text: option.Sentence.Filled(), state: SentenceWritten, source: source}
+			}
 			given = append(given, option.Label.Filled())
 		}
 	}
@@ -494,12 +508,18 @@ func (r *renderer) answer(id string, source Source) part {
 		given = append(given, Text{FR: own, EN: own})
 	}
 	if len(given) > 0 {
-		return part{text: listed(given), state: SentenceWritten, source: source, ownWords: own != ""}
+		return part{text: after(listed(given)), state: SentenceWritten, source: source, ownWords: own != ""}
 	}
 	about := question.Label.Filled()
+	if answer.Skipped && question.IfSkipped != nil {
+		return part{text: question.IfSkipped.Filled(), state: SentenceNotSpecified, source: source}
+	}
 	if answer.Skipped {
 		words := Text{FR: notSpecifiedFR[question.Agreement], EN: notSpecified.EN}
 		return part{text: words, state: SentenceNotSpecified, source: source, about: &about, agreement: question.Agreement}
+	}
+	if question.Before != nil { // it says what is to be specified
+		return part{text: after(toCompleteText), state: SentenceToComplete, source: source}
 	}
 	return part{text: toCompleteText, state: SentenceToComplete, source: source, about: &about}
 }

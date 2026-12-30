@@ -52,7 +52,12 @@ answer to such a question is `{"options": ["lad", "rca"]}`, with a `text` or not
 not know `multiple`, is accepted. `options` for a question without `multiple` is refused. A condition on such a question holds
 when one of its options is chosen.
 
-In `.coro`, "ICP réalisée pendant l'examen" opens the section of the PCI, where the user ticks the stented vessels. A copy made
+An option with `"exclusive": true` (only with `multiple`) is chosen alone: with another option or words of the user the answer is
+refused. Its `sentence` is then the whole answer in the report. `before`, on a question, are the words written before the answer;
+they are left out for such a sentence, and for a skipped question that has `ifSkipped`, which is written instead. So "no stent"
+and a skipped question never read as a stent implanted.
+
+In `.coro`, "ICP réalisée pendant l'examen" opens the section of the PCI, where the user ticks the stented vessels, or "aucun stent". A copy made
 before that keeps what it had: its author adds the questions with Insert, Questions.
 
 The antithrombotic treatment of `.coro` is one of: aspirin + clopidogrel, aspirin + ticagrelor, aspirin + prasugrel, DOAC with
@@ -113,7 +118,7 @@ sharing it, and is logged in MedLog as `ai_prompt_changed` beside `updated`.
 
 An AI field joins a template as a field of its own. The Conclusion of `.coro` stays computed (`diseased_vessel_count`,
 `syntax_band`, no model) and is the default; an author adds an AI field for what the computed fields do not give. It reads
-what the resolver reads: the diagnostic phase only. Templates have no post-PCI section; reading post-PCI results is a follow-up.
+what the resolver reads: the diagnostic phase only. Templates do not read post-PCI results of a model yet: the PCI section of `.coro` holds only what the user ticks.
 
 ### What the model can and cannot do
 
