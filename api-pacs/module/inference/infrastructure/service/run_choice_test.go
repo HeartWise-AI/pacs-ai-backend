@@ -218,3 +218,19 @@ func TestTheExportCarriesBothPhasesAndLeavesOutARelabelledReading(t *testing.T) 
 		})
 	}
 }
+
+func TestTheRunsOfAPhaseLabelAreAnsweredWhenAskedByThatLabel(t *testing.T) {
+	service, provider, _ := viewerResultsService()
+	require.NoError(t, json.Unmarshal([]byte(`{"studyInstanceUID":"1.2.3","results":[{"jobId":"job-9","modelName":"DeepCORO-JEPA","modality":"angiogram",
+		"status":"completed","runPhase":"post_pci","storedRunPhase":"diagnostic","phaseSource":"label","labels":["POST-PCI"]}]}`), &provider.results))
+	for label, want := range map[string]int{"POST-PCI": 1, "": 0} {
+		answer, err := service.GetStudyLatestModelResults(context.Background(), types.GetStudyLatestModelResults{
+			TenantID: "tenant-a", StudyInstanceUID: "1.2.3", Label: label,
+		})
+		require.NoError(t, err)
+		require.Len(t, answer.Results, want)
+		if want == 1 {
+			require.Equal(t, "post_pci", answer.Results[0].RunPhase, "never without its phase")
+		}
+	}
+}

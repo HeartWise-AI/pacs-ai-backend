@@ -404,7 +404,7 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 			LabelConflict:              result.LabelConflict,
 		}
 		phase, consistent := phaseOf(result)
-		if allPhases {
+		if allPhases || label != "" && result.LabelledPhase() != "" {
 			item.RunPhase = phase
 			item.StoredRunPhase, item.PhaseSource = strings.TrimSpace(result.StoredRunPhase), strings.TrimSpace(result.PhaseSource)
 			// The plan of a run a label moved is of the phase it left.
@@ -463,7 +463,9 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 		// result of another phase is never shown as the model's result, nor
 		// one whose phase and plan disagree.
 		phase, consistent := phaseOf(result)
-		if !allPhases && (phase != types.DefaultRunPhase || !consistent) {
+		// Asked for by the label that moved it (?label=POST-PCI), it is, with its phase.
+		askedByLabel := label != "" && result.LabelledPhase() != ""
+		if !allPhases && !askedByLabel && (phase != types.DefaultRunPhase || !consistent) {
 			continue
 		}
 		// What study-service says of the result is what it says of the runs
