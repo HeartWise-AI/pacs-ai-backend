@@ -615,12 +615,21 @@
                   },
                   "answers": {
                     "type": "object",
-                    "description": "By question id. Exactly one of option, text and skipped.",
+                    "description": "By question id. Exactly one of option, options, text and skipped; options is for a question with multiple, and may have a text beside it.",
                     "additionalProperties": {
                       "type": "object",
                       "properties": {
                         "option": {
                           "type": "string"
+                        },
+                        "options": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 12,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string"
+                          }
                         },
                         "text": {
                           "type": "string",
@@ -6385,9 +6394,26 @@
                       },
                       "label": {
                         "$ref": "#/components/schemas/ReportText"
+                      },
+                      "exclusive": {
+                        "type": "boolean",
+                        "description": "Chosen alone; only for a question with multiple."
+                      },
+                      "sentence": {
+                        "$ref": "#/components/schemas/ReportText"
                       }
                     }
                   }
+                },
+                "multiple": {
+                  "type": "boolean",
+                  "description": "Several options may be chosen."
+                },
+                "before": {
+                  "$ref": "#/components/schemas/ReportText"
+                },
+                "ifSkipped": {
+                  "$ref": "#/components/schemas/ReportText"
                 },
                 "onlyIf": {
                   "$ref": "#/components/schemas/ReportCondition"

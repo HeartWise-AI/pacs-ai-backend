@@ -98,7 +98,7 @@ type Item struct {
 	Question string `json:"question,omitempty"`
 }
 
-// Condition is met by an answer (Question, In: option ids) or by the state of an
+// Condition is met by an answer (Question, In: option ids, one of them chosen) or by the state of an
 // element (Element, Is). Exactly one of the two.
 type Condition struct {
 	Question string   `json:"question,omitempty"`
@@ -121,14 +121,28 @@ type Section struct {
 type Option struct {
 	ID    string `json:"id"`
 	Label Text   `json:"label"`
+	// Exclusive is for a question with Multiple: this option ("no stent") is chosen alone,
+	// without another option or words of the user.
+	Exclusive bool `json:"exclusive,omitempty"`
+	// Sentence is what the report says for an exclusive option, in place of the words of the
+	// question and of the label.
+	Sentence *Text `json:"sentence,omitempty"`
 }
 
 // Question is asked to the user when the report is written.
 type Question struct {
-	ID      string     `json:"id"`
-	Label   Text       `json:"label"`
-	Options []Option   `json:"options"`
-	OnlyIf  *Condition `json:"onlyIf,omitempty"`
+	ID      string   `json:"id"`
+	Label   Text     `json:"label"`
+	Options []Option `json:"options"`
+	// Multiple lets the user choose several options; the report lists them in the order of
+	// the template. A viewer that does not know it offers one option, which is a valid answer.
+	Multiple bool       `json:"multiple,omitempty"`
+	OnlyIf   *Condition `json:"onlyIf,omitempty"`
+	// Before are the words written before the answer ("Stent implantation: "). They are of the
+	// question, not a text of the section, because some answers go without them.
+	Before *Text `json:"before,omitempty"`
+	// IfSkipped is what the report says when the user skips the question.
+	IfSkipped *Text `json:"ifSkipped,omitempty"`
 	// Agreement is the French gender and number of the label (f, m, fp, mp), for "voie
 	// d'abord non précisée"; without it a skipped answer reads "(Voie d'abord : non précisé)".
 	Agreement string `json:"agreement,omitempty"`
@@ -287,11 +301,22 @@ func (content *Content) Validate() error {
 		if _, known := notSpecifiedFR[question.Agreement]; !known {
 			return invalid(field+".agreement", ReasonFormat)
 		}
+		for name, words := range map[string]*Text{"before": question.Before, "ifSkipped": question.IfSkipped} {
+			if words == nil {
+				continue
+			}
+			if err := checkText(field+"."+name, *words, MaxLabelLength, true); err != nil {
+				return err
+			}
+		}
 		if err := checkCount(field+".options", len(question.Options), MaxOptions); err != nil {
 			return err
 		}
 		if question.Options == nil {
 			question.Options = []Option{}
+		}
+		if question.Multiple && len(question.Options) == 0 {
+			return invalid(field+".options", ReasonRequired)
 		}
 		known := map[string]bool{}
 		for place, option := range question.Options {
@@ -304,6 +329,17 @@ func (content *Content) Validate() error {
 			}
 			if err := checkText(optionField+".label", option.Label, MaxLabelLength, true); err != nil {
 				return err
+			}
+			if option.Exclusive && !question.Multiple {
+				return invalid(optionField+".exclusive", ReasonFormat)
+			}
+			if option.Sentence != nil {
+				if !option.Exclusive {
+					return invalid(optionField+".sentence", ReasonFormat)
+				}
+				if err := checkText(optionField+".sentence", *option.Sentence, MaxLabelLength, true); err != nil {
+					return err
+				}
 			}
 			known[option.ID] = true
 		}
@@ -460,8 +496,16 @@ func Languages(content Content) []string {
 	}
 	for _, question := range content.Questions {
 		see(question.Label)
+		for _, words := range []*Text{question.Before, question.IfSkipped} {
+			if words != nil {
+				see(*words)
+			}
+		}
 		for _, option := range question.Options {
 			see(option.Label)
+			if option.Sentence != nil {
+				see(*option.Sentence)
+			}
 		}
 	}
 	languages := []string{}

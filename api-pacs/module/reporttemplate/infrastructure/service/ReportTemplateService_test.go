@@ -334,6 +334,70 @@ func TestElementsMustExistWhenTheyAreAdded(t *testing.T) {
 	require.Equal(t, "non évalué", report.Sections[0].Sentences[0].Text.FR)
 }
 
+// A report open in a viewer while the server was updated holds an answer that .coro no longer offers.
+func TestAReportBegunWithARemovedOptionKeepsItsWords(t *testing.T) {
+	fixture := newFixture(t)
+	for option, want := range map[string]entity.Text{
+		"asa-clopidogrel": {FR: "AAS et clopidogrel", EN: "ASA and clopidogrel"},
+		"asa-ticagrelor":  {FR: "AAS et ticagrélor", EN: "ASA and ticagrelor"},
+	} {
+		report, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, map[string]entity.Answer{
+			"access": {Option: "right-radial"}, "complication": {Option: "none"}, "treatment": {Option: "pci"}, "antiplatelet": {Option: option}})
+		require.NoError(t, err)
+		require.Empty(t, report.Pending, "it is not asked again")
+		require.Equal(t, 1, report.Template.Version)
+		recommendation := report.Sections[len(report.Sections)-1]
+		require.Equal(t, want, recommendation.Sentences[1].Text)
+	}
+	// A new report is not offered it.
+	report, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, report.Template.Version)
+	_, err = fixture.Render(context.Background(), member("u1"), "builtin-coro", study, map[string]entity.Answer{"antithrombotic": {Option: "asa-clopidogrel"}})
+	require.Error(t, err)
+}
+
+// The questions of the first .coro were on the screen when the server was updated, and are answered after.
+func TestAReportAskedBeforeTheUpdateIsAnsweredAfter(t *testing.T) {
+	fixture := newFixture(t)
+	render := func(more map[string]entity.Answer) (entity.Report, error) {
+		answers := map[string]entity.Answer{"access": {Option: "right-radial"}, "complication": {Option: "none"}, "treatment": {Option: "cabg"}}
+		for id, answer := range more {
+			answers[id] = answer
+		}
+		return fixture.Render(context.Background(), member("u1"), "builtin-coro", study, answers)
+	}
+	for name, tc := range map[string]struct {
+		answer entity.Answer
+		want   entity.Text
+		state  string
+	}{
+		"an option still offered": {entity.Answer{Option: "asa"}, entity.Text{FR: "AAS seul en attendant", EN: "ASA alone for now"}, entity.SentenceWritten},
+		"unchanged":               {entity.Answer{Option: "unchanged"}, entity.Text{FR: "Traitement antiplaquettaire inchangé", EN: "Antiplatelet treatment unchanged"}, entity.SentenceWritten},
+		"a removed option":        {entity.Answer{Option: "asa-clopidogrel"}, entity.Text{FR: "AAS et clopidogrel", EN: "ASA and clopidogrel"}, entity.SentenceWritten},
+		"own words":               {entity.Answer{Text: "AAS 6 semaines"}, entity.Text{FR: "AAS 6 semaines", EN: "AAS 6 semaines"}, entity.SentenceWritten},
+		"skipped":                 {entity.Answer{Skipped: true}, entity.Text{FR: "non précisé", EN: "not specified"}, entity.SentenceNotSpecified},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report, err := render(map[string]entity.Answer{"antiplatelet": tc.answer})
+			require.NoError(t, err)
+			require.Empty(t, report.Pending)
+			line := report.Sections[len(report.Sections)-1].Sentences[1]
+			require.Equal(t, tc.want, line.Text)
+			require.Equal(t, tc.state, line.State)
+		})
+	}
+	// Left without an answer: the report goes on with the present version and asks its question.
+	report, err := render(nil)
+	require.NoError(t, err)
+	require.Len(t, report.Pending, 1)
+	require.Equal(t, "antithrombotic", report.Pending[0].ID)
+	// Two treatments for one line: neither is chosen for the user.
+	_, err = render(map[string]entity.Answer{"antiplatelet": {Option: "asa"}, "antithrombotic": {Option: "asa-prasugrel-12m"}})
+	var refused *entity.InvalidError
+	require.True(t, errors.As(err, &refused))
+}
+
 func TestABuiltInDotPhraseIsTaken(t *testing.T) {
 	fixture := newFixture(t)
 	_, err := fixture.Create(context.Background(), member("u1"), draft("CORO", "lvef"))
@@ -344,7 +408,7 @@ func TestABuiltInDotPhraseIsTaken(t *testing.T) {
 	require.True(t, errors.As(err, &taken))
 	copied, err := fixture.Duplicate(context.Background(), member("u1"), "builtin-coro", entity.Text{FR: "Ma coro"}, ".macoro")
 	require.NoError(t, err)
-	require.Len(t, copied.Content.Sections, 4)
+	require.Len(t, copied.Content.Sections, 5)
 	require.Equal(t, entity.OriginMine, copied.Origin)
 	require.False(t, copied.Shared)
 }
