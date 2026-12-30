@@ -103,11 +103,12 @@ func (o *OrthancAPI) DispatchBackgroundMoves() error {
 	if len(waiting) == 0 {
 		return nil
 	}
-	busy, err := o.backgroundMovesInOrthanc()
+	busy, err := o.backgroundMovesInOrthanc(context.Background())
 	if err != nil {
 		return err
 	}
 	free := backgroundMoveSlots() - busy
+	followUpUnderWay := seriesMoves.followUpUnderWay()
 	for _, move := range waiting {
 		if free <= 0 {
 			return nil
@@ -117,6 +118,9 @@ func (o *OrthancAPI) DispatchBackgroundMoves() error {
 			seriesMoves.completeWithoutMove(move.jobID)
 			continue
 		}
+		if move.followUp && followUpUnderWay {
+			continue // one at a time: the other slots stay for new exams
+		}
 		answer, err := o.submitSeriesMove(move.modalityID, move.request)
 		if err != nil {
 			log.Printf("[retrieve] cannot send waiting move job %s: %v", move.jobID, err)
@@ -124,6 +128,7 @@ func (o *OrthancAPI) DispatchBackgroundMoves() error {
 			continue
 		}
 		seriesMoves.dispatched(move.jobID, answer.ID)
+		followUpUnderWay = followUpUnderWay || move.followUp
 		free--
 	}
 	return nil
@@ -131,8 +136,8 @@ func (o *OrthancAPI) DispatchBackgroundMoves() error {
 
 // backgroundMovesInOrthanc counts the background (below viewer priority)
 // move jobs pending or running in Orthanc, whoever started them.
-func (o *OrthancAPI) backgroundMovesInOrthanc() (int, error) {
-	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("%s/jobs?expand", o.BaseURL), nil)
+func (o *OrthancAPI) backgroundMovesInOrthanc(ctx context.Context) (int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/jobs?expand", o.BaseURL), nil)
 	if err != nil {
 		return 0, err
 	}

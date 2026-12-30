@@ -510,6 +510,7 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 				query.sources = append(query.sources, source)
 			}
 		}
+		orthancProvider.DropWaitingFollowUps(studyInstanceUID) // follow_up_moves.go
 		// An upload whose last request just ended is waited for, a few
 		// seconds, instead of queued for the worker's next pass.
 		decision, _, gateErr := service.settledExamCompleteness(ctx, query)
@@ -1262,6 +1263,7 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionRunner(ctx cont
 	/// step 2: process each ingestion job sequentially
 	runnerNow := time.Now()
 	cFindCache := map[string][]orthancAPITypes.QueryModalityStudyAnswersResponse{}
+	lateImages := newLateImageExams()
 	for _, job := range jobs {
 		select {
 		case <-ctx.Done():
@@ -1269,15 +1271,16 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionRunner(ctx cont
 		default:
 		}
 
-		if err := service.executeInferenceIngestionJob(ctx, job, runnerNow, cFindCache); err != nil {
+		if err := service.executeInferenceIngestionJob(ctx, job, runnerNow, cFindCache, lateImages); err != nil {
 			return err
 		}
 	}
+	service.fetchLateImages(ctx, lateImages, runnerNow)
 
 	return nil
 }
 
-func (service *InferenceCommandService) executeInferenceIngestionJob(ctx context.Context, job entity.InferenceIngestionJob, jobNow time.Time, cFindCache map[string][]orthancAPITypes.QueryModalityStudyAnswersResponse) error {
+func (service *InferenceCommandService) executeInferenceIngestionJob(ctx context.Context, job entity.InferenceIngestionJob, jobNow time.Time, cFindCache map[string][]orthancAPITypes.QueryModalityStudyAnswersResponse, lateImages *lateImageExams) error {
 	recentWindowMinutes := resolvedRecentWindowMinutes(job.RecentWindowMinutes)
 	stabilityMinutes := resolvedStabilityMinutes(job.StabilityMinutes)
 	missingPollsThreshold := int(resolvedMissingPollsThreshold(job.MissingPollsThreshold))
@@ -1521,6 +1524,7 @@ func (service *InferenceCommandService) executeInferenceIngestionJob(ctx context
 	for _, candidate := range readyCandidates {
 		service.finishOrQueueStableCandidate(ctx, job, candidate)
 	}
+	lateImages.add(job, refreshedCandidates, seenStudyUIDs, stableBefore)
 
 	/// step 4: update job last execution time
 	_ = service.InferenceCommandRepositoryInterface.UpdateInferenceIngestionJobLastExecutedAt(job.ID)
