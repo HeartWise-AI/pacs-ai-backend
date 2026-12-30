@@ -269,7 +269,7 @@ func TestTheCautionsAndThePredictedMarkOfAFactTravelWithTheText(t *testing.T) {
 	require.Len(t, result.NotIncluded, 1)
 	require.Equal(t, "syntax_band", result.NotIncluded[0].Element)
 	require.Equal(t, "Estimated SYNTAX score", result.NotIncluded[0].Label.EN)
-	require.Equal(t, []entity.Text{{FR: "Prédiction à partir des images : ne remplace pas une mesure invasive.", EN: "Predicted from the images: does not replace an invasive measurement."}, aiDiagnosticPhase}, result.Cautions)
+	require.Equal(t, []entity.Text{{FR: "Prédiction à partir des images : ne remplace pas une mesure invasive.", EN: "Predicted from the images: does not replace an invasive measurement."}, aiDiagnosticOnly}, result.Cautions)
 
 	// A fact that is not in the text does not lend its caution, and a refused field has none.
 	chat.answer = composed("F2")
@@ -1241,24 +1241,38 @@ func TestTheBasisOfATextIsThatOfItsExam(t *testing.T) {
 	require.Empty(t, chat.requests)
 }
 
-// The resolver reads the diagnostic phase of an angiogram: a text of its results says so.
+// The resolver reads the diagnostic phase of an angiogram: a text of its results says so, and
+// speaks of the angioplasty only when the exam has one.
 func TestATextOfAnAngiogramSaysWhichPhaseItReads(t *testing.T) {
-	phase := entity.Text{FR: "Résultats de la phase diagnostique seulement, sans ceux d'après l'angioplastie.", EN: "Results of the diagnostic phase only, without those after angioplasty."}
+	withPCI := entity.Text{FR: "Résultats de la phase diagnostique seulement, sans ceux d'après l'angioplastie.", EN: "Results of the diagnostic phase only, without those after angioplasty."}
+	notKnown := entity.Text{FR: "Résultats de la phase diagnostique seulement.", EN: "Results of the diagnostic phase only."}
+	none := entity.Text{}
 	for name, test := range map[string]struct {
 		input string
-		said  bool
-	}{"a vessel": {"deepcoro-jepa.vessel.lad", true}, "a rule on the vessels": {"diseased_vessel_count", true}, "an echo": {"panecho.lvef", false}} {
+		pci   bool
+		said  entity.Text
+	}{
+		"a vessel, a PCI":              {"deepcoro-jepa.vessel.lad", true, withPCI},
+		"a rule on the vessels, a PCI": {"diseased_vessel_count", true, withPCI},
+		"a vessel, no PCI known":       {"deepcoro-jepa.vessel.lad", false, notKnown},
+		"an echo":                      {"panecho.lvef", true, none},
+	} {
 		fixture, _ := aiFixture(t, test.input)
+		stub := fixture.Results.(results)
+		stub.pci = test.pci
+		fixture.Results = stub
 		fixture.stub.answer = `{"schema":"pacs-ai-report-elements/1","studyInstanceUID":"` + study + `","elements":[{"id":"` + test.input + `",
 			"label":{"fr":"Ligne","en":"Line"},"state":"assessed","origin":"` + map[bool]string{true: "rule", false: "model"}[test.input == "diseased_vessel_count"] + `",
 			"sentence":{"fr":"Ligne : invention.","en":"Line: invention."},"source":{"modelName":"M","modelVersion":"1","jobId":"j","completedAt":"2026-01-01T00:00:00Z"}}]}`
 		result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
 		require.NoError(t, err)
 		require.Equal(t, AIFieldWritten, result.State, name)
-		if test.said {
-			require.Contains(t, result.Cautions, phase, name)
-		} else {
-			require.NotContains(t, result.Cautions, phase, name)
+		for _, phase := range []entity.Text{withPCI, notKnown} {
+			if phase == test.said {
+				require.Contains(t, result.Cautions, phase, name)
+			} else {
+				require.NotContains(t, result.Cautions, phase, name)
+			}
 		}
 	}
 	// It cannot be said, so nothing is written and the model is not asked.

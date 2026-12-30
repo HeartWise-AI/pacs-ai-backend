@@ -297,11 +297,14 @@ var (
 	aiNotInReport      = entity.Text{FR: "section absente de ce rapport", EN: "section not in this report"}
 	aiPhraseTooLong    = entity.Text{FR: "résultat trop long pour un champ IA", EN: "result too long for an AI field"}
 	aiPhraseUnreadable = entity.Text{FR: "résultat illisible pour un champ IA", EN: "result an AI field cannot read"}
-	// The resolver of study-service reads the diagnostic phase of an angiogram.
+	// The resolver of study-service reads the diagnostic phase of an angiogram: a text of one always says so.
+	// This one when the exam is known to have a PCI.
 	aiDiagnosticPhase = entity.Text{FR: "Résultats de la phase diagnostique seulement, sans ceux d'après l'angioplastie.", EN: "Results of the diagnostic phase only, without those after angioplasty."}
-	aiProvisional     = entity.Text{FR: "Résultat provisoire : une partie seulement de l'examen a été lue.", EN: "Provisional result: only a part of the exam was read."}
-	aiLimitedUser     = entity.Text{FR: "Trop de champs IA demandés à la fois. Réessayez dans un instant.", EN: "Too many AI fields asked for at once. Try again in a moment."}
-	aiLimitedDaily    = entity.Text{FR: "Le nombre de champs IA de la journée est atteint pour cet espace de travail.", EN: "This workspace has reached its number of AI fields for the day."}
+	// This one for every other exam: no word on a PCI, also when none was seen.
+	aiDiagnosticOnly = entity.Text{FR: "Résultats de la phase diagnostique seulement.", EN: "Results of the diagnostic phase only."}
+	aiProvisional    = entity.Text{FR: "Résultat provisoire : une partie seulement de l'examen a été lue.", EN: "Provisional result: only a part of the exam was read."}
+	aiLimitedUser    = entity.Text{FR: "Trop de champs IA demandés à la fois. Réessayez dans un instant.", EN: "Too many AI fields asked for at once. Try again in a moment."}
+	aiLimitedDaily   = entity.Text{FR: "Le nombre de champs IA de la journée est atteint pour cet espace de travail.", EN: "This workspace has reached its number of AI fields for the day."}
 )
 
 func aiFieldReason(state, code string) *entity.Text {
@@ -431,12 +434,13 @@ func aiFieldOf(template entity.Template, studyInstanceUID, fieldID string, facts
 	return field, read, missing, entity.AIBasis(template.ID, studyInstanceUID, template.Version, field, read, missing), true
 }
 
-// provisionalRuns are the runs of these facts that read a part of the exam only. It is asked
+// provisionalRuns are the runs of these facts that read a part of the exam only, and whether
+// the exam is known to have a PCI. It is asked
 // only for a template with an AI field. A result is not taken for final because this could
 // not be read: the error is the caller's.
-func (service *ReportTemplateService) provisionalRuns(ctx context.Context, actor Actor, template entity.Template, studyInstanceUID string, facts []entity.Fact) (map[string]bool, error) {
+func (service *ReportTemplateService) provisionalRuns(ctx context.Context, actor Actor, template entity.Template, studyInstanceUID string, facts []entity.Fact) (provisional map[string]bool, pci bool, err error) {
 	if !entity.AIFieldsEnabled() || !holdsAIField(*template.Content) {
-		return nil, nil
+		return nil, false, nil
 	}
 	jobs, seen := []string{}, map[string]bool{}
 	for _, fact := range facts {
@@ -449,13 +453,13 @@ func (service *ReportTemplateService) provisionalRuns(ctx context.Context, actor
 		}
 	}
 	if len(jobs) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
-	provisional, err := service.Results.ProvisionalResults(ctx, actor.TenantID, strings.TrimSpace(studyInstanceUID), jobs)
+	provisional, pci, err = service.Results.ProvisionalResults(ctx, actor.TenantID, strings.TrimSpace(studyInstanceUID), jobs)
 	if err != nil {
-		return nil, errors.New(apiError.ReportElementsUnavailable)
+		return nil, false, errors.New(apiError.ReportElementsUnavailable)
 	}
-	return provisional, nil
+	return provisional, pci, nil
 }
 
 // GenerateAIField asks the chat backend to write one AI field of a template, for one exam
@@ -498,7 +502,7 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 	if err != nil {
 		return AIFieldResult{}, err
 	}
-	provisional, err := service.provisionalRuns(ctx, actor, template, studyInstanceUID, resolved)
+	provisional, pci, err := service.provisionalRuns(ctx, actor, template, studyInstanceUID, resolved)
 	if err != nil {
 		return AIFieldResult{}, err
 	}
@@ -611,7 +615,11 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 				caution(aiProvisional)
 			}
 			if diagnostic {
-				caution(aiDiagnosticPhase)
+				if pci {
+					caution(aiDiagnosticPhase)
+				} else {
+					caution(aiDiagnosticOnly)
+				}
 			}
 			for _, fact := range request.Facts {
 				if !inText[fact.ID] {

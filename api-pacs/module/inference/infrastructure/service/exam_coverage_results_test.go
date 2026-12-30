@@ -484,7 +484,7 @@ func TestTheProvisionalResultsAmongTheRunsOfAReport(t *testing.T) {
 		{StudyServiceJobID: "job-1", ExecutionID: "execution-1", ExamCoverage: &wholeCovered},
 	}}
 	service.ExamCoverageRecords = records
-	provisional, err := service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
+	provisional, _, err := service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"job-early": true}, provisional)
 	require.Equal(t, "tenant-a 1.2.3", records.asked)
@@ -496,14 +496,14 @@ func TestTheProvisionalResultsAmongTheRunsOfAReport(t *testing.T) {
 	for index := range provider.results.Results[0].Runs {
 		provider.results.Results[0].Runs[index].ProcessingRunID = nil
 	}
-	provisional, err = service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
+	provisional, _, err = service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{"job-1": true}, provisional)
 
 	records.err = errors.New("no database")
-	_, err = service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
+	_, _, err = service.ProvisionalResults(ctx, "tenant-a", "1.2.3", jobs)
 	require.EqualError(t, err, apiError.InferenceResultServiceUnavailable)
-	_, err = service.ProvisionalResults(ctx, " ", "1.2.3", jobs)
+	_, _, err = service.ProvisionalResults(ctx, " ", "1.2.3", jobs)
 	require.EqualError(t, err, apiError.InvalidPayload)
 }
 

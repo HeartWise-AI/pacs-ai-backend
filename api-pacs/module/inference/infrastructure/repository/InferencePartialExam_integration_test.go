@@ -306,6 +306,18 @@ func TestPartialExamAgainstPostgreSQL(t *testing.T) {
 	records, err = repository.ListStudyExamCoverage(ctx, tenant, otherStudy)
 	require.NoError(t, err)
 	require.Empty(t, records, "nothing is recorded of an exam of before")
+	// A run declared post-PCI is named without a coverage.
+	setPhase := func(phase string) {
+		_, err := database.Exec(`UPDATE ingestion_processing_jobs SET procedure_phase = $1 WHERE processing_run_id = 'partial-run-off'`, phase)
+		require.NoError(t, err)
+	}
+	setPhase("post_pci")
+	records, err = repository.ListStudyExamCoverage(ctx, tenant, otherStudy)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.Equal(t, "post_pci", records[0].ProcedurePhase)
+	require.Nil(t, records[0].ExamCoverage)
+	setPhase("diagnostic")
 
 	// Review B2 blocker 2: a result of before the feature (no coverage) is
 	// a result on the whole exam, and comes before any run on a part of
