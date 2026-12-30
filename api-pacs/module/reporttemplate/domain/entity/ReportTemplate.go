@@ -180,6 +180,8 @@ type Template struct {
 type InvalidError struct {
 	Field  string `json:"field"`
 	Reason string `json:"reason"`
+	// Word is the word that is refused, when there is one (ReasonName).
+	Word string `json:"word,omitempty"`
 }
 
 func (err *InvalidError) Error() string { return "report template: " + err.Field + ": " + err.Reason }
@@ -195,6 +197,8 @@ const (
 	ReasonDuplicate  = "duplicate"
 	ReasonUnknown    = "unknown_reference"
 	ReasonIdentifier = "identifier"
+	// ReasonName: a word of the request of an AI field could be the name of a person.
+	ReasonName = "name"
 )
 
 var (

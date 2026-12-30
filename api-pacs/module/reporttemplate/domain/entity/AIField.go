@@ -3,20 +3,21 @@ package entity
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
-// An AI field is a line of a report assembled from facts of the exam. A fact is a line
-// a report element renders, whole. The chat model reads the author's request and the
-// facts as numbered phrases, and answers which facts to use, in which order, with
-// which linking words between them; the chat backend writes the sentence by putting
-// the phrases in verbatim (cardio-agent backend/src/template_fields). The model
-// writes no clinical word, and the request is data: it changes which facts are used,
-// nothing else. The field is filled on demand by
-// POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate, never by Render.
+// An AI field is a line of a report that summarizes facts of the exam as its author asks.
+// A fact is a line a report element renders, whole, with the degrees behind it for the
+// coronary vessels. The chat backend (cardio-agent backend/src/template_fields) computes
+// from them what is true of the whole (number of diseased vessels, non-severe, left main)
+// and gives both to its model with the author's request. The model returns a plan: which
+// statements, about which facts, in which order. Code writes every word. After two plans
+// that cannot be used the text is written by rule, and the answer says which it is. The
+// field is filled on demand by POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate, never by Render.
 
 // Limits of AI fields.
 const (
@@ -41,32 +42,6 @@ func AIFieldsEnabled() bool {
 	return err == nil && on
 }
 
-// What the request and the label of an AI field must not hold beside identifierPatterns:
-// they are stored, shown to every reader of a shared template and sent to the chat model
-// at each use. An address, a telephone number, a social insurance number, a postal code,
-// a name after a title or after "patient:", a date with the name of its month, a number
-// after the name of a record. They miss a name that stands alone.
-var aiIdentifierPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`[^\s@]+@[^\s@]+\.[^\s@]+`),
-	regexp.MustCompile(`(?:\+?1[ .-]?)?\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b`),
-	regexp.MustCompile(`\b\d{3}[ -]\d{3}[ -]\d{3}\b`),
-	regexp.MustCompile(`(?i)\b[a-z]\d[a-z][ -]?\d[a-z]\d\b`),
-	regexp.MustCompile(`(?:\b(?i:mme|mlle|monsieur|madame|mrs|dr|dre|docteur|docteure|prof)\b\.?|\bM\.) +\p{Lu}[\p{L}'’-]+`),
-	regexp.MustCompile(`(?i:\b(?:patient|patiente|nom|name))\s*:\s*\p{Lu}`),
-	regexp.MustCompile(`(?i)\b\d{1,2}(?:er)? (?:janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre|january|february|march|april|may|june|july|august|september|october|november|december)\b`),
-	regexp.MustCompile(`(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}(?:st|nd|rd|th)?,? (?:19|20)\d{2}\b`),
-	regexp.MustCompile(`(?i)\b(?:dossier|mrn|nam|ramq|nas|sin|dob|ddn|accession|record|chart)\b[ #:n°o.]*\d{3,}`),
-}
-
-func aiHoldsIdentifier(text string) bool {
-	for _, pattern := range append(append([]*regexp.Regexp{}, identifierPatterns...), aiIdentifierPatterns...) {
-		if pattern.MatchString(text) {
-			return true
-		}
-	}
-	return false
-}
-
 // AIField is what the author of a template stores for one AI field.
 type AIField struct {
 	ID    string `json:"id"`
@@ -89,11 +64,12 @@ func (field *AIField) check(name string) error {
 		if AIUnprinted(label) {
 			return invalid(name+".label", ReasonFormat)
 		}
-		if aiHoldsIdentifier(label) {
+		if _, named := aiNameAfterFor(label); named || aiHoldsIdentifier(label, true) {
 			return invalid(name+".label", ReasonIdentifier)
 		}
 	}
-	field.Prompt = strings.TrimSpace(field.Prompt)
+	field.Label = Text{FR: norm.NFC.String(field.Label.FR), EN: norm.NFC.String(field.Label.EN)}
+	field.Prompt = norm.NFC.String(strings.TrimSpace(field.Prompt))
 	if field.Prompt == "" {
 		return invalid(name+".prompt", ReasonRequired)
 	}
@@ -108,8 +84,15 @@ func (field *AIField) check(name string) error {
 	if AIUnprinted(field.Prompt) {
 		return invalid(name+".prompt", ReasonFormat)
 	}
-	if aiHoldsIdentifier(field.Prompt) {
+	if aiHoldsIdentifier(field.Prompt, true) {
 		return invalid(name+".prompt", ReasonIdentifier)
+	}
+	word, named := aiPossibleName(field.Prompt)
+	if !named {
+		word, named = aiNameAfterFor(field.Prompt)
+	}
+	if named {
+		return &InvalidError{Field: name + ".prompt", Reason: ReasonName, Word: word}
 	}
 	if err := checkCount(name+".inputs", len(field.Inputs), MaxAIInputs); err != nil {
 		return err
@@ -189,6 +172,13 @@ type AIFact struct {
 	Source    Source
 	Cautions  []Text
 	Predicted bool
+	// Vessel, Segments and Count are the coronary degrees behind the line, for the facts
+	// of the whole tree that code computes; empty for every other element.
+	Vessel   string
+	Segments []AISegment
+	Count    *AICount
+	// Provisional: the run read only a part of the exam.
+	Provisional bool
 }
 
 // AIFacts renders each element the way a section does when it stands alone on its
@@ -227,7 +217,8 @@ func AIFacts(ids []string, facts []Fact) (written []AIFact, missing []Omitted) {
 			label = fact.Label.Filled()
 		}
 		written = append(written, AIFact{Element: id, Label: label, Phrase: phrase, Source: factSource(id, fact),
-			Cautions: sentence.Cautions, Predicted: sentence.Predicted})
+			Cautions: sentence.Cautions, Predicted: sentence.Predicted,
+			Vessel: AIVessel(fact.Concept), Segments: aiSegmentsOf(fact), Count: aiCountOf(fact)})
 	}
 	return written, missing
 }

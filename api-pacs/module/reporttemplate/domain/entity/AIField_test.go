@@ -1,6 +1,8 @@
 package entity
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -185,6 +187,112 @@ func TestTheRequestOfAnAIFieldHoldsNoAddressTelephoneNameOrRecord(t *testing.T) 
 	}
 }
 
+// The third review: the same identifiers in another writing.
+func TestAnIdentifierInAnotherWritingIsFound(t *testing.T) {
+	t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", "true")
+	for _, identifier := range []string{
+		"(514)555-1234", "(514) 555.1234", "514\u00a0555\u00a01234", "514\u2011555\u20111234", "514\u2013555\u20131234", "５１４-５５５-１２３４",
+		"TREJ\u00a05402\u00a01512", "４０２１３３７７", "2026\u201112\u201101", "14\u00a0mars 2026", "14 fe\u0301vrier", "jean＠icm-mhi.org",
+		"Mr Tremblay", "Ms. Tremblay", "Miss Tremblay", "Mr tremblay", "Mme tremblay", "dr tremblay", "nom : tremblay", "name: tremblay", "Dre\u00a0Côté",
+		"patient: jean tremblay", "patiente : marie tremblay", "monsieur tremblay", "madame tremblay", "docteur tremblay", "docteure tremblay", "prof tremblay",
+		"M. tremblay", "M.Tremblay", "Mr.tremblay", "Dr.tremblay", "Dr.Tremblay", "Mr.Tremblay", "Ms.Tremblay", "J. Tremblay", "A. B. Tremblay", "J.Tremblay",
+	} {
+		content := withAI(aiItem("c", "Conclusion pour "+identifier))
+		var refused *InvalidError
+		require.ErrorAs(t, content.Validate(), &refused, identifier)
+		require.Equal(t, InvalidError{Field: "sections[0].content[3].ai.prompt", Reason: ReasonIdentifier}, *refused, identifier)
+	}
+	// The request is stored in one writing of its accents.
+	content := withAI(aiItem("c", "Re\u0301sumer la se\u0301ve\u0301rite\u0301"))
+	require.NoError(t, content.Validate())
+	require.Equal(t, "R\u00e9sumer la s\u00e9v\u00e9rit\u00e9", content.Sections[0].Content[3].AI.Prompt)
+}
+
+// The third review: a name that stands alone went to the model and to every reader of a shared template.
+func TestAWordThatCouldBeANameIsRefusedAndNamed(t *testing.T) {
+	t.Setenv("REPORT_TEMPLATE_AI_FIELDS_ENABLED", "true")
+	for prompt, word := range map[string]string{
+		"Conclusion pour Jean Tremblay":                            "Jean",
+		"Conclusion de l'examen de Tremblay, en une phrase":        "Tremblay",
+		"Conclusion : Tremblay, trois vaisseaux":                   "Tremblay",
+		"Résumer. Comparer avec l'examen d'Hélène":                 "Hélène",
+		"Summarise the exam of Mary-Ann O'Neil":                    "Mary",
+		"Jean Tremblay : conclusion en une phrase":                 "Tremblay",
+		"Conclusion pour TREMBLAY":                                 "TREMBLAY",
+		"TREMBLAY : conclusion en une phrase":                      "TREMBLAY",
+		"Conclusion selon Me. Tremblay":                            "Tremblay",
+		"Conclusion (Nguyen)":                                      "Nguyen",
+		"Conclusion en une phrase pour He\u0301le\u0300ne, courte": "Hélène",
+	} {
+		content := withAI(aiItem("c", prompt))
+		var refused *InvalidError
+		require.ErrorAs(t, content.Validate(), &refused, prompt)
+		require.Equal(t, InvalidError{Field: "sections[0].content[3].ai.prompt", Reason: ReasonName, Word: word}, *refused, prompt)
+	}
+	// Clinical words, eponyms, acronyms, the names of the models and the start of a sentence are not names.
+	for _, prompt := range []string{
+		"Conclusion : Nombre de vaisseaux atteints, Sévérité, catégorie SYNTAX (DeepCORO-JEPA).",
+		"Résumer les résultats de PanEcho et d'EchoAlign : FEVG, TAPSE, PSAP. Donner ensuite la fonction du VD.",
+		"State the QTc (Bazett), the AV block (Mobitz or Wenckebach) and LBBB. Then the Doppler findings.",
+		"L'ordre : IVA, Cx, CD, TC. L'étendue ensuite ! Combien de vaisseaux ? Dire aussi le score J-CTO.",
+		"Vmax, NSTEMI, STEMI, HFrEF, TAVI, CABG, Simpson, Killip et CHA2DS2-VASc si présents",
+		"« Conclusion » en une phrase, en français ou en anglais",
+		"CONCLUSION EN UNE PHRASE",
+		// The ready-made fields of the viewer.
+		"Résumer la maladie coronarienne en une ou deux phrases : sévérité, vaisseaux atteints, tronc commun, score SYNTAX.",
+		"Summarize the coronary disease in one or two sentences: severity, diseased vessels, left main, SYNTAX score.",
+		"Résumer l'échocardiographie en une ou deux phrases : fonction du ventricule gauche, puis valve aortique.",
+		"Summarize the echocardiogram in one or two sentences: left ventricular function, then the aortic valve.",
+		"Résumer les dépistages de l'ECG en une phrase, les résultats anormaux d'abord.",
+		"Summarize the ECG screenings in one sentence, abnormal results first.",
+		"Conclusion en une ou deux phrases : nombre de vaisseaux atteints, sévérité de l'atteinte, catégorie et valeur du score SYNTAX.",
+		"Conclusion in one or two sentences: number of diseased vessels, severity of the disease, SYNTAX score band and value.",
+		"Conclusion en une ou deux phrases : fonction systolique du ventricule gauche, puis valve aortique.",
+		"Conclusion in one or two sentences: left ventricular systolic function, then the aortic valve.",
+		"Une phrase qui résume les dépistages de l'ECG, les résultats anormaux d'abord.",
+		"One sentence that sums up the ECG screenings, abnormal results first.",
+		"Conclusion: LAD, LCx and RCA stenoses.",
+		"Conclusion : Cœur droit et fonction du VD.",
+		"Résumer la fonction du VG. Nommer la Cx. Décrire la CD. Preciser le degré",
+		"Summarize LVEF, NYHA, LAVI, LVMI, LIMA, AFib, HAS-BLED, DICOM.",
+		"Conclusion: Estimated SYNTAX score and Occluded segments.",
+		"Conclusion : Décrire les sténoses.",
+		"Conclusion: Describe the findings. Dr < 40 %",
+		"Résume l'état du patient en une phrase.",
+	} {
+		content := withAI(aiItem("c", prompt))
+		require.NoError(t, content.Validate(), prompt)
+	}
+	// What the report elements themselves are called is never a name.
+	for _, template := range BuiltInTemplates() {
+		for _, section := range template.Content.Sections {
+			for _, title := range []string{section.Title.FR, section.Title.EN} {
+				content := withAI(aiItem("c", "Conclusion, puis "+title))
+				require.NoError(t, content.Validate(), title)
+			}
+		}
+	}
+	for _, exam := range []string{"single-lad", "three-vessels-left-main"} {
+		raw, err := os.ReadFile("testdata/" + exam + ".json")
+		require.NoError(t, err)
+		var resolved struct {
+			Elements []Fact `json:"elements"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &resolved))
+		require.NotEmpty(t, resolved.Elements)
+		for _, fact := range resolved.Elements {
+			for _, label := range []string{fact.Label.FR, fact.Label.EN} {
+				content := withAI(aiItem("c", "Conclusion: "+label))
+				require.NoError(t, content.Validate(), label)
+			}
+		}
+	}
+	require.True(t, AIPromptRefused("Conclusion 4021\u200b3377"))
+	require.True(t, AIPromptRefused("Conclusion pour Jean Tremblay"))
+	require.True(t, AIPromptRefused("Conclusion 40213377"))
+	require.False(t, AIPromptRefused("Conclusion en une phrase"))
+}
+
 func TestNoBuiltInTemplateNeedsTheLanguageModel(t *testing.T) {
 	for _, template := range BuiltInTemplates() {
 		for _, section := range template.Content.Sections {
@@ -272,4 +380,157 @@ func TestAFactIsTheLineOfTheReportAndNothingIsWrittenForIt(t *testing.T) {
 	require.Equal(t, Text{FR: "FEVG", EN: "LVEF"}, missing[0].Label)
 	require.Equal(t, Text{FR: "unlabelled", EN: "unlabelled"}, missing[1].Label, "never \"removed element\" for a result that lacks a label")
 	require.Equal(t, "absent", missing[2].Element)
+}
+
+func TestALetterOfAGradeOrAModeIsNotAnInitial(t *testing.T) {
+	for _, text := range []string{
+		"Diastolic dysfunction: grade I. LVEF: ~55%.", "Dysfonction diastolique : grade I. Sténose aortique : modérée.",
+		"Classe NYHA I. FEVG : ~55 %.", "Mesures en mode M. FEVG : ~55 %.", "Décrire le grade I. Décrire la valve aortique.",
+	} {
+		require.False(t, aiHoldsIdentifier(text, true), text)
+	}
+	_, named := aiPossibleName("Donner le grade I. Décrire la valve aortique.")
+	require.False(t, named)
+	for _, text := range []string{
+		"J. Tremblay", "Conclusion pour A. B. Tremblay", "pour M. tremblay", "pour miss tremblay", "pour Pr. tremblay", "pour Pr tremblay",
+		"pour DR tremblay", "pour DRE tremblay", "pour mmes tremblay", "docteurs tremblay",
+	} {
+		require.True(t, aiHoldsIdentifier(text, true), text)
+	}
+	require.False(t, aiHoldsIdentifier("Intervalle PR prolongé, CD moyenne sévère, IM modérée.", true))
+}
+
+// The same three lists are in the tests of the chat backend (test_template_ai_fields.py).
+func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *testing.T) {
+	for _, text := range []string{
+		"ddn 14 03 1954", "dob 03 14 1954", "DDN : 14 03 1954", "examen du 14 03 1954", "03/14/1954", "surname: tremblay", "prenom : jean", "Prénom : jean",
+		"Nom de famille : tremblay", "Patient(e) : jean tremblay", "M. de la roche", "M. wu", "J. Wu", "MM. tremblay", "mode M. tremblay", "J.  Tremblay",
+		"Mr. tremblay", "Ms tremblay", "Prof. tremblay", "mademoiselle tremblay", "Pr tremblay", "accession 40 213", "patient : 40417", "patient #40417", "ICM 40417",
+		"MRN=40213", "ICM-40417", "dossier - 40213", "dossier no 40213", "patient ID: 40417", "patient id=40417", "ID : 40417", "MRN_40213", "MRN\u201340213",
+		"DOB=14/03/54", "DDN-14/03/54", "Date de naissance : 1954 03 14", "Date of birth: 1954 03 14", "Née le 14 03 54", "examen du 2026 03 14", "1954/03/14",
+		"Dr. j. tremblay", "mme j. tremblay", "Dr J. P. tremblay", "M. J. tremblay", "J. tremblay", "par J. tremblay", "Mrs. Smith", "Miss Smith", "Roy, J. Tremblay",
+		"M. J.-P. tremblay", "J.-P. tremblay", "pour J.-P. tremblay", "dr. j.-p. tremblay", "Mr J.-P. tremblay", "M. j. tremblay", "pour j. tremblay",
+		"pour J. de la roche", "pour J P tremblay", "de j.p. tremblay", "for J.P.", "m. Tremblay", "mr. Tremblay", "ms. Tremblay", "mr tremblay", "Mr de la roche",
+		"Dr Ross", "docteur simpson", "ICM40417", "MRN40213", "mrn 402", "MRN: M40213", "MRN M402", "dossier A-40213", "dossier A-402", "dossier du patient 402",
+		"patient 4041", "DOB14/03/54", "D.O.B. 14/03/54", "40417",
+		"J. de la roche", "Par J. de la roche", "Roy, J. de la roche", "J.-P. de la roche", "J. la roche", "conclusion : j. de la roche", "J. Ross", "J. Léger",
+		"I. Tremblay", "pour I Tremblay", "I. de la roche",
+	} {
+		require.True(t, AIPromptRefused("Conclusion pour "+text), text)
+		for _, written := range []string{text, "Conclusion pour " + text, "FEVG ~35 % (" + text + ")"} {
+			require.True(t, aiHoldsIdentifier(written, true), written)
+		}
+		if strings.ContainsAny(text, "0123456789") {
+			require.True(t, aiHoldsIdentifier("FEVG ~35 % ("+text+")", false), text)
+		}
+	}
+	for _, text := range []string{
+		"Pre PCI", "Pre TAVI", "Pre procedure", "Mobitz I. Sinus rhythm.", "Troponin I. Sinus rhythm.", "Troponine I. Rythme sinusal.", "Grade I. LVEF ~55 %",
+		"mode M. Sténose aortique", "Vmax 230 ms. Durée 12 s", "3 vaisseaux 80 90 100 %", "Patient 100 % paced", "MR: mild",
+		"CCS I. FEVG : ~55 %.", "BAV I. Rythme sinusal.", "Lead I. Sinus rhythm.", "ST elevation in lead I. Sinus rhythm.", "Dérivation I. Rythme sinusal.",
+		"Dérivations aVL, I. Rythme sinusal.", "Troponine 34 ng/L. Lire le tracé.", "Hb 120 g/L. FEVG : ~55 %.", "Température 38,5 °C. Rythme sinusal.",
+		"Stanford B. LVEF ~55%", "Rentrop I. FEVG ~55 %", "Rapport E/A. FEVG : ~55 %.", "Mitral regurgitation: I. LVEF ~55%", "do not miss left main disease",
+		"Model may miss occlusions.", "mRS score", "E. coli", "SYNTAX 22-32", "record the LVEF", "the patient's LVEF", "Résumé de l'état des vaisseaux", "sténose de D1 et d'OM1",
+		"Grade I. La FEVG est de ~55 %.", "NYHA I. Le ventricule est normal.", "p. ex. la FEVG", "S'il n'y a pas de lésion, l'écrire.", "Don't repeat the lesions.",
+		"I want a short summary.", "I need the vessels first.", "Summarize Grade I dysfunction.", "Include NYHA I dyspnea.", "Killip I shock.", "I'm summarizing the vessels.",
+		"I'd like one sentence.", "Summarize findings, e.g. dyskinesia.", "One line, i.e. telegraphic.",
+	} {
+		require.False(t, aiHoldsIdentifier(text, true), text)
+		require.False(t, aiHoldsIdentifier(text, false), text)
+		_, named := aiNameAfterFor(text)
+		require.False(t, named, text)
+	}
+	// Words after "pour", "for", "de" or "of" that no list has: only in a text that a person typed.
+	for _, text := range []string{"Conclusion pour tremblay", "Conclusion for tremblay", "Résumé de tremblay", "Findings of tremblay", "Résumé du patient tremblay",
+		"Conclusion pour jean-paul tremblay",
+		"Conclusion, J de la roche", "Conclusion, J tremblay"} {
+		require.True(t, AIPromptRefused(text), text)
+		require.False(t, aiHoldsIdentifier(text, true), text)
+	}
+	// In a text of the service a name is found after a title as it is written, or an initial; the words of a result are none.
+	for _, text := range []string{"Mme Dupont", "Dr Tremblay", "Mr tremblay", "J. Tremblay", "J.-P. tremblay", "Par J. de la roche"} {
+		require.True(t, aiHoldsIdentifier(text, false), text)
+	}
+	for _, text := range []string{"No significant MR. Provisional result, not used: QTc.", "Prolonged PR. Trabeculated apex.", "Mesures en mode M. Trabéculations.",
+		"Inversion of T waves.", "Inversion de T diffuse.", "Absence de P sinusale.", "NYHA I. Trabéculations.", "Images of sarcoidosis.", "Épaississement de feuillets."} {
+		require.False(t, aiHoldsIdentifier(text, false), text)
+	}
+	require.False(t, aiHoldsIdentifier("Images of sarcoidosis. Épaississement de feuillets. Probabilité : 0,0312345678.", false))
+	for _, text := range []string{"514.5551234", "+1.5145551234", "1.2.840.113619.2.55.3.604688", "40213377"} {
+		require.True(t, aiHoldsIdentifier(text, true), text)
+	}
+	for _, text := range []string{"One sentence for the surgeon", "Conclusion for the referring physician.", "Parle seulement de l'IVA, pour l'infirmière de la salle.",
+		"Résume la maladie coronarienne en une phrase : vaisseaux atteints, sévérité, tronc commun.", "Two short sentences a resident can read out loud.",
+		"Résumer les dépistages de l'ECG en une phrase, les résultats anormaux d'abord.", "Conclusion pour le médecin traitant, sans pourcentage.",
+		"Degree of each lesion, worst first.", "Liste de chaque vaisseau atteint, puis la FEVG.",
+		"I want a short summary.", "Summarize Grade I dysfunction.", "Include NYHA I dyspnea.", "I'm summarizing the vessels.", "Summarize findings, e.g. dyskinesia.",
+		"One line, i.e. telegraphic."} {
+		require.False(t, AIPromptRefused(text), text)
+	}
+}
+
+func TestTheSecondLookComparesNumbersAndSignsAsTheChatBackendDoes(t *testing.T) {
+	line := func(text string) AIFact { return AIFact{Phrase: Text{FR: text, EN: text}} }
+	sent := map[string]AIFact{"F1": line("FFR prédite de l'IVA : 0,80."), "F2": line("Vmax aortique inférieure à 2 m/s."), "F3": line("FEVG : ~55 %.")}
+	missing := []string{"FEVG < 40 %"}
+	check := func(text string, used ...string) string { return CheckAIText(text, used, sent, "fr", missing) }
+	require.Empty(t, check("FFR prédite de l'IVA à 0,8.", "F1"))
+	require.Empty(t, check("Vmax aortique < 2 m/s.", "F2"))
+	require.Empty(t, check("FEVG à ~55 %. FEVG < 40 % : sans résultat.", "F3"))
+	require.Equal(t, AITextFormat, check("FEVG à ~55 % <b>.", "F3"))
+	require.Equal(t, AITextNumber, check("FEVG à ~55 %, FFR à 0,80.", "F3"), "a number of a result the text does not say it uses")
+	require.Equal(t, AITextNumber, check("FEVG à ~55 %, atteinte de 3 vaisseaux.", "F3"), "a count of vessels without a coronary result")
+	sent["F3"] = AIFact{Phrase: Text{FR: "FEVG : ~55 %.", EN: "LVEF: ~50%."}}
+	require.Equal(t, AITextNumber, CheckAIText("LVEF ~55%.", []string{"F3"}, sent, "en", nil), "a number of the other language")
+	sent["F4"] = AIFact{Phrase: Text{FR: "Tronc commun : aucune sténose."}, Vessel: "left_main"}
+	require.Empty(t, check("Maladie de 3 vaisseaux.", "F4"))
+	require.Equal(t, AITextNumber, check("Aucun des 4 vaisseaux n'est atteint.", "F4"))
+	require.Equal(t, AITextNumber, CheckAIText("FEVG à ~40 %.", []string{"F2"}, sent, "fr", missing), "a number of a missing result that the text does not name")
+	require.Empty(t, check("Sans résultat : FEVG < 40 %."), "what is missing is said from no result")
+	require.Equal(t, AITextUnknownFact, check("Coronaires normales. Sans résultat : FEVG < 40 %."))
+	require.Equal(t, AITextUnknownFact, CheckAIText("Sans résultat : FEVG.", nil, sent, "fr", nil))
+}
+
+func TestACoronaryTextIsWrittenFromEveryResultWithASevereLesion(t *testing.T) {
+	vessel := func(name, degree string, percent int) AIFact {
+		return AIFact{Phrase: Text{FR: name}, Vessel: name, Segments: []AISegment{{Name: name, Severity: degree, Percent: &percent}}}
+	}
+	sent := map[string]AIFact{"F1": vessel("lcx", "not_flagged", 0), "F2": {Phrase: Text{FR: "FEVG : ~55 %."}}, "F3": vessel("rca", "moderate", 60)}
+	check := func(used ...string) string {
+		return CheckAIText("Aucune sténose significative de la Cx.", used, sent, "fr", nil)
+	}
+	require.Empty(t, check("F1"))
+	for _, left := range []AIFact{vessel("left_main", "severe", 50), vessel("lad", "critical", 95), vessel("rca", "occluded", 100),
+		{Phrase: Text{FR: "x"}, Count: &AICount{Vessels: []string{"rca"}}}, {Phrase: Text{FR: "IVA : occlusion proximale"}, Vessel: "lad"}} {
+		sent["F4"] = left
+		require.Equal(t, AITextLesionLeftOut, check("F1"))
+		require.Empty(t, check("F1", "F4"))
+		require.Empty(t, check("F2"), "a text about the echo")
+	}
+}
+
+func TestACountThatCannotBeIsNotSent(t *testing.T) {
+	count := func(value, details string) *AICount {
+		return aiCountOf(Fact{ID: aiCountConcept, Value: []byte(value), Details: []byte(details)})
+	}
+	require.NotNil(t, count("2", `{"vessels":["lad","lcx"],"leftMain":true}`))
+	for value, details := range map[string]string{"1": `{"vessels":["rca"],"leftMain":true}`, "0": `{"vessels":[],"leftMain":true}`, "2": `{"vessels":["lad","lad"]}`} {
+		require.Nil(t, count(value, details), details)
+	}
+	require.Nil(t, count("1", `{"vessels":["lad"],"leftMain":true,"possibleNotCounted":["lcx"]}`), "a vessel that is not counted is not one that the left main counts for")
+}
+
+func TestACharacterThatIsNotSeenIsRefused(t *testing.T) {
+	for _, unseen := range []string{"\u034f", "\ufe0f", "\u3164", "\u115f", "\U000e0101", "\u200b"} {
+		require.True(t, AIUnprinted("Conclusion "+unseen+"brève"), "%+q", unseen)
+	}
+	require.False(t, AIUnprinted("Sténose sévère de l’IVA (~80 %) ≥ 70"))
+}
+
+func TestTheBasisChangesWithTheReasonOfAMissingResult(t *testing.T) {
+	basis := func(reason string) string {
+		return AIBasis("t", "1.2", 1, AIField{ID: "f"}, nil, []Omitted{{Element: "coronary_rca", Reason: Text{FR: reason, EN: reason}}})
+	}
+	require.Equal(t, basis("aucun résultat"), basis("aucun résultat"))
+	require.NotEqual(t, basis("aucun résultat"), basis("résultat provisoire"))
 }
