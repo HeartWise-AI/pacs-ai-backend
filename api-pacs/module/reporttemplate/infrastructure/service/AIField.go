@@ -71,6 +71,8 @@ type FieldFact struct {
 type FieldMissing struct {
 	Label  string `json:"label"`
 	Vessel string `json:"vessel,omitempty"`
+	// Provisional: there is a result, of a run on a part of the exam, that a report does not use.
+	Provisional bool `json:"provisional,omitempty"`
 }
 
 // FieldRequest is everything the chat backend receives for one AI field: the request
@@ -285,7 +287,6 @@ func aiNotWrittenText(codes []string) (entity.Text, bool) {
 var aiUnavailableReasons = map[string]entity.Text{
 	"timeout":        {FR: "Le modèle n'a pas répondu à temps. Réessayez, ou écrivez le champ.", EN: "The model did not answer in time. Try again, or write the field."},
 	"not_configured": {FR: "Rédaction par IA non configurée sur ce serveur.", EN: "AI writing is not set up on this server."},
-	"not_written":    {FR: "Le texte n'a pas pu être écrit à partir des résultats. Écrivez le champ.", EN: "The text could not be written from the results. Write the field."},
 }
 
 var (
@@ -456,8 +457,8 @@ func (service *ReportTemplateService) provisionalRuns(ctx context.Context, actor
 // coronary degrees behind them. The request names the basis of the report it was made
 // from: when the exam, a run or the template has changed since, the model is not asked
 // and the state is out_of_date. The model receives the facts, what follows from them and
-// the request stored in the template, nothing else. The chat backend checks its text and
-// writes one by rule when it fails; what can be checked again here is (CheckAIText).
+// the request stored in the template, nothing else. It returns a plan, the chat backend
+// writes the text, and CheckAIText looks at it again.
 // Every use is logged in MedLog without any text, also when the user's request has ended
 // meanwhile; a use that cannot be logged returns no text.
 func (service *ReportTemplateService) GenerateAIField(ctx context.Context, actor Actor, id, fieldID string, ask AIFieldAsk) (AIFieldResult, error) {
@@ -575,7 +576,7 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 			if answer.WrittenBy == AIFieldByRule {
 				// In the audit log: the AI wrote nothing of this text.
 				answer.Reason = "written_by_rule"
-				log.Printf("[report templates] AI field: written by rule, refused texts: %v", answer.Checks)
+				log.Printf("[report templates] AI field: written by rule, refused plans: %v", answer.Checks)
 			}
 			seen, inText := map[entity.Text]bool{}, map[string]bool{}
 			caution := func(text entity.Text) {
@@ -632,14 +633,18 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 	return result, nil
 }
 
+// provisionalResult is the reason of study-service for an element whose only run read a part of the exam.
+const provisionalResult = "provisional_result"
+
 // missingOf names to the chat backend the results the field reads that this exam does not
 // have: the vessel, or the label of the element. An element known by its code only is not named.
 // A result the exam has, that the field does not read, is not missing: it is left out here, and
 // the user reads why in the report.
 func missingOf(missing []entity.Omitted, resolved []entity.Fact, language string) []FieldMissing {
-	vessels := map[string]string{}
+	vessels, provisional := map[string]string{}, map[string]bool{}
 	for _, fact := range resolved {
 		vessels[fact.ID] = entity.AIVessel(fact.Concept)
+		provisional[fact.ID] = fact.Reason != nil && fact.Reason.Code == provisionalResult
 	}
 	named := []FieldMissing{}
 	for _, omitted := range missing {
@@ -650,7 +655,7 @@ func missingOf(missing []entity.Omitted, resolved []entity.Fact, language string
 		if label == "" || entity.AIUnprinted(label) || utf8.RuneCountInString(label) > maxFieldMissingLabel || (label == omitted.Element && vessel == "") {
 			continue
 		}
-		named = append(named, FieldMissing{Label: label, Vessel: vessel})
+		named = append(named, FieldMissing{Label: label, Vessel: vessel, Provisional: provisional[omitted.Element]})
 	}
 	return named
 }

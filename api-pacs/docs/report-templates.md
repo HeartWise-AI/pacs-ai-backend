@@ -134,35 +134,33 @@ An AI field joins a template as a field of its own. The Conclusion of `.coro` st
 `syntax_band`, no model) and is the default; an author adds an AI field for what the computed fields do not give. It reads
 what the resolver reads: the diagnostic phase only. A text with a result of an angiogram says so, in its `cautions`. Templates do not read post-PCI results of a model yet: the PCI section of `.coro` holds only what the user ticks.
 
-### What the model receives, writes, and how it is checked
+### What the model receives, and who writes the text
 
 A **fact** is the line a report element renders for this exam, whole (`entity.AIFacts`). For a coronary vessel the degree of
 each segment travels with it (name, severity, percent), for `diseased_vessel_count` the vessels counted, and for every fact
 whether its run read only a part of the exam (`provisional`). `missing` names the results the field reads that the exam does
-not have. Nothing names the exam, a run, the user, the workspace or a person.
+not have, and says when there is one of a provisional run that a report does not use. Nothing names the exam, a run, the
+user, the workspace or a person.
 
-The chat backend (cardio-agent `backend/src/template_fields`):
+The model plans and code writes. In the chat backend (cardio-agent `backend/src/template_fields`):
 
-1. computes by rule what is true of the whole, with the thresholds and the severity scale of the report: vessels diseased,
+1. code computes what is true of the whole, with the thresholds and the severity scale of the report: vessels diseased,
    non-severe, no significant stenosis, left main. "Non-severe" or "no significant stenosis" needs a final result for each of
    the four main vessels;
-2. gives the model the request, the lines, these facts and what cannot be said, and asks for one to three sentences;
-3. checks the text: every number, vessel, segment, side, degree, denial and statement about the whole must follow from the
-   results, and every word must be one the results or a short clinical vocabulary allow. Acute or chronic, symptoms, cause,
-   history, a stent or an intervention no result reports, advice and treatment are refused, also when the request asks for
-   them; `cautions` then says which part is not written. A sentence that can be read in two ways must be true in both, else it
-   is refused. A text about the coronary arteries names every severe, critical or occluded vessel and a diseased left main,
-   whatever the request;
-4. adds what is missing or provisional when the text does not say it;
-5. asks the model, in a separate call that sees only the results and the text, whether each statement is supported, whether
-   anything is contradicted and whether a severe finding is left out. This second reading can only refuse: a doubt, no answer in
-   time or an answer in another form is a refusal. It has the same identifier check and the same 45 s in all;
-6. gives the model one more attempt with the reasons of a refusal, then writes the text by rule. `writtenBy` is `ai` or
-   `rule`: a text by rule is shown as such, never as a text of the AI. It names every diseased vessel, the left main and what is
-   missing; when it cannot, the state is `unavailable` and says that the text could not be written.
+2. the model gets the request, the lines and these statements, and returns a plan in JSON: up to eight sentences, each of a
+   kind from a closed list (overall statement, lesions, vessels without a significant stenosis, left main, other findings, what is
+   not available) with the ids of the results it is about, and four options (short or full, percentages, segments, joined);
+3. an unknown kind, option or id, or a result in a kind that does not fit it, refuses the plan. The model gets one more attempt,
+   then the default plan is used. `writtenBy` is `ai` or `rule`: a text by rule is shown as such;
+4. code writes every word of the text, in French or English. No word of the model is shown. Whatever the plan, a text about
+   the coronary arteries names every severe, critical or occluded lesion, a diseased left main and a chronic occlusion, and says
+   which vessels are missing, read in part or provisional: these are never said to be without a stenosis.
 
-api-pacs looks at the text again without those rules (`entity.CheckAIText`): plain prose on one line, no identifier, no number
-that was not sent, only results that were sent. A text that fails is not shown (`unavailable`).
+Acute or chronic, symptoms, cause, history, advice and treatment are not in the results and have no kind; when the request asks
+for them, `cautions` says which part is not written.
+
+api-pacs looks at the text again (`entity.CheckAIText`): one line without markup, no identifier, only results that were sent, no
+number that is not in the results used. A text that fails is not shown (`unavailable`).
 
 What a field read and left out is returned in `notIncluded` and shown to the user. The vessel count and the SYNTAX band are
 computed elements: put them in the inputs instead of asking the model to count.

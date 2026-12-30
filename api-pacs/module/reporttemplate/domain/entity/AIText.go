@@ -14,7 +14,7 @@ import (
 )
 
 // MaxAITextLength is the longest text of an AI field: the limit of the chat backend for
-// what the model writes (MAX_CHARS there), and what code adds or writes by rule after it.
+// what it writes (MAX_TEXT_CHARS there), with some room.
 const MaxAITextLength = 4000
 
 // Why a text of the chat backend is not shown.
@@ -165,54 +165,44 @@ func aiNumbers(text string) map[string]bool {
 	return numbers
 }
 
-// CheckAIText is the second look at a text of the chat backend, whoever wrote it there.
-// The chat backend checks what the text says; this is what can be checked again without
-// its rules: a text on one line of plain prose, no identifier, no number that is not in
-// a result the text says it uses (a count of vessels, 0 to 3, apart), and only results that were sent. It
-// returns the code of what is wrong, "" when nothing is.
+// CheckAIText looks again at a text of the chat backend, which writes every word of it by code: one line
+// without markup or identifier, written from results that were sent, and no number that is
+// not in one of those it uses (a number of vessels, 0 to 3, apart). It returns the code of
+// what is wrong, "" when nothing is.
 func CheckAIText(text string, used []string, sent map[string]AIFact, language string, missing []string) string {
+	given, allowed := strings.Join(missing, "\n"), map[string]bool{}
+	seen := map[string]bool{}
+	for _, id := range used {
+		fact, known := sent[id]
+		if !known || seen[id] {
+			return AITextUnknownFact
+		}
+		seen[id] = true
+		given += "\n" + inLanguage(fact.Phrase.Filled(), language)
+		if fact.Vessel != "" || fact.Count != nil {
+			given += "\n0 1 2 3"
+		}
+		for _, segment := range fact.Segments {
+			if segment.Percent != nil {
+				given += "\n" + strconv.Itoa(*segment.Percent)
+			}
+		}
+	}
+	markup := func(r rune) bool { return strings.ContainsRune("{}[]*_`#|\\", r) && !strings.ContainsRune(given, r) }
 	switch {
 	case strings.TrimSpace(text) == "":
 		return AITextEmpty
 	case utf8.RuneCountInString(text) > MaxAITextLength:
 		return AITextTooLong
-	case AIUnprinted(text) || strings.ContainsAny(text, "<>{}[]*_`#|\\") && aiMarkup(text, sent, language, missing):
+	case AIUnprinted(text) || aiTag.MatchString(text) || strings.IndexFunc(text, markup) >= 0:
 		return AITextFormat
 	case aiHoldsIdentifier(text):
 		return AITextIdentifier
-	}
-	seen := map[string]bool{}
-	for _, id := range used {
-		if _, known := sent[id]; !known || seen[id] {
-			return AITextUnknownFact
-		}
-		seen[id] = true
-	}
-	if len(used) == 0 {
+	case len(used) == 0:
 		return AITextUnknownFact
 	}
-	allowed := map[string]bool{}
-	keep := func(text string) {
-		for number := range aiNumbers(text) {
-			allowed[number] = true
-		}
-	}
-	for _, id := range used {
-		fact := sent[id]
-		keep(inLanguage(fact.Phrase.Filled(), language))
-		if fact.Vessel != "" || fact.Count != nil {
-			for _, number := range []string{"0", "1", "2", "3"} {
-				allowed[number] = true
-			}
-		}
-		for _, segment := range fact.Segments {
-			if segment.Percent != nil {
-				allowed[strconv.Itoa(*segment.Percent)] = true
-			}
-		}
-	}
-	for _, label := range missing {
-		keep(label)
+	for number := range aiNumbers(given) {
+		allowed[number] = true
 	}
 	for number := range aiNumbers(text) {
 		if !allowed[number] {
@@ -222,31 +212,8 @@ func CheckAIText(text string, used []string, sent map[string]AIFact, language st
 	return ""
 }
 
+// "<" and ">" compare a value, unless they open a tag.
 var aiTag = regexp.MustCompile(`<\s*[\p{L}/!?]`)
-
-// aiMarkup reports whether the text holds a sign of markup that no line of the results and no
-// name of a missing one has. "<" and ">" compare a value, unless they open a tag.
-func aiMarkup(text string, sent map[string]AIFact, language string, missing []string) bool {
-	if aiTag.MatchString(text) {
-		return true
-	}
-	for _, r := range "{}[]*_`#|\\" {
-		if !strings.ContainsRune(text, r) {
-			continue
-		}
-		printed := false
-		for _, fact := range sent {
-			printed = printed || strings.ContainsRune(inLanguage(fact.Phrase.Filled(), language), r)
-		}
-		for _, label := range missing {
-			printed = printed || strings.ContainsRune(label, r)
-		}
-		if !printed {
-			return true
-		}
-	}
-	return false
-}
 
 func inLanguage(text Text, language string) string {
 	if language == "en" {

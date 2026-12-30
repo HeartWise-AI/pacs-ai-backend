@@ -410,6 +410,18 @@ func TestWhatTheResultsDoNotShowIsNamedWithTheText(t *testing.T) {
 	require.Empty(t, result.Cautions)
 }
 
+func TestAVesselOfAProvisionalRunIsMissingAndSaidToBeProvisional(t *testing.T) {
+	fixture, chat := aiFixture(t, "deepcoro-jepa.vessel.lad", "deepcoro-jepa.dominance")
+	fixture.stub.answer = `{"studyInstanceUID":"1.2.3","elements":[
+		{"id":"deepcoro-jepa.vessel.lad","concept":"lvef","label":{"fr":"FEVG","en":"LVEF"},"state":"assessed","sentence":{"fr":"FEVG : ~55 %.","en":"LVEF: ~55%."},
+			"source":{"modelName":"M","modelVersion":"1","jobId":"j"}},
+		{"id":"deepcoro-jepa.dominance","concept":"coronary_rca","label":{"fr":"CD","en":"RCA"},"state":"not_assessed","sentence":null,
+			"reason":{"code":"provisional_result","fr":"provisoire","en":"provisional"}}]}`
+	_, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, "fr")
+	require.NoError(t, err)
+	require.Equal(t, []FieldMissing{{Label: "CD", Vessel: "rca", Provisional: true}}, chat.requests[0].Missing)
+}
+
 func TestAMissingVesselIsNamedAndADegreeThatCannotBeReadIsNotSent(t *testing.T) {
 	fixture, chat := aiFixture(t, "deepcoro-jepa.vessel.lad", "deepcoro-jepa.dominance", "diseased_vessel_count")
 	element := func(id, concept, value, details string) string {
@@ -499,8 +511,7 @@ func TestAModelThatDoesNotAnswerOrAUseThatCannotBeLoggedLeavesTheFieldEmpty(t *t
 
 	// The chat backend's own states for a model that did not answer.
 	for reason, words := range map[string]string{"timeout": "The model did not answer in time. Try again, or write the field.",
-		"model_error": "AI writing is unavailable. Try again, or write the field.", "not_configured": "AI writing is not set up on this server.",
-		"not_written": "The text could not be written from the results. Write the field."} {
+		"model_error": "AI writing is unavailable. Try again, or write the field.", "not_configured": "AI writing is not set up on this server."} {
 		fixture, chat = aiFixture(t)
 		code := reason
 		chat.answer = func(FieldRequest) FieldAnswer {

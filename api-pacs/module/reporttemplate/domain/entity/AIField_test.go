@@ -400,6 +400,23 @@ func TestALetterOfAGradeOrAModeIsNotAnInitial(t *testing.T) {
 	require.False(t, aiHoldsIdentifier("Intervalle PR prolongé, CD moyenne sévère, IM modérée."))
 }
 
+// The same two lists are in the tests of the chat backend (test_template_ai_fields.py).
+func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *testing.T) {
+	for _, text := range []string{
+		"ddn 14 03 1954", "dob 03 14 1954", "DDN : 14 03 1954", "examen du 14 03 1954", "03/14/1954", "surname: tremblay", "prenom : jean", "Prénom : jean",
+		"Nom de famille : tremblay", "Patient(e) : jean tremblay", "M. de la roche", "M. wu", "J. Wu", "MM. tremblay", "mode M. tremblay", "J.  Tremblay",
+		"Mr. tremblay", "Ms tremblay", "Prof. tremblay", "mademoiselle tremblay", "Pr tremblay", "accession 40 213", "patient : 40417", "patient #40417", "ICM 40417",
+	} {
+		require.True(t, AIPromptRefused("Conclusion pour "+text), text)
+	}
+	for _, text := range []string{
+		"Pre PCI", "Pre TAVI", "Pre procedure", "Mobitz I. Sinus rhythm.", "Troponin I. Sinus rhythm.", "Troponine I. Rythme sinusal.", "Grade I. LVEF ~55 %",
+		"mode M. Sténose aortique", "Vmax 230 ms. Durée 12 s", "3 vaisseaux 80 90 100 %", "Patient 100 % paced", "MR: mild",
+	} {
+		require.False(t, aiHoldsIdentifier(text), text)
+	}
+}
+
 func TestTheSecondLookComparesNumbersAndSignsAsTheChatBackendDoes(t *testing.T) {
 	line := func(text string) AIFact { return AIFact{Phrase: Text{FR: text, EN: text}} }
 	sent := map[string]AIFact{"F1": line("FFR prédite de l'IVA : 0,80."), "F2": line("Vmax aortique inférieure à 2 m/s."), "F3": line("FEVG : ~55 %.")}

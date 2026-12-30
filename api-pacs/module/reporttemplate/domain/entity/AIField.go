@@ -6,19 +6,20 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
 
-// An AI field is a line of a report that summarizes facts of the exam in the words of the
-// chat model. A fact is a line a report element renders, whole, with the degrees behind it
-// for the coronary vessels. The chat backend (cardio-agent backend/src/template_fields)
-// computes from them what is true of the whole (number of diseased vessels, non-severe,
-// left main), gives both to the model with the author's request, and checks every
-// statement of the text the model writes. A text that fails twice is replaced by one
-// written by rule, and the answer says which it is. The field is filled on demand by
-// POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate, never by Render.
+// An AI field is a line of a report that summarizes facts of the exam as its author asks.
+// A fact is a line a report element renders, whole, with the degrees behind it for the
+// coronary vessels. The chat backend (cardio-agent backend/src/template_fields) computes
+// from them what is true of the whole (number of diseased vessels, non-severe, left main)
+// and gives both to its model with the author's request. The model returns a plan: which
+// statements, about which facts, in which order. Code writes every word. After two plans
+// that cannot be used the text is written by rule, and the answer says which it is. The
+// field is filled on demand by POST /v1/report-templates/{id}/ai-fields/{fieldId}/generate, never by Render.
 
 // Limits of AI fields.
 const (
@@ -57,23 +58,38 @@ var aiIdentifierPatterns = []*regexp.Regexp{
 	// A name after a title, in capitals or not, also glued to its full stop. "MR" is a
 	// regurgitation or a resonance, "dr" and "m" a part of an abbreviation: those only
 	// as a title is written.
-	regexp.MustCompile(`\b(?:(?i:mmes?|mlles?|mrs|miss|monsieur|messieurs|madame|mesdames|mademoiselle|docteure?s?|prof|professeure?s?)|[Dd]re?s?|DRE?S?|Pre?s?|Mr|Ms)\b(?:\. *| +)\p{L}[\p{L}'-]+`),
-	regexp.MustCompile(`(?i:\b(?:patient|patiente|nom|name))\s*:\s*\p{L}`),
+	regexp.MustCompile(`\b(?:(?i:mmes?|mlles?|mrs|miss|monsieur|messieurs|madame|mesdames|mademoiselle|docteure?s?|prof|professeure?s?)|[Dd]re?s?|DRE?S?|Prs?|Mr|Ms)\b(?:\. *| +)\p{L}[\p{L}'-]+`),
+	regexp.MustCompile(`\bMM\. *\p{L}[\p{L}'-]+`),
+	regexp.MustCompile(`(?i)\b(?:pr[ée]noms?|surnames?|(?:nom|name)s?(?: (?:de famille|de jeune fille|du patient|de la patiente|of (?:the )?patient))?|patiente?(?:\(e\))?)\s*[:=]\s*\p{L}`),
 	regexp.MustCompile(`(?i)\b\d{1,2}(?:er)? (?:janvier|février|fevrier|mars|avril|mai|juin|juillet|août|aout|septembre|octobre|novembre|décembre|decembre|january|february|march|april|may|june|july|august|september|october|november|december)\b`),
 	regexp.MustCompile(`(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december) \d{1,2}(?:st|nd|rd|th)?,? (?:19|20)\d{2}\b`),
-	regexp.MustCompile(`(?i)\b(?:dossier|mrn|nam|ramq|nas|sin|dob|ddn|accession|record|chart)\b[ #:n°o.]*\d{3,}`),
+	// A record number of any length, also in groups; a date in groups, day or month first.
+	regexp.MustCompile(`(?i)\b(?:dossier|mrn|nam|ramq|nas|nip|icm|sin|accession|record|chart)\b[ #:n°o.]*\d(?:[ -]?\d){2,}`),
+	regexp.MustCompile(`(?i)\bpatiente?(?:\(e\))?[ #:n°o.]*\d(?:[ -]?\d){3,}`),
+	regexp.MustCompile(`(?i)\b(?:dob|ddn)\b[ #:.]*\d{1,4}[-/. ]+\d`),
+	regexp.MustCompile(`\b(?:0?[1-9]|[12]\d|3[01])[-/. ]+(?:0?[1-9]|1[0-2])[-/. ]+(?:19|20)\d{2}\b`),
+	regexp.MustCompile(`\b(?:0?[1-9]|1[0-2])[-/. ]+(?:0?[1-9]|[12]\d|3[01])[-/. ]+(?:19|20)\d{2}\b`),
 }
 
-// An initial and a name, "J. Tremblay", also "M. tremblay". The letter of a class, a grade or a
-// mode that ends a sentence is none: "grade I. LVEF ~55 %", "mode M. Sténose aortique".
+// An initial and a name, "J. Tremblay", also "M. tremblay". The letter of a grade or a mode
+// that ends a sentence is none: "Mobitz I. Sinus rhythm", "mode M. Sténose aortique". The
+// chat backend has the same rules (outbound.py) and the same examples in its tests.
 var (
-	aiInitialName = regexp.MustCompile(`(?:(\p{L}+)[ .]+)?\b(?:\p{Lu}\. ?(\p{Lu}[\p{L}'-]{2,})|M\. *(\p{L}[\p{L}'-]{2,}))`)
-	aiLettered    = foldedWords("grade grades classe class type mode stade stage killip nyha onde wave groupe group vitamine vitamin niveau level catégorie category")
+	aiInitialName = regexp.MustCompile(`(?:(\p{L}+)[ .]+)?\b(\p{Lu}|m)\. *(\p{L}[\p{L}'-]+)`)
+	aiLettered    = foldedWords(`grade grades classe class type mode stade stage killip nyha onde wave groupe group vitamine vitamin niveau level catégorie category
+		mobitz troponin troponins troponine troponines apo`)
+	aiNoName = foldedWords("le la un il en du au et ou on si in is it of or no we")
 )
 
 func aiInitialAndName(text string) bool {
 	for _, found := range aiInitialName.FindAllStringSubmatch(text, -1) {
-		if !aiLettered[aiFoldedWord(found[1])] {
+		before, initial, name := found[1], found[2], []rune(found[3])
+		switch {
+		case unicode.IsLower(name[0]):
+			if initial == "M" || initial == "m" {
+				return true
+			}
+		case initial != "m" && !aiLettered[aiFoldedWord(before)] && (initial == "M" || !aiNoName[aiFoldedWord(found[3])]):
 			return true
 		}
 	}
