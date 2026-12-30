@@ -4171,7 +4171,7 @@
       "post": {
         "tags": ["inference"],
         "summary": "Get the main AI result of the studies of one page",
-        "description": "Off unless WORKLIST_HEADLINES_ENABLED is true (404). Read only; POST keeps the study UIDs out of the address. Callable by any authenticated tenant user. Same runs, study visibility and model access as latest-results (diagnostic phase). The sentences are written from the stored results by fixed rules, without a language model. A study the user may not read, or without a completed result, is absent. notRead names the studies the user may read that were not answered this time (time limit, no free slot, a failed read): ask for them again.",
+        "description": "Off unless WORKLIST_HEADLINES_ENABLED is true (404). Read only; POST keeps the study UIDs out of the address. Callable by any authenticated tenant user. Same runs, study visibility and model access as latest-results (diagnostic phase). The sentences are written from the stored results by fixed rules, without a language model. A study the user may not read, or without a completed result, is absent from studies. notRead is empty when everything was read; when something was not (time limit, no free slot, a failed read), it names every study asked for that is not in studies, whatever the reason.",
         "security": [{ "bearerAuth": [] }],
         "requestBody": {
           "required": true,
@@ -7772,7 +7772,7 @@
               "notRead": {
                 "type": "array",
                 "items": { "type": "string" },
-                "description": "Studies the user may read that were not answered this time. Empty when all were read."
+                "description": "Empty when everything was read. Otherwise every study asked for that is not in studies, in the order asked: not read this time, without a result, unknown or not readable by the user, without telling which."
               }
             }
           }

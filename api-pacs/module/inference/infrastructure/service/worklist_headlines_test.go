@@ -216,7 +216,7 @@ func TestWorklistHeadlinesOfAPrivateUploadAndOfAnotherTenant(t *testing.T) {
 	seen := headlinesOf(t, service, as("user-b", iamEntity.UserRole), "tenant-a", upload, open)
 	require.Len(t, seen, 1)
 	require.Contains(t, seen, open)
-	require.Equal(t, []string{open}, backend.asked) // the other upload is not even read
+	require.ElementsMatch(t, []string{upload, open}, backend.asked) // asked as any study, and its answer is dropped
 	require.Equal(t, []string{open}, backend.elements)
 
 	require.Empty(t, headlinesOf(t, service, as("user-c", iamEntity.UserRole), "tenant-b", upload, open))
@@ -413,53 +413,71 @@ func TestWorklistHeadlinesAreBoundedAndLogNoIdentifier(t *testing.T) {
 	require.NotContains(t, logged.String(), headlineRoot)
 }
 
-// notRead names no study that the user may not see, and none without a result.
-func TestWorklistHeadlinesNameTheStudiesNotRead(t *testing.T) {
-	upload, failing, open, empty, wrong := headlineStudy(1), headlineStudy(2), headlineStudy(3), headlineStudy(4), headlineStudy(5)
-	studies := []string{wrong, upload, failing, open, empty}
-	service, backend := newHeadlineService(t, map[string]string{upload: "severe", failing: "severe", open: "severe", wrong: "severe"})
+// When something was not read, notRead is every study without an entry: a private upload, a
+// study that does not exist, one without a result and one that failed look the same.
+func TestWorklistHeadlinesTellNothingOfTheStudiesNotRead(t *testing.T) {
+	upload, failing, open, unknown, empty, wrong := headlineStudy(1), headlineStudy(2), headlineStudy(3), headlineStudy(4), headlineStudy(5), headlineStudy(6)
+	service, backend := newHeadlineService(t, map[string]string{upload: "severe", failing: "severe", open: "severe", empty: "severe", wrong: "severe"})
 	service.ResultVisibility = &orthancRepository.UploadResultVisibility{Uploads: headlineUploads{{TenantID: "tenant-a", StudyInstanceUID: upload, UploadedByUserID: "user-a"}}}
-	backend.err = map[string]error{upload: errors.New("refused"), failing: errors.New("refused")}
+	backend.latest = func(study string, results []serviceTypes.StudyServiceLatestResult) []serviceTypes.StudyServiceLatestResult {
+		if study == empty {
+			return nil
+		}
+		return results
+	}
+	refused := errors.New("refused")
+	ask := func(user string, studies ...string) serviceTypes.WorklistHeadlines {
+		ctx := accessctx.WithAccess(context.WithValue(context.Background(), iamTypes.UserIDCtx, user), accessEntity.ForRole(iamEntity.UserRole, nil))
+		answer, err := service.GetWorklistHeadlines(ctx, serviceTypes.GetWorklistHeadlines{TenantID: "tenant-a", StudyInstanceUIDs: studies})
+		require.NoError(t, err)
+		require.NotNil(t, answer.NotRead)
+		return answer
+	}
+
+	// Everything was read: nothing is named.
+	require.Empty(t, ask("user-b", empty, upload, unknown, open).NotRead)
+	// One failed: all of those without an entry, in the order asked.
+	backend.err = map[string]error{failing: refused}
+	answer := ask("user-b", empty, upload, failing, open, unknown)
+	require.Len(t, answer.Studies, 1)
+	require.Equal(t, []string{empty, upload, failing, unknown}, answer.NotRead)
+	require.Equal(t, []string{empty, failing, unknown}, ask("user-a", empty, upload, failing, open, unknown).NotRead) // the uploader has the result
+	// The answer of another study is a failed read.
 	backend.resolved = func(study, answer string) string {
 		if study == wrong {
 			return `{}`
 		}
 		return answer
 	}
-	ask := func(user string) serviceTypes.WorklistHeadlines {
-		ctx := accessctx.WithAccess(context.WithValue(context.Background(), iamTypes.UserIDCtx, user), accessEntity.ForRole(iamEntity.UserRole, nil))
-		answer, err := service.GetWorklistHeadlines(ctx, serviceTypes.GetWorklistHeadlines{TenantID: "tenant-a", StudyInstanceUIDs: studies})
-		require.NoError(t, err)
-		return answer
-	}
-	require.Equal(t, []string{wrong, upload, failing}, ask("user-a").NotRead)
-	other := ask("user-b")
-	require.Equal(t, []string{wrong, failing}, other.NotRead)
-	require.Len(t, other.Studies, 1)
+	require.Equal(t, []string{wrong}, ask("user-b", wrong, open).NotRead)
 
-	// The time runs out, or every slot is taken, before the upload of the other user is looked at.
+	// Asked alone, with study-service failing or slow: the private upload and a study that
+	// does not exist give the same answer, after the same time and the same calls.
 	for name, prepare := range map[string]func(){
-		"time": func() { backend.wait = time.Minute },
-		"slot": func() {
-			backend.wait = 0
+		"answers": func() { backend.err, backend.wait = nil, time.Second },
+		"fails": func() {
+			backend.err, backend.wait = map[string]error{upload: refused, unknown: refused}, time.Second
+		},
+		"too slow": func() { backend.err, backend.wait = nil, time.Minute },
+		"no slot": func() {
+			backend.err, backend.wait = nil, 0
 			worklistHeadlineSlot = make(chan struct{})
 		},
 	} {
 		slots := worklistHeadlineSlot
 		synctest.Test(t, func(t *testing.T) {
 			prepare()
-			answer := ask("user-b")
-			require.Empty(t, answer.Studies, name)
-			require.Equal(t, []string{wrong, failing, open, empty}, answer.NotRead, name)
+			seen := map[string]string{}
+			for _, study := range []string{upload, unknown} {
+				backend.asked, backend.elements = nil, nil
+				start := time.Now()
+				answer := ask("user-b", study)
+				require.Empty(t, answer.Studies, name)
+				require.Equal(t, name != "answers", len(answer.NotRead) == 1, name)
+				seen[study] = fmt.Sprint(len(answer.NotRead), time.Since(start), len(backend.asked), len(backend.elements))
+			}
+			require.Equal(t, seen[unknown], seen[upload], name)
 		})
 		worklistHeadlineSlot = slots
 	}
-
-	// Who may see them cannot be read: none is named.
-	backend.wait = 0
-	service.ResultVisibility = brokenVisibility{}
-	answer := ask("user-a")
-	require.Empty(t, answer.Studies)
-	require.NotNil(t, answer.NotRead)
-	require.Empty(t, answer.NotRead)
 }
