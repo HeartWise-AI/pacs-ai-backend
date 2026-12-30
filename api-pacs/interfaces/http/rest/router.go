@@ -35,6 +35,7 @@ import (
 	"api-pacs/interfaces/http/rest/middlewares/requestbody"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	accessEntity "api-pacs/module/access/domain/entity"
+	inferenceServiceTypes "api-pacs/module/inference/infrastructure/service/types"
 	orchestratorEntity "api-pacs/module/orchestrator/domain/entity"
 	orchestratorREST "api-pacs/module/orchestrator/interfaces/http/rest"
 	reportTemplateEntity "api-pacs/module/reporttemplate/domain/entity"
@@ -54,6 +55,7 @@ type router struct {
 
 type inferenceWorklistHandlers struct {
 	getStatuses        http.HandlerFunc
+	getHeadlines       http.HandlerFunc
 	streamEvents       http.HandlerFunc
 	getRunHistory      http.HandlerFunc
 	getRunDetail       http.HandlerFunc
@@ -200,6 +202,11 @@ func mountInferenceWorklistRoutes(
 		r.Use(authenticate)
 		r.Use(acceptPolicy)
 		r.Get("/worklist/status", handlers.getStatuses)
+		if inferenceServiceTypes.WorklistHeadlinesEnabled() {
+			// Main result of each study (WORKLIST_HEADLINES_ENABLED): off, the route answers 404.
+			// A read: POST keeps the study UIDs out of the address and of the access logs.
+			r.Post("/worklist/headlines", handlers.getHeadlines)
+		}
 		r.Get("/worklist/events", handlers.streamEvents)
 		r.Get("/worklist/studies/{studyInstanceUID}/runs", handlers.getRunHistory)
 		r.Get("/processing/runs/{runId}", handlers.getRunDetail)
@@ -598,6 +605,7 @@ func (router *router) InitRouter() *chi.Mux {
 					iamMiddleware.RequireAllModels,
 					inferenceWorklistHandlers{
 						getStatuses:        inferenceQueryController.GetWorklistStudyStatuses,
+						getHeadlines:       inferenceQueryController.GetWorklistHeadlines,
 						streamEvents:       inferenceQueryController.StreamWorklistEvents,
 						getRunHistory:      inferenceQueryController.GetStudyProcessingRunHistory,
 						getRunDetail:       inferenceQueryController.GetProcessingRunDetail,

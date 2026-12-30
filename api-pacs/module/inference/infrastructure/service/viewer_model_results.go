@@ -263,6 +263,14 @@ func (directory viewerModelDirectory) matchName(modelName, modelVersion string, 
 // GetStudyLatestModelResults proxies study-service latest results and joins
 // tenant registrations, processing runs, and report capability.
 func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Context, data types.GetStudyLatestModelResults) (types.StudyLatestModelResults, error) {
+	return service.studyLatestModelResults(ctx, data, func(tenantID string) viewerModelDirectory {
+		return service.loadViewerModelDirectory(ctx, tenantID)
+	})
+}
+
+// studyLatestModelResults is GetStudyLatestModelResults with the model
+// directory of the caller: a request for many studies loads it once.
+func (service *InferenceQueryService) studyLatestModelResults(ctx context.Context, data types.GetStudyLatestModelResults, loadDirectory func(tenantID string) viewerModelDirectory) (types.StudyLatestModelResults, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
 	studyInstanceUID := strings.TrimSpace(data.StudyInstanceUID)
 	if tenantID == "" || studyInstanceUID == "" || len(studyInstanceUID) > maximumViewerStudyUIDLength {
@@ -308,7 +316,7 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 
-	directory := service.loadViewerModelDirectory(ctx, tenantID)
+	directory := loadDirectory(tenantID)
 	runs := map[string]*entity.InferenceIngestionProcessingRun{}
 	runExecutions := map[string][]entity.InferenceIngestionProcessingJob{}
 

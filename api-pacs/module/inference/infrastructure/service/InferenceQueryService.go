@@ -60,6 +60,9 @@ type InferenceQueryService struct {
 	// and uploads.view_all). The study result routes and the upstream inputs
 	// check it; nil disables the check.
 	ResultVisibility StudyResultVisibility
+	// ReportElements reads what study-service words of the stored results of a
+	// study: the main results of the study list. Nil answers it unavailable.
+	ReportElements StudyReportElements
 	// ReportRenderTimeout bounds one render call (default 60s).
 	ReportRenderTimeout time.Duration
 	// ReportMaxBytes caps the render response body (default 32 MiB).
