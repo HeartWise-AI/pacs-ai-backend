@@ -98,7 +98,16 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	// or with images missing), that can be compared with it, and the model
 	// is known to have a rule for such an exam. That is known without
 	// waking its container: a run that is refused starts nothing.
-	if examErr != nil && (!partialExamEnabled() || len(seriesInstanceUIDs) > 0 ||
+	// An angiogram that is still growing runs on its stored videos for any
+	// other model (growing_exam.go).
+	growing := mayRunOnGrowingExam(examErr, seriesInstanceUIDs, strings.TrimSpace(data.Modality)) &&
+		!(partialExamEnabled() && service.modelMayRunOnAPartialExam(ctx, model.ContainerID, deployedModelVersion(model)))
+	if growing { // nothing to read: the model's container is not woken
+		if err := service.requireStoredVideos(ctx, tenantID, studyInstanceUID, 1); err != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(err)
+		}
+	}
+	if examErr != nil && !growing && (!partialExamEnabled() || len(seriesInstanceUIDs) > 0 ||
 		(examErr.Error() != apiError.StudyStillBeingRetrieved && examErr.Error() != apiError.StudyNotCompleteLocally) ||
 		!service.modelMayRunOnAPartialExam(ctx, model.ContainerID, deployedModelVersion(model))) {
 		return types.CreateViewerModelRunResult{}, examErr
@@ -123,7 +132,27 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	var partialCounts modelSeries
 	// The last image landed between the two looks at the exam: complete.
 	examNowComplete := false
-	if examErr != nil {
+	if growing && partialExamEnabled() && service.modelMayRunOnAPartialExam(ctx, model.ContainerID, deployedModelVersion(model)) {
+		growing = false // awake now, the model says it has a rule of its own
+	}
+	if growing {
+		modality, modalityErr := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
+		if modalityErr != nil {
+			return types.CreateViewerModelRunResult{}, modalityErr
+		}
+		if modality != growingExamModality {
+			return types.CreateViewerModelRunResult{}, examErr
+		}
+		if err := service.requireStoredVideos(ctx, tenantID, studyInstanceUID, modelInfo.DicomUploadMin); err != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(err)
+		}
+		partial, counts, partialErr := service.growingPartialExam(ctx, tenantID, studyInstanceUID, modelInfo.DicomUploadMin)
+		if partialErr != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(partialErr)
+		}
+		partialExam, partialCounts = partial, counts
+	}
+	if examErr != nil && !growing {
 		// The one modality the run is for: series of another modality
 		// the model also takes are neither counted nor sent.
 		modality, modalityErr := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
