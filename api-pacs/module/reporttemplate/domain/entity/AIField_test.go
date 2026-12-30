@@ -414,6 +414,7 @@ func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *
 		"Dr Ross", "docteur simpson", "ICM40417", "MRN40213", "mrn 402", "MRN: M40213", "MRN M402", "dossier A-40213", "dossier A-402", "dossier du patient 402",
 		"patient 4041", "DOB14/03/54", "D.O.B. 14/03/54", "40417",
 		"J. de la roche", "Par J. de la roche", "Roy, J. de la roche", "J.-P. de la roche", "J. la roche", "conclusion : j. de la roche", "J. Ross", "J. Léger",
+		"I. Tremblay", "pour I Tremblay", "I. de la roche",
 	} {
 		require.True(t, AIPromptRefused("Conclusion pour "+text), text)
 		for _, written := range []string{text, "Conclusion pour " + text, "FEVG ~35 % (" + text + ")"} {
@@ -431,8 +432,11 @@ func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *
 		"Stanford B. LVEF ~55%", "Rentrop I. FEVG ~55 %", "Rapport E/A. FEVG : ~55 %.", "Mitral regurgitation: I. LVEF ~55%", "do not miss left main disease",
 		"Model may miss occlusions.", "mRS score", "E. coli", "SYNTAX 22-32", "record the LVEF", "the patient's LVEF", "Résumé de l'état des vaisseaux", "sténose de D1 et d'OM1",
 		"Grade I. La FEVG est de ~55 %.", "NYHA I. Le ventricule est normal.", "p. ex. la FEVG", "S'il n'y a pas de lésion, l'écrire.", "Don't repeat the lesions.",
+		"I want a short summary.", "I need the vessels first.", "Summarize Grade I dysfunction.", "Include NYHA I dyspnea.", "Killip I shock.", "I'm summarizing the vessels.",
+		"I'd like one sentence.", "Summarize findings, e.g. dyskinesia.", "One line, i.e. telegraphic.",
 	} {
 		require.False(t, aiHoldsIdentifier(text, true), text)
+		require.False(t, aiHoldsIdentifier(text, false), text)
 		_, named := aiNameAfterFor(text)
 		require.False(t, named, text)
 	}
@@ -458,7 +462,9 @@ func TestAnIdentifierInGroupsOrInLowerCaseIsFoundAndTheWordsOfARequestAreNot(t *
 	for _, text := range []string{"One sentence for the surgeon", "Conclusion for the referring physician.", "Parle seulement de l'IVA, pour l'infirmière de la salle.",
 		"Résume la maladie coronarienne en une phrase : vaisseaux atteints, sévérité, tronc commun.", "Two short sentences a resident can read out loud.",
 		"Résumer les dépistages de l'ECG en une phrase, les résultats anormaux d'abord.", "Conclusion pour le médecin traitant, sans pourcentage.",
-		"Degree of each lesion, worst first.", "Liste de chaque vaisseau atteint, puis la FEVG."} {
+		"Degree of each lesion, worst first.", "Liste de chaque vaisseau atteint, puis la FEVG.",
+		"I want a short summary.", "Summarize Grade I dysfunction.", "Include NYHA I dyspnea.", "I'm summarizing the vessels.", "Summarize findings, e.g. dyskinesia.",
+		"One line, i.e. telegraphic."} {
 		require.False(t, AIPromptRefused(text), text)
 	}
 }

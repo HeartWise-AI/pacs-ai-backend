@@ -54,7 +54,8 @@ var (
 	aiToken        = regexp.MustCompile(`([\p{L}\d]+)(\.?)|([^\p{L}\d\s.'-])`)
 	aiPatientE     = regexp.MustCompile(`(?i)patient\(e\)`)
 	aiNumberSign   = regexp.MustCompile(`(?i)\bn[°º]`)
-	aiPossessive   = regexp.MustCompile(`(?i)([\p{L}\d])'(?:s|t|re|ll|ve)\b`)
+	aiPossessive   = regexp.MustCompile(`(?i)([\p{L}\d])'(?:s|t|re|ll|ve|m|d)\b`)
+	aiSuchAs       = regexp.MustCompile(`\b(?:e\.g|i\.e)\.`)
 	aiOtherElision = regexp.MustCompile(`(?i)\b(?:[cjmnst]|qu)'`)
 	aiElision      = regexp.MustCompile(`(?i)\b([ld])'`)
 )
@@ -100,6 +101,7 @@ func aiWords(text string) []aiWord {
 		return r
 	}, norm.NFD.String(aiPlain(text)))
 	text = aiNumberSign.ReplaceAllString(aiPatientE.ReplaceAllString(text, "patiente"), "no ")
+	text = aiSuchAs.ReplaceAllString(text, " ")
 	// "l'état" is "le état", "d'OM1" is "de OM1"; "the patient's" is "the patient".
 	text = aiElision.ReplaceAllString(aiOtherElision.ReplaceAllString(aiPossessive.ReplaceAllString(text, "$1"), " "), "${1}e ")
 	words := []aiWord{}
@@ -153,11 +155,13 @@ func aiNamed(words []aiWord, typed bool) (named bool, bare string) {
 }
 
 // aiAfterInitial finds an initial, wherever it stands, then a particle or a word that is not of a report: "J. de la roche",
-// "J.-P. tremblay". In a result, not the letter of a grade, a lead or a mode. Bare: also without its full stop.
-func aiAfterInitial(words []aiWord, typed, bare bool) (string, bool) {
+// "J.-P. tremblay". Not the letter of a grade, a lead or a mode. Bare: also without its full stop.
+func aiAfterInitial(words []aiWord, bare bool) (string, bool) {
 	for at, one := range words {
 		// Not the letter of a unit or a ratio: "34 ng/L. Lire", "E/A. LVEF".
-		if !one.initial() || !one.dotted && (!bare || one.word == "a" || one.word == "y") || !typed && at > 0 && aiLettered[words[at-1].word] || at > 0 && strings.ContainsAny(lastOf(words[at-1].word), "0123456789/°") {
+		// Nor "I want", "Grade I dysfunction".
+		if !one.initial() || !one.dotted && (!bare || strings.Contains("aiy", one.word)) ||
+			at > 0 && (aiLettered[words[at-1].word] || strings.ContainsAny(lastOf(words[at-1].word), "0123456789/°")) {
 			continue
 		}
 		after := at + 1
@@ -191,7 +195,7 @@ func aiNameAfterFor(text string) (string, bool) {
 	if _, bare := aiNamed(words, true); bare != "" {
 		return bare, true
 	}
-	return aiAfterInitial(words, true, true)
+	return aiAfterInitial(words, true)
 }
 
 // aiNumbered finds a number of five digits or more, or the name of a record or a date of birth, then a word with a
@@ -240,7 +244,7 @@ func aiShortDecimals(text string) string {
 func aiHoldsIdentifier(text string, typed bool) bool {
 	text = aiShortDecimals(aiPlain(text))
 	words := aiWords(text)
-	_, initialled := aiAfterInitial(words, typed, false)
+	_, initialled := aiAfterInitial(words, false)
 	// "D.O.B." is the name of a record as "DOB" is.
 	records := aiWords(aiDottedLetters.ReplaceAllStringFunc(text, func(found string) string { return strings.ReplaceAll(found, ".", "") + " " }))
 	if named, _ := aiNamed(words, typed); named || initialled || aiNumbered(records) || aiInitialAndName(text) {
