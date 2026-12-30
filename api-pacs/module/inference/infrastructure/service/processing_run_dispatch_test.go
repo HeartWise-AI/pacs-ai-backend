@@ -990,6 +990,7 @@ func TestSkippedDispatchRefundsQuotaOnlyWhenNothingWasDispatched(t *testing.T) {
 				entity.InferenceIngestionCandidate{ID: "candidate-1", TenantID: "tenant-a"},
 				entity.InferenceIngestionJob{ModelName: "model-one"},
 				serviceTypes.DispatchStudyRequest{ProcessingRunID: &processingRunID, Modality: "angiogram"},
+				entity.InferenceIngestionProcessingJobSkipReasonNoUsableDICOM,
 				noSeriesForModalitySkipMessage("angiogram"),
 			)
 

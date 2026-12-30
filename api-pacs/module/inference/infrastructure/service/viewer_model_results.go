@@ -712,6 +712,11 @@ func (service *InferenceQueryService) renderStoredResultIn(ctx context.Context, 
 	if entry == nil || (entry.info != nil && strings.TrimSpace(entry.info.ModelName) != "" && !sameModelName(entry.info.ModelName, modelName)) {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
+	// A retired model still renders its stored results while its container
+	// runs, and is never started for it: the stored values are shown.
+	if !entry.running && modelIsRetired(modelName) {
+		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
+	}
 	endUse, ok := service.beginModelUse(strings.TrimSpace(entry.model.ContainerID))
 	defer endUse()
 	if !ok {

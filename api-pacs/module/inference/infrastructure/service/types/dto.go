@@ -512,6 +512,10 @@ type GetInferenceAvailableModelResult struct {
 	State string
 	// Power is the model's power state, one of the five entity.ModelPowers.
 	Power entity.ModelPower
+	// Retired is set only when retired models are asked for: the model is there
+	// for its stored results and takes no run. ReplacedBy is the model to use.
+	Retired    bool
+	ReplacedBy string
 }
 
 type GetInferenceIngestionCandidates struct {

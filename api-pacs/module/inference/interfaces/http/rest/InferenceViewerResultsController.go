@@ -232,6 +232,9 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		Origin:             origin,
 	})
 	if err != nil {
+		if writeModelRetiredError(w, err) {
+			return
+		}
 		if writeInferenceQuotaError(w, err) {
 			return
 		}

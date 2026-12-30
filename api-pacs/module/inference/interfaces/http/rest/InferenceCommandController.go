@@ -371,6 +371,9 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		AllowModel:         allowModel,
 	})
 	if err != nil {
+		if writeModelRetiredError(w, err) {
+			return
+		}
 		if writeInferenceManagerError(w, err) {
 			return
 		}

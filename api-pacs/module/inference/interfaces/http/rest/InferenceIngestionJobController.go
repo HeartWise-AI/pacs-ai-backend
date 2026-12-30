@@ -167,6 +167,9 @@ func (controller *InferenceCommandController) ReprocessStudy(w http.ResponseWrit
 		UserID:           &userID,
 	})
 	if err != nil {
+		if writeModelRetiredError(w, err) {
+			return
+		}
 		if writeInferenceQuotaError(w, err) {
 			return
 		}
@@ -330,6 +333,10 @@ func bulkReprocessErrorPresentation(err error) (string, string, int64) {
 			retryAfterSeconds = limitError.ResetAfterSeconds
 		}
 		return limitError.ErrorCode, message, retryAfterSeconds
+	}
+
+	if retired, ok := inferenceService.AsModelRetired(err); ok {
+		return apiError.ModelRetired, retired.Message(), 0
 	}
 
 	// The request context is used on purpose: if the client disconnects, the

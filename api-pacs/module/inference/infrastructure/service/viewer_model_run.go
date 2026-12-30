@@ -65,6 +65,9 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
 	}
+	if err := service.refuseRetiredRegistration(ctx, model); err != nil {
+		return types.CreateViewerModelRunResult{}, err
+	}
 	// The run holds the container from here until its execution is stored, which
 	// holds it from then on. A model that auto-sleep is stopping, or whose wake
 	// failed, takes no new run: the readiness check would start it again without
@@ -123,6 +126,9 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 		return types.CreateViewerModelRunResult{}, err
 	}
 	modelName := strings.TrimSpace(modelInfo.ModelName)
+	if retired := RetiredModel(modelName); retired != nil { // not known before its container answered
+		return types.CreateViewerModelRunResult{}, retired
+	}
 	modelVersion := strings.TrimSpace(modelInfo.Version)
 	if deployment := currentIngestionDeployment(model); deployment != nil && strings.TrimSpace(deployment.ModelVersion) != "" {
 		modelVersion = strings.TrimSpace(deployment.ModelVersion)

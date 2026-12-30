@@ -434,6 +434,7 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 	expected := make([]repositoryTypes.CreateInferenceIngestionProcessingExecution, 0, len(candidates))
 	dispatchTargets := make([]processingRunDispatchTarget, 0, len(candidates))
 	seen := make(map[string]struct{}, len(candidates))
+	var retired *ModelRetiredError
 	for _, candidate := range candidates {
 		if candidate.Status == entity.InferenceIngestionCandidateStatusDisappeared {
 			continue
@@ -465,6 +466,10 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 		if modelName == "" {
 			return types.CreateStudyProcessingRunResult{}, errors.New(apiError.DatabaseError)
 		}
+		if refusal := RetiredModel(modelName); refusal != nil {
+			retired = refusal // the run is made of the exam's other models
+			continue
+		}
 		key := candidate.ID + "\x00" + modelName
 		if _, exists := seen[key]; exists {
 			continue
@@ -493,6 +498,9 @@ func (service *InferenceCommandService) createStudyProcessingRun(ctx context.Con
 		})
 	}
 	if len(expected) == 0 {
+		if retired != nil {
+			return types.CreateStudyProcessingRunResult{}, retired
+		}
 		return types.CreateStudyProcessingRunResult{}, errors.New(apiError.MissingRecord)
 	}
 
@@ -2097,6 +2105,14 @@ func (service *InferenceCommandService) reconcileProcessingRun(
 				continue
 			}
 			if strings.TrimSpace(trimmedPointerValue(target.StudyServiceJobID)) == "" {
+				if modelIsRetired(target.ModelName) {
+					closed, closeErr := service.closeRetiredExecution(ctx, run, target, now)
+					if closeErr != nil {
+						return true, repaired, closeErr
+					}
+					repaired = repaired || closed
+					continue
+				}
 				if examCompleteGateEnabled() && !run.IsPartialExam() && service.candidateWaitsForItsExam(ctx, run, candidate) {
 					// Its exam is being retrieved, or waited for until it is
 					// complete. The retrieval worker ends that wait itself,
@@ -2877,6 +2893,9 @@ func (service *InferenceCommandService) persistCandidateRetrievalResult(ctx cont
 	retrievalState := stringPointer(string(retrievalResult.Outcome))
 	switch retrievalResult.Outcome {
 	case candidateRetrievalOutcomeLocal, candidateRetrievalOutcomeSuccess:
+		if modelIsRetired(job.ModelName) {
+			return service.settleRetiredCandidate(job, candidate, retrievalResult)
+		}
 		if examCompleteGateEnabled() {
 			return service.startCompleteCandidate(ctx, job, candidate, retrievalResult)
 		}
@@ -3156,6 +3175,9 @@ func (service *InferenceCommandService) recordManualRetrievalFailure(
 	candidate entity.InferenceIngestionCandidate,
 	retrievalErr error,
 ) {
+	if modelIsRetired(job.ModelName) {
+		return // no run waits for it
+	}
 	run, err := service.InferenceProcessingRunRepositoryInterface.SelectActiveProcessingRun(
 		ctx, strings.TrimSpace(candidate.TenantID), strings.TrimSpace(candidate.StudyInstanceUID),
 	)
@@ -3273,6 +3295,16 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 		return err
 	}
 	if !shouldDispatch {
+		return errExecutionNoLongerPending
+	}
+	if modelIsRetired(job.ModelName) {
+		// The last gate of every dispatch, before the container is started:
+		// a run planned before the model was retired. Closed here, or by the
+		// reconciliation when it cannot be; never a failure.
+		service.recordSkippedProcessingDispatch(ctx, candidate, job, types.DispatchStudyRequest{
+			ProcessingRunID: nonEmptyStringPointer(strings.TrimSpace(processingRunID)),
+			Modality:        canonicalStudyServiceModality(job.DICOMModality),
+		}, entity.InferenceIngestionProcessingJobSkipReasonModelDisabled, retiredModelSkipMessage)
 		return errExecutionNoLongerPending
 	}
 
@@ -3463,7 +3495,8 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 		httpErr := &DispatchStudyHTTPError{}
 		if errors.As(dispatchErr, &httpErr) {
 			if isNoSeriesForModalityDispatchError(*httpErr) &&
-				service.recordSkippedProcessingDispatch(ctx, candidate, job, dispatchRequest, noSeriesForModalitySkipMessage(dispatchRequest.Modality)) {
+				service.recordSkippedProcessingDispatch(ctx, candidate, job, dispatchRequest,
+					entity.InferenceIngestionProcessingJobSkipReasonNoUsableDICOM, noSeriesForModalitySkipMessage(dispatchRequest.Modality)) {
 				// The study holds no series the model can read (for example
 				// only a secondary capture): nothing failed and nothing is
 				// left to retry, so the execution is skipped, not failed.
@@ -3816,7 +3849,7 @@ func noSeriesForModalitySkipMessage(modality string) string {
 }
 
 // recordSkippedProcessingDispatch ends a still-pending execution of a
-// processing run as skipped (NO_USABLE_DICOM) with message. It returns false,
+// processing run as skipped, with code and message. It returns false,
 // leaving everything as it was, when the dispatch has no processing run or the
 // execution cannot be skipped; the caller then records the failure as before.
 func (service *InferenceCommandService) recordSkippedProcessingDispatch(
@@ -3824,6 +3857,7 @@ func (service *InferenceCommandService) recordSkippedProcessingDispatch(
 	candidate entity.InferenceIngestionCandidate,
 	job entity.InferenceIngestionJob,
 	dispatchRequest types.DispatchStudyRequest,
+	code entity.InferenceIngestionProcessingJobSkipReasonCode,
 	message string,
 ) bool {
 	processingRunID := trimmedPointerValue(dispatchRequest.ProcessingRunID)
@@ -3849,7 +3883,7 @@ func (service *InferenceCommandService) recordSkippedProcessingDispatch(
 			ModelVersion:    nonEmptyStringPointer(strings.TrimSpace(job.ModelVersion)),
 			Modality:        nonEmptyStringPointer(strings.TrimSpace(dispatchRequest.Modality)),
 			SkipReason: &entity.InferenceIngestionProcessingJobSkipReason{
-				Code:    entity.InferenceIngestionProcessingJobSkipReasonNoUsableDICOM,
+				Code:    code,
 				Message: nonEmptyStringPointer(message),
 			},
 			CompletedAt:                    &completedAt,
@@ -4494,6 +4528,9 @@ func (service *InferenceCommandService) PredictInferenceModel(ctx context.Contex
 	// TODO: remove this
 	predictionStartTime := time.Now()
 
+	if err := service.refuseRetiredContainer(ctx, tenantID, containerID); err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
+	}
 	endUse, err := service.beginModelUse(containerID)
 	if err != nil {
 		return dockerInferenceTypes.PredictResponse{}, err

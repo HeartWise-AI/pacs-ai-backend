@@ -395,6 +395,9 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 		return
 	}
 	inferenceAvailableModels = filterAvailableModels(access, inferenceAvailableModels)
+	// A retired model (RETIRED_MODELS) is not offered. includeRetired=true (a
+	// viewer that knows the flag) lists it, marked, for its stored results.
+	inferenceAvailableModels = markRetiredModels(inferenceAvailableModels, r.URL.Query().Get("includeRetired") == "true")
 
 	inferenceAvailableModelsResponse := []types.GetInferenceAvailableModelResponse{}
 	for _, inferenceAvailableModel := range inferenceAvailableModels {
@@ -423,6 +426,8 @@ func (controller *InferenceQueryController) GetInferenceAvailableModels(w http.R
 			OutputMode:                    inferenceAvailableModel.OutputMode,
 			State:                         inferenceAvailableModel.State,
 			Power:                         inferenceAvailableModel.Power,
+			Retired:                       inferenceAvailableModel.Retired,
+			ReplacedBy:                    inferenceAvailableModel.ReplacedBy,
 		})
 	}
 
