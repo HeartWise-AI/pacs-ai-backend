@@ -186,7 +186,7 @@ func TestWorklistHeadlineSaysWhichSideWasRead(t *testing.T) {
 		"sides_not_checked":            {"", "none", 1},
 		"sides_not_checked_lesion":     {"Sténose sévère de l'IVA proximale (~80 %)", "abnormal", 0},
 		"right_not_imaged_lesion_left": {"Sténose sévère de l'IVA proximale (~80 %)", "abnormal", 0},
-		"panecho_quiet":                {"FEVG ~58 %, pas d'anomalie détectée", "none", 0},
+		"panecho_quiet":                {"FEVG ~58 %", "none", 0},
 	} {
 		service, backend := newHeadlineService(t, map[string]string{headlineStudy(1): name})
 		headline := headlinesOf(t, service, context.Background(), "tenant-a", headlineStudy(1))[headlineStudy(1)]

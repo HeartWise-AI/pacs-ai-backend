@@ -7725,7 +7725,7 @@
           "headline": {
             "allOf": [{ "$ref": "#/components/schemas/WorklistHeadlineText" }],
             "nullable": true,
-            "description": "Null when nothing certain can be said; never a normal result then. An echocardiogram without a finding has a headline of level none: it does not exclude one."
+            "description": "Null when nothing certain can be said; never a normal result then. The headline of an echocardiogram without a finding is its LVEF alone, of level none, the measured one before the estimate."
           },
           "level": { "type": "string", "enum": ["abnormal", "normal", "none"] },
           "provisional": {

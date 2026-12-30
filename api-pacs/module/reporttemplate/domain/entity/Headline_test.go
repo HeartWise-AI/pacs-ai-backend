@@ -49,7 +49,7 @@ func written(headline Headline) (fr, en string) {
 
 func TestHeadlineOfAnExam(t *testing.T) {
 	const jepa, noStenosisFR, noStenosisEN = "DeepCORO-JEPA", "Pas de sténose significative", "No significant stenosis"
-	const quietFR, quietEN = "FEVG ~58 %, pas d'anomalie détectée", "LVEF ~58%, no abnormality detected"
+	const quietFR, quietEN = "FEVG ~58 %", "LVEF ~58%"
 	const lowAreaFR = "Valve aortique, mesures discordantes : surface valvulaire sous 1,0 cm² sans vitesse ni gradient de sténose sévère"
 	const lowAreaEN = "Aortic valve, discordant measurements: valve area under 1.0 cm² without a velocity or gradient of severe stenosis"
 	exams := readHeadlineExams(t)
@@ -108,17 +108,21 @@ func TestHeadlineOfAnExam(t *testing.T) {
 		"cathef_only": {level: LevelNone},
 		"rv_normal":   {level: LevelNone},
 		"syntax_low":  {level: LevelNone},
-		// Echo: "does not exclude one", so the level is none.
-		"panecho_quiet":        {LevelNone, "PanEcho", quietFR, quietEN},
-		"panecho_old_quiet":    {LevelNone, "PanEcho", quietFR, quietEN},
-		"echoalign_quiet":      {LevelNone, "EchoAlign", quietFR, quietEN},
-		"echo_both_quiet":      {LevelNone, "PanEcho", quietFR, quietEN},
-		"panecho_sample":       {LevelAbnormal, "PanEcho", "Insuffisance mitrale modérée ou sévère", "Moderate or severe mitral regurgitation"},
-		"echoalign_sample":     {LevelAbnormal, "EchoAlign", "Insuffisance mitrale modérée", "Moderate mitral regurgitation"},
-		"echo_one_finding":     {LevelAbnormal, "EchoAlign", "Insuffisance mitrale modérée", "Moderate mitral regurgitation"},
-		"echo_one_unreadable":  {level: LevelNone},
-		"echo_sr":              {LevelAbnormal, "echo-sr-measurements", "Sténose aortique sévère", "Severe AS"},
-		"echo_sr_quiet_models": {LevelAbnormal, "echo-sr-measurements", "Sténose aortique sévère", "Severe AS"},
+		// An echo without a finding: its LVEF alone, the measured one first, and none when that one cannot be read.
+		"echo_sr_all_quiet":       {LevelNone, "echo-sr-measurements", "FEVG mesurée : 55 %", "Measured LVEF: 55%"},
+		"echo_sr_lvef_only":       {LevelNone, "echo-sr-measurements", "FEVG mesurée : 55 %", "Measured LVEF: 55%"},
+		"echo_sr_reduced_lvef":    {LevelAbnormal, "echo-sr-measurements", "FEVG mesurée : 35 %, réduite", "Measured LVEF: 35%, reduced"},
+		"echo_sr_unreadable_lvef": {level: LevelNone},
+		"panecho_quiet":           {LevelNone, "PanEcho", quietFR, quietEN},
+		"panecho_old_quiet":       {LevelNone, "PanEcho", quietFR, quietEN},
+		"echoalign_quiet":         {LevelNone, "EchoAlign", quietFR, quietEN},
+		"echo_both_quiet":         {LevelNone, "PanEcho", quietFR, quietEN},
+		"panecho_sample":          {LevelAbnormal, "PanEcho", "Insuffisance mitrale modérée ou sévère", "Moderate or severe mitral regurgitation"},
+		"echoalign_sample":        {LevelAbnormal, "EchoAlign", "Insuffisance mitrale modérée", "Moderate mitral regurgitation"},
+		"echo_one_finding":        {LevelAbnormal, "EchoAlign", "Insuffisance mitrale modérée", "Moderate mitral regurgitation"},
+		"echo_one_unreadable":     {level: LevelNone},
+		"echo_sr":                 {LevelAbnormal, "echo-sr-measurements", "Sténose aortique sévère", "Severe AS"},
+		"echo_sr_quiet_models":    {LevelAbnormal, "echo-sr-measurements", "Sténose aortique sévère", "Severe AS"},
 		// An ECG is never called normal: what is not flagged is not excluded.
 		"ecg_quiet": {level: LevelNone},
 		"ecg_hcm":   {LevelAbnormal, "DeepECG-CLIP-DINOv3", "Cardiomyopathie hypertrophique suspectée", "Hypertrophic cardiomyopathy suspected"},
@@ -136,7 +140,14 @@ func TestHeadlineOfAnExam(t *testing.T) {
 			for _, line := range headline.Lines {
 				require.False(t, line.Level == LevelAbnormal && headline.Level != LevelAbnormal)
 				require.Contains(t, models, line.Source.ModelName)
-				for _, text := range []string{line.Topic.FR, line.Topic.EN, line.Text.FR, line.Text.EN, fr, en} {
+				texts := []string{line.Topic.FR, line.Topic.EN, line.Text.FR, line.Text.EN, fr, en}
+				if line.Topic == echoTopic { // the registry's own sentence, whole
+					require.Regexp(t, `^Aucune anomalie signalée \((?:IA seule\) ; n'en exclut pas|IA seulement, aucune mesure lue ; n'en exclut pas\))$`, line.Text.FR)
+					require.Regexp(t, `^No abnormality flagged \((?:AI only\); does not exclude one|AI only, no measurement read; does not exclude one\))$`, line.Text.EN)
+					texts = []string{fr, en}
+				}
+				for _, text := range texts {
+					require.NotRegexp(t, `(?i)anomalie détectée|abnormality detected`, fr+en)
 					require.NotRegexp(t, `(?i)signal|flagged|par le modèle|by the model|\{|\.$|  `, text)
 				}
 				require.NotEmpty(t, line.Topic.FR+line.Text.FR)
@@ -172,7 +183,7 @@ func TestLinesOfAnExam(t *testing.T) {
 			"none|Dissection spontanée|Non détectée|Spontaneous dissection|Not detected",
 			"none|Score SYNTAX|Inférieur à 23, score estimé : 0,0|SYNTAX score|Under 23, estimated score: 0.0",
 			"none|Ventricule gauche|FEVG ~55 %|Left ventricle|LVEF ~55%",
-			"normal|Ventricule droit|Pas d'anomalie détectée|Right ventricle|No abnormality detected",
+			"none|Ventricule droit|Fonction systolique : pas d'anomalie détectée|Right ventricle|Systolic function: no abnormality detected",
 			"none|MACE composite à 1 an|Score du modèle 43 %|Composite MACE at 1 year|Model score 43%",
 		},
 		"right_not_imaged": {
@@ -188,27 +199,37 @@ func TestLinesOfAnExam(t *testing.T) {
 		},
 		"sides_not_checked": {
 			"none|Coronaires|Coronaires filmées non précisées|Coronary arteries|Imaged coronary arteries not stated",
-			"none|Occlusion chronique|Non détectée|Chronic occlusion|Not detected",
 		},
 		"occluded": {
 			"abnormal|Coronaires|Occlusion de la CD moyenne ; sténose sévère de l'IVA proximale (~80 %)|Coronary arteries|Occlusion of the mid RCA; severe stenosis of the prox LAD (~80%)",
 			"none|Occlusion chronique|Non détectée|Chronic occlusion|Not detected",
 		},
 		"panecho_sample": {
-			"abnormal|Ventricule gauche|FEVG ~58 %, fonction systolique VG légèrement réduite|Left ventricle|LVEF ~58%, mildly reduced LV systolic function",
+			"none|Ventricule gauche|FEVG ~58 %|Left ventricle|LVEF ~58%",
 			"abnormal|Ventricule gauche|Dilatation VG modérée ou sévère|Left ventricle|Moderate or severe LV dilation",
+			"abnormal|Ventricule gauche|Fonction systolique VG légèrement réduite|Left ventricle|Mildly reduced LV systolic function",
 			"abnormal|Ventricule gauche|Anomalie de la cinétique segmentaire|Left ventricle|Regional wall motion abnormality",
 			"abnormal|Valve mitrale|Insuffisance mitrale modérée ou sévère|Mitral valve|Moderate or severe mitral regurgitation",
 		},
 		"echo_sr": {
-			"none|Ventricule gauche|FEVG mesurée 55 %|Left ventricle|Measured LVEF 55%",
+			"none|Ventricule gauche|FEVG mesurée : 55 %|Left ventricle|Measured LVEF: 55%",
 			"abnormal|Valve aortique|Sténose aortique sévère|Aortic valve|Severe AS",
 		},
 		"echo_sr_low_area_quiet_models": {
-			"none|Ventricule gauche|FEVG mesurée 55 %|Left ventricle|Measured LVEF 55%",
+			"none|Ventricule gauche|FEVG mesurée : 55 %|Left ventricle|Measured LVEF: 55%",
 			"abnormal|Valve aortique|Mesures discordantes : surface valvulaire sous 1,0 cm² sans vitesse ni gradient de sténose sévère|Aortic valve|Discordant measurements: valve area under 1.0 cm² without a velocity or gradient of severe stenosis",
-			"none|Ventricule gauche|FEVG ~58 % (mesurée : 55 %)|Left ventricle|LVEF ~58% (measured: 55%)",
-			"none|Échocardiographie|Pas d'anomalie détectée|Echocardiography|No abnormality detected",
+			"none|Ventricule gauche|FEVG ~58 %|Left ventricle|LVEF ~58%",
+			"none|Échocardiographie|Aucune anomalie signalée (IA seule) ; n'en exclut pas|Echocardiography|No abnormality flagged (AI only); does not exclude one",
+		},
+		"echo_sr_reduced_lvef": {
+			"abnormal|Ventricule gauche|FEVG mesurée : 35 %, réduite|Left ventricle|Measured LVEF: 35%, reduced",
+			"none|Ventricule gauche|FEVG ~58 %|Left ventricle|LVEF ~58%",
+			"none|Ventricule gauche|FEVG ~58 %|Left ventricle|LVEF ~58%",
+		},
+		"echo_sr_unreadable_lvef": {
+			"none|Ventricule gauche|FEVG mesurée illisible|Left ventricle|Measured LVEF unreadable",
+			"none|Ventricule gauche|FEVG ~58 %|Left ventricle|LVEF ~58%",
+			"none|Échocardiographie|Aucune anomalie signalée (IA seule) ; n'en exclut pas|Echocardiography|No abnormality flagged (AI only); does not exclude one",
 		},
 		"sides_not_stated": {"none|Coronaires|Coronaires filmées non précisées|Coronary arteries|Imaged coronary arteries not stated"},
 		"sides_not_stated_lesions": { // four elements say it
@@ -280,9 +301,9 @@ func TestAnEchoThatContradictsItsConclusionIsNotQuiet(t *testing.T) {
 	headline := HeadlineOf(models, facts, sides, true)
 	fr, en := written(headline)
 	require.Equal(t, LevelAbnormal, headline.Level)
-	require.Equal(t, "FEVG ~58 %, fonction systolique VG modérément ou sévèrement réduite", fr)
-	require.Equal(t, "LVEF ~58%, moderately or severely reduced LV systolic function", en)
-	require.Len(t, headline.Lines, 1)
+	require.Equal(t, "Fonction systolique VG modérément ou sévèrement réduite", fr)
+	require.Equal(t, "Moderately or severely reduced LV systolic function", en)
+	require.Len(t, headline.Lines, 2) // the LVEF, and the function
 }
 
 func TestHeadlineElementsAreThoseOfTheModels(t *testing.T) {
@@ -521,6 +542,126 @@ func TestAFindingAlwaysSurfaces(t *testing.T) {
 	require.Empty(t, uncapitalized(""))
 }
 
+// The measured LVEF leads the estimate, and either makes the exam abnormal. A number stands
+// beside a word only when one line gives both.
+func TestTheLVEFOfAnEcho(t *testing.T) {
+	const unreadable = "présente mais illisible, à vérifier dans le rapport d'échographie"
+	line := func(fr, en string) string {
+		return `[{"fr":"Ventricule gauche — ` + fr + `","en":"Left ventricle — ` + en + `"}]`
+	}
+	for name, expected := range map[string]struct{ estimate, measured, class, conclusion, level, fr, en string }{
+		"estimate alone":                {estimate: "58", level: LevelNone, fr: "FEVG ~58 %", en: "LVEF ~58%"},
+		"at the cut-off":                {estimate: "50", level: LevelNone, fr: "FEVG ~50 %", en: "LVEF ~50%"},
+		"under it":                      {estimate: "49", level: LevelAbnormal, fr: "FEVG ~49 %, réduite", en: "LVEF ~49%, reduced"},
+		"measured":                      {estimate: "58", measured: "55 %", level: LevelNone, fr: "FEVG mesurée : 55 %", en: "Measured LVEF: 55%"},
+		"measured at the cut-off":       {estimate: "58", measured: "50 %", level: LevelNone, fr: "FEVG mesurée : 50 %", en: "Measured LVEF: 50%"},
+		"measured under it":             {estimate: "58", measured: "49,5 %", level: LevelAbnormal, fr: "FEVG mesurée : 49,5 %, réduite", en: "Measured LVEF: 49.5%, reduced"},
+		"both reduced":                  {estimate: "38", measured: "35 %", level: LevelAbnormal, fr: "FEVG mesurée : 35 %, réduite", en: "Measured LVEF: 35%, reduced"},
+		"measured normal, estimate not": {estimate: "38", measured: "55 %", level: LevelAbnormal, fr: "FEVG mesurée : 55 %, estimation IA : ~38 %, réduite", en: "Measured LVEF: 55%, AI estimate: ~38%, reduced"},
+		"measured unreadable":           {estimate: "58", measured: unreadable, level: LevelNone},
+		"measured unreadable, reduced":  {estimate: "38", measured: unreadable, level: LevelAbnormal, fr: "FEVG ~38 %, réduite", en: "LVEF ~38%, reduced"},
+		"line of the estimate": {estimate: "38", conclusion: line("FEVG modérément réduite (estimation IA : 38 % ± 9,7)", "Moderately reduced LVEF (AI estimate: 38 % ± 9.7)"),
+			level: LevelAbnormal, fr: "FEVG ~38 %, modérément réduite", en: "LVEF ~38%, moderately reduced"},
+		"line of the estimate, measured normal": {estimate: "38", measured: "55 %", conclusion: line("FEVG modérément réduite (estimation IA : 38 ± 10 %)", "Moderately reduced LVEF (AI estimate: 38 ± 10%)"),
+			level: LevelAbnormal, fr: "FEVG mesurée : 55 %, estimation IA : ~38 %, modérément réduite", en: "Measured LVEF: 55%, AI estimate: ~38%, moderately reduced"},
+		"line of the estimate, measured reduced": {estimate: "25", measured: "45 %", conclusion: line("FEVG sévèrement réduite (estimation IA : 25 % ± 9,7)", "Severely reduced LVEF (AI estimate: 25 % ± 9.7)"),
+			level: LevelAbnormal, fr: "FEVG mesurée : 45 %, réduite", en: "Measured LVEF: 45%, reduced"},
+		"line of the measured": {estimate: "58", conclusion: line("FEVG légèrement réduite (mesuré : SGL -12,1 % ; FEVG 45 %)", "Mildly reduced LVEF (measured: GLS -12.1 %; LVEF 45 %)"),
+			level: LevelAbnormal, fr: "FEVG mesurée : 45 %, légèrement réduite", en: "Measured LVEF: 45%, mildly reduced"},
+		"line with another number": {estimate: "58", conclusion: line("FEVG légèrement réduite (mesuré : SGL -12,1 %)", "Mildly reduced LVEF (measured: GLS -12.1 %)"),
+			level: LevelAbnormal, fr: "FEVG légèrement réduite", en: "Mildly reduced LVEF"},
+		"line with another unit": {estimate: "58", conclusion: line("FEVG légèrement réduite (mesuré : 4,2 m/s)", "Mildly reduced LVEF (measured: 4.2 m/s)"),
+			level: LevelAbnormal, fr: "FEVG légèrement réduite", en: "Mildly reduced LVEF"},
+		"line with two numbers": {estimate: "58", conclusion: line("FEVG légèrement réduite (mesuré : 45 %)", "Mildly reduced LVEF (measured: 54%)"),
+			level: LevelAbnormal, fr: "FEVG légèrement réduite", en: "Mildly reduced LVEF"},
+		"line with a probability": {estimate: "58", conclusion: line("Fonction systolique VG modérément réduite (estimation IA, 36 %)", "Moderately reduced LV systolic function (AI estimate, 36 %)"),
+			level: LevelAbnormal, fr: "Fonction systolique VG modérément réduite", en: "Moderately reduced LV systolic function"},
+		"class": {estimate: "58", class: "0", level: LevelAbnormal, fr: "Fonction systolique VG légèrement réduite", en: "Mildly reduced LV systolic function"},
+	} {
+		models, facts, sides := readHeadlineExams(t).exam(t, "panecho_quiet")
+		for index := range facts {
+			fact := &facts[index]
+			switch {
+			case fact.ID == "panecho.lvef":
+				besideFR, besideEN := "", ""
+				if expected.measured != "" {
+					besideFR = " (valeur mesurée à l'échographie : " + expected.measured + ")"
+					besideEN = " (measured by echo: " + strings.NewReplacer(" %", "%", ",", ".").Replace(expected.measured) + ")"
+				}
+				fact.Value = json.RawMessage(expected.estimate)
+				fact.Sentence = &Text{FR: "FEVG à l'échographie, estimation par IA : ~" + expected.estimate + " %" + besideFR + ".", EN: "LVEF from the echo, AI estimate: ~" + expected.estimate + "%" + besideEN + "."}
+			case fact.ID == "panecho.lv-systolic-function" && expected.class != "":
+				fact.Value = json.RawMessage(`"` + expected.class + `"`)
+			case fact.ID == "panecho.conclusion" && expected.conclusion != "":
+				fact.Value, fact.Sentence = json.RawMessage(expected.conclusion), &Text{FR: "Lignes.", EN: "Lines."}
+			}
+		}
+		headline := HeadlineOf(models, facts, sides, true)
+		fr, en := written(headline)
+		require.Equal(t, []string{expected.level, expected.fr, expected.en}, []string{headline.Level, fr, en}, name)
+	}
+}
+
+// The cut-off of an LVEF is the one of the reports of the models.
+func TestTheLVEFCutIsThatOfTheReports(t *testing.T) {
+	for _, model := range []string{"PanEcho", "EchoAlign"} {
+		raw, err := os.ReadFile("../../../../../inference-models/" + model + "/data/echo_report_thresholds.json")
+		if os.IsNotExist(err) {
+			t.Skip("only api-pacs is here")
+		}
+		require.NoError(t, err)
+		var thresholds struct {
+			MeasuredRules []struct {
+				ID, Compare string
+				Cuts        map[string][]float64
+			}
+		}
+		require.NoError(t, json.Unmarshal(raw, &thresholds))
+		found := false
+		for _, rule := range thresholds.MeasuredRules {
+			if rule.ID == "lvef" {
+				found = true
+				require.Equal(t, "lt", rule.Compare)
+				require.Equal(t, map[string][]float64{"any": {normalLVEF, 40, 30}}, rule.Cuts)
+			}
+		}
+		require.True(t, found, model)
+	}
+}
+
+// A finding that the coronary models did not make means nothing when a side was not read.
+func TestNotDetectedNeedsBothSides(t *testing.T) {
+	exam := quietExams(t)["angiogram"]
+	count := func(models []string, sides CoronarySides) (lines int) {
+		for _, line := range HeadlineOf(models, exam.facts, sides, true).Lines {
+			if line.Text == notDetected {
+				lines++
+			}
+		}
+		return lines
+	}
+	require.Equal(t, 2, count(exam.models, exam.sides)) // chronic occlusion and dissection
+	require.Zero(t, count(exam.models, CoronarySides{}))
+	require.Zero(t, count([]string{"DeepCORO-SCAD"}, CoronarySides{}))
+	require.Zero(t, count(exam.models, CoronarySidesOf(json.RawMessage(`{"predictions":{"side_check":{"available":true,"left_runs":4,"right_runs":0,"not_assessed_side":"right"}}}`))))
+}
+
+// The LVEF measured by an echo beside the one of an angiogram.
+func TestAMeasuredLVEFBesideTheAngiogram(t *testing.T) {
+	exam := quietExams(t)["angiogram"]
+	for measured, expected := range map[string][]string{"55 %": {LevelNormal, "Pas de sténose significative"}, "35 %": {LevelAbnormal, "FEVG mesurée : 35 %, réduite"}, "présente": {LevelNone, ""}} {
+		facts := slices.Clone(exam.facts)
+		for index := range facts {
+			if facts[index].ID == "cathef-clip.lvef" {
+				facts[index].Sentence = &Text{FR: "FEVG : ~55 % (valeur mesurée à l'échographie : " + measured + ").", EN: "LVEF: ~55% (measured by echo: " + strings.ReplaceAll(measured, " %", "%") + ")."}
+			}
+		}
+		headline := HeadlineOf(exam.models, facts, exam.sides, true)
+		fr, _ := written(headline)
+		require.Equal(t, expected, []string{headline.Level, fr})
+	}
+}
+
 // A bracket is left out only when it says how a value was found.
 func TestAWarningInBracketsStays(t *testing.T) {
 	exam := quietExams(t)["echo"]
@@ -550,7 +691,7 @@ func TestAWarningInBracketsStays(t *testing.T) {
 	for line, expected := range map[Text]Text{
 		{"Valve aortique — Sténose aortique sévère (mesuré : 4,2 m/s) (discordant : non signalé par l'estimation IA)", "Aortic valve — Severe AS (measured: 4.2 m/s) (discordant: not flagged by the AI estimate)"}:             {"Sténose aortique sévère (discordant avec l'estimation IA)", "Severe AS (discordant with the AI estimate)"},
 		{"Valve aortique — Pas de sténose aortique au Doppler, surface < 1,0 cm2 (mesurée, discordante)", "Aortic valve — No AS by Doppler, AVA < 1.0 cm2 (measured, discordant)"}:                                              {"Pas de sténose aortique au Doppler, surface < 1,0 cm2 (mesures discordantes)", "No AS by Doppler, AVA < 1.0 cm2 (discordant measurements)"},
-		{"Ventricule gauche — FEVG modérément réduite (mesuré : 38 %) (discordant : non signalé par l'estimation IA)", "Left ventricle — Moderately reduced LVEF (measured: 38%) (discordant: not flagged by the AI estimate)"}: {"FEVG 55 %, modérément réduite (discordant avec l'estimation IA)", "LVEF 55%, moderately reduced (discordant with the AI estimate)"},
+		{"Ventricule gauche — FEVG modérément réduite (mesuré : 38 %) (discordant : non signalé par l'estimation IA)", "Left ventricle — Moderately reduced LVEF (measured: 38%) (discordant: not flagged by the AI estimate)"}: {"FEVG mesurée : 38 %, modérément réduite (discordant avec l'estimation IA)", "Measured LVEF: 38%, moderately reduced (discordant with the AI estimate)"},
 		{"Valve mitrale — Insuffisance mitrale modérée (estimation IA, 90 %)", "Mitral valve — Moderate mitral regurgitation (AI estimate, 90 %)"}:                                                                              {"Insuffisance mitrale modérée", "Moderate mitral regurgitation"},
 	} {
 		value, err := json.Marshal([]map[string]string{{"fr": line.FR, "en": line.EN}})
@@ -558,16 +699,6 @@ func TestAWarningInBracketsStays(t *testing.T) {
 		headline := with("panecho.conclusion", string(value), line.FR, line.EN)
 		require.Equal(t, LevelAbnormal, headline.Level)
 		require.Equal(t, expected, *headline.Text)
-	}
-	// The measured value beside the one of the model.
-	for bracket, expected := range map[string]string{
-		"": "FEVG ~58 %, pas d'anomalie détectée",
-		" (valeur mesurée à l'échographie : 35 %)":                                                              "FEVG ~58 % (mesurée : 35 %), pas d'anomalie détectée",
-		" (valeur mesurée à l'échographie : présente mais illisible, à vérifier dans le rapport d'échographie)": "FEVG ~58 % (mesure illisible), pas d'anomalie détectée",
-	} {
-		english := strings.NewReplacer("valeur mesurée à l'échographie : ", "measured by echo: ", "35 %", "35%").Replace(bracket)
-		headline := with("panecho.lvef", "57.8", "FEVG à l'échographie, estimation par IA : ~58 %"+bracket+".", "LVEF from the echo, AI estimate: ~58%"+english+".")
-		require.Equal(t, expected, headline.Text.FR)
 	}
 	// "At least 23" with an estimate under it.
 	facts := []Fact{{ID: "deepcoro-syntax.band", State: ElementAssessed, Source: &FactSource{ModelName: "DeepCORO-SYNTAX"}, Value: json.RawMessage("2"), Sentence: &Text{
