@@ -42,8 +42,8 @@ var (
 )
 
 // leftOutOfHeadlines tells whether the study list says nothing of a model: the
-// two models the site retired. The one place to read RETIRED_MODELS once that
-// setting exists here.
+// two models the site no longer uses. A model that RETIRED_MODELS hides is
+// already left out by studyLatestModelResults.
 func leftOutOfHeadlines(modelName string) bool {
 	switch strings.ToLower(strings.TrimSpace(modelName)) {
 	case "cardiosyntax", "deepcoro_clip_generic":
