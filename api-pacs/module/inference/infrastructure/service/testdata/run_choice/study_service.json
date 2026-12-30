@@ -274,7 +274,10 @@
      "patient_age_years": null,
      "patient_id": "PAT001",
      "patient_sex": null,
-     "phase_plan": null,
+     "phase_plan": {
+      "phase": "diagnostic",
+      "planned": true
+     },
      "phase_source": "run",
      "processing_execution_id": "exec-chosen-then-moved",
      "processing_run_id": "run-chosen-then-moved",
@@ -368,7 +371,10 @@
        "modelName": "DeepCORO-JEPA",
        "modelVersion": null,
        "partialExam": null,
-       "phasePlan": null,
+       "phasePlan": {
+        "phase": "diagnostic",
+        "planned": true
+       },
        "phaseSource": "run",
        "processingExecutionId": "exec-chosen-then-moved",
        "processingRunId": "run-chosen-then-moved",
@@ -419,7 +425,10 @@
          "labels": [],
          "modelVersion": null,
          "partialExam": null,
-         "phasePlan": null,
+         "phasePlan": {
+          "phase": "diagnostic",
+          "planned": true
+         },
          "phaseSource": "run",
          "processingExecutionId": "exec-chosen-then-moved",
          "processingRunId": "run-chosen-then-moved",
@@ -466,7 +475,10 @@
        "modelName": "DeepCORO-JEPA",
        "modelVersion": null,
        "partialExam": null,
-       "phasePlan": null,
+       "phasePlan": {
+        "phase": "diagnostic",
+        "planned": true
+       },
        "phaseSource": "run",
        "processingExecutionId": "exec-chosen-then-moved",
        "processingRunId": "run-chosen-then-moved",
@@ -517,7 +529,10 @@
          "labels": [],
          "modelVersion": null,
          "partialExam": null,
-         "phasePlan": null,
+         "phasePlan": {
+          "phase": "diagnostic",
+          "planned": true
+         },
          "phaseSource": "run",
          "processingExecutionId": "exec-chosen-then-moved",
          "processingRunId": "run-chosen-then-moved",
@@ -563,7 +578,10 @@
      "patient_age_years": null,
      "patient_id": "PAT001",
      "patient_sex": null,
-     "phase_plan": null,
+     "phase_plan": {
+      "phase": "diagnostic",
+      "planned": true
+     },
      "phase_source": "label",
      "processing_execution_id": "exec-chosen-then-moved",
      "processing_run_id": "run-chosen-then-moved",
@@ -715,7 +733,10 @@
        "modelName": "DeepCORO-JEPA",
        "modelVersion": null,
        "partialExam": null,
-       "phasePlan": null,
+       "phasePlan": {
+        "phase": "diagnostic",
+        "planned": true
+       },
        "phaseSource": "label",
        "processingExecutionId": "exec-chosen-then-moved",
        "processingRunId": "run-chosen-then-moved",
@@ -739,7 +760,10 @@
          ],
          "modelVersion": null,
          "partialExam": null,
-         "phasePlan": null,
+         "phasePlan": {
+          "phase": "diagnostic",
+          "planned": true
+         },
          "phaseSource": "label",
          "processingExecutionId": "exec-chosen-then-moved",
          "processingRunId": "run-chosen-then-moved",
@@ -833,7 +857,10 @@
        "modelName": "DeepCORO-JEPA",
        "modelVersion": null,
        "partialExam": null,
-       "phasePlan": null,
+       "phasePlan": {
+        "phase": "diagnostic",
+        "planned": true
+       },
        "phaseSource": "label",
        "processingExecutionId": "exec-chosen-then-moved",
        "processingRunId": "run-chosen-then-moved",
@@ -857,7 +884,10 @@
          ],
          "modelVersion": null,
          "partialExam": null,
-         "phasePlan": null,
+         "phasePlan": {
+          "phase": "diagnostic",
+          "planned": true
+         },
          "phaseSource": "label",
          "processingExecutionId": "exec-chosen-then-moved",
          "processingRunId": "run-chosen-then-moved",
@@ -1798,7 +1828,10 @@
      "patient_age_years": null,
      "patient_id": "PAT001",
      "patient_sex": null,
-     "phase_plan": null,
+     "phase_plan": {
+      "declared": true,
+      "phase": "diagnostic"
+     },
      "phase_source": "label",
      "processing_execution_id": "exec-moved",
      "processing_run_id": "run-moved",
@@ -1955,7 +1988,10 @@
          ],
          "modelVersion": null,
          "partialExam": null,
-         "phasePlan": null,
+         "phasePlan": {
+          "declared": true,
+          "phase": "diagnostic"
+         },
          "phaseSource": "label",
          "processingExecutionId": "exec-moved",
          "processingRunId": "run-moved",
@@ -2052,7 +2088,10 @@
          ],
          "modelVersion": null,
          "partialExam": null,
-         "phasePlan": null,
+         "phasePlan": {
+          "declared": true,
+          "phase": "diagnostic"
+         },
          "phaseSource": "label",
          "processingExecutionId": "exec-moved",
          "processingRunId": "run-moved",
@@ -2344,7 +2383,10 @@
      "patient_age_years": null,
      "patient_id": "PAT001",
      "patient_sex": null,
-     "phase_plan": null,
+     "phase_plan": {
+      "phase": "diagnostic",
+      "planned": true
+     },
      "phase_source": "label",
      "processing_execution_id": "exec-moved",
      "processing_run_id": "run-moved",
@@ -2481,13 +2523,13 @@
      "results": [
       {
        "choice": null,
-       "completedAt": "2026-01-01T00:00:30-05:00",
-       "createdAt": "2026-01-01T00:00:00-05:00",
+       "completedAt": "2026-01-01T00:09:30-05:00",
+       "createdAt": "2026-01-01T00:09:00-05:00",
        "dispatchSeriesInstanceUIDs": null,
-       "eligibleVideoCount": 9,
+       "eligibleVideoCount": 4,
        "exam_coverage": null,
        "inputVideoCount": null,
-       "jobId": "job-moved",
+       "jobId": "job-post",
        "labelConflict": false,
        "labels": [
         "POST-PCI"
@@ -2497,15 +2539,15 @@
        "modelVersion": null,
        "partialExam": null,
        "phasePlan": null,
-       "phaseSource": "label",
-       "processingExecutionId": "exec-moved",
-       "processingRunId": "run-moved",
+       "phaseSource": "run",
+       "processingExecutionId": null,
+       "processingRunId": "run-post",
        "rerunOf": null,
        "retryOfJobId": null,
        "runPhase": "post_pci",
        "runs": [
         {
-         "best": false,
+         "best": true,
          "choice": null,
          "completedAt": "2026-01-01T00:09:30-05:00",
          "createdAt": "2026-01-01T00:09:00-05:00",
@@ -2527,12 +2569,12 @@
          "rerunOf": null,
          "retryOfJobId": null,
          "runPhase": "post_pci",
-         "selectedBy": null,
+         "selectedBy": "rule",
          "selectedViews": null,
          "storedRunPhase": "post_pci"
         },
         {
-         "best": true,
+         "best": false,
          "choice": null,
          "completedAt": "2026-01-01T00:00:30-05:00",
          "createdAt": "2026-01-01T00:00:00-05:00",
@@ -2547,14 +2589,17 @@
          ],
          "modelVersion": null,
          "partialExam": null,
-         "phasePlan": null,
+         "phasePlan": {
+          "phase": "diagnostic",
+          "planned": true
+         },
          "phaseSource": "label",
          "processingExecutionId": "exec-moved",
          "processingRunId": "run-moved",
          "rerunOf": null,
          "retryOfJobId": null,
          "runPhase": "post_pci",
-         "selectedBy": "rule",
+         "selectedBy": null,
          "selectedViews": null,
          "storedRunPhase": "diagnostic"
         }
@@ -2562,7 +2607,7 @@
        "selectedBy": "rule",
        "selectedViews": null,
        "status": "completed",
-       "storedRunPhase": "diagnostic"
+       "storedRunPhase": "post_pci"
       }
      ],
      "studyInstanceUID": "1.2.3"
@@ -2626,13 +2671,13 @@
       },
       {
        "choice": null,
-       "completedAt": "2026-01-01T00:00:30-05:00",
-       "createdAt": "2026-01-01T00:00:00-05:00",
+       "completedAt": "2026-01-01T00:09:30-05:00",
+       "createdAt": "2026-01-01T00:09:00-05:00",
        "dispatchSeriesInstanceUIDs": null,
-       "eligibleVideoCount": 9,
+       "eligibleVideoCount": 4,
        "exam_coverage": null,
        "inputVideoCount": null,
-       "jobId": "job-moved",
+       "jobId": "job-post",
        "labelConflict": false,
        "labels": [
         "POST-PCI"
@@ -2642,15 +2687,15 @@
        "modelVersion": null,
        "partialExam": null,
        "phasePlan": null,
-       "phaseSource": "label",
-       "processingExecutionId": "exec-moved",
-       "processingRunId": "run-moved",
+       "phaseSource": "run",
+       "processingExecutionId": null,
+       "processingRunId": "run-post",
        "rerunOf": null,
        "retryOfJobId": null,
        "runPhase": "post_pci",
        "runs": [
         {
-         "best": false,
+         "best": true,
          "choice": null,
          "completedAt": "2026-01-01T00:09:30-05:00",
          "createdAt": "2026-01-01T00:09:00-05:00",
@@ -2672,12 +2717,12 @@
          "rerunOf": null,
          "retryOfJobId": null,
          "runPhase": "post_pci",
-         "selectedBy": null,
+         "selectedBy": "rule",
          "selectedViews": null,
          "storedRunPhase": "post_pci"
         },
         {
-         "best": true,
+         "best": false,
          "choice": null,
          "completedAt": "2026-01-01T00:00:30-05:00",
          "createdAt": "2026-01-01T00:00:00-05:00",
@@ -2692,14 +2737,17 @@
          ],
          "modelVersion": null,
          "partialExam": null,
-         "phasePlan": null,
+         "phasePlan": {
+          "phase": "diagnostic",
+          "planned": true
+         },
          "phaseSource": "label",
          "processingExecutionId": "exec-moved",
          "processingRunId": "run-moved",
          "rerunOf": null,
          "retryOfJobId": null,
          "runPhase": "post_pci",
-         "selectedBy": "rule",
+         "selectedBy": null,
          "selectedViews": null,
          "storedRunPhase": "diagnostic"
         }
@@ -2707,7 +2755,7 @@
        "selectedBy": "rule",
        "selectedViews": null,
        "status": "completed",
-       "storedRunPhase": "diagnostic"
+       "storedRunPhase": "post_pci"
       }
      ],
      "studyInstanceUID": "1.2.3"

@@ -467,10 +467,12 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 		// Without ?phases=all study-service answers a result of another phase
 		// only to the label that names this phase (?label=POST-PCI, in any of
 		// its spellings): it is shown, with its phase, whether a person's
-		// label or its dispatch gave it that one.
+		// label or its dispatch gave it that one. The plan of a run a label
+		// moved still names the phase it was dispatched for (planned, or
+		// declared with the picked series): it says nothing against the label.
 		saidPhase, saidConsistent := runPhaseOf(result)
 		withPhase := allPhases ||
-			label != "" && phase != types.DefaultRunPhase && saidPhase == phase && saidConsistent
+			label != "" && phase != types.DefaultRunPhase && saidPhase == phase && (saidConsistent || result.LabelledPhase() != "")
 		if !withPhase && (phase != types.DefaultRunPhase || !consistent) {
 			continue
 		}
