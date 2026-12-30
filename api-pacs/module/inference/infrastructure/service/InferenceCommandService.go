@@ -1286,6 +1286,10 @@ func (service *InferenceCommandService) ExecuteInferenceIngestionRunner(ctx cont
 }
 
 func (service *InferenceCommandService) executeInferenceIngestionJob(ctx context.Context, job entity.InferenceIngestionJob, jobNow time.Time, cFindCache map[string][]orthancAPITypes.QueryModalityStudyAnswersResponse) error {
+	if modelIsRetired(job.ModelName) {
+		log.Printf("[Ingestion service] skipping job_id=%s reason=model_retired", job.ID)
+		return nil // skip: no PACS query, no candidate, no retrieval
+	}
 	recentWindowMinutes := resolvedRecentWindowMinutes(job.RecentWindowMinutes)
 	stabilityMinutes := resolvedStabilityMinutes(job.StabilityMinutes)
 	missingPollsThreshold := int(resolvedMissingPollsThreshold(job.MissingPollsThreshold))
@@ -1814,6 +1818,13 @@ func (service *InferenceCommandService) retrieveQueuedCandidateOfRunningJob(ctx 
 			candidate.IngestionJobID,
 			err,
 		)
+		return
+	}
+
+	if modelIsRetired(job.ModelName) {
+		if err := service.settleRetiredCandidate(ctx, job, candidate); err != nil {
+			log.Printf("[Ingestion retrieval worker] cannot settle the candidate of a retired model candidate_id=%s err=%v", candidate.ID, err)
+		}
 		return
 	}
 
@@ -2346,6 +2357,9 @@ func (service *InferenceCommandService) closeUnrecoverableOrphanedExecution(
 	}
 	if !transition.Changed {
 		return false, nil
+	}
+	if modelIsRetired(execution.ModelName) {
+		service.refundQuotaWhenNothingWasDispatched(ctx, transition.Run)
 	}
 	service.publishCommittedWorklistNotification(ctx, transition)
 	log.Printf("[Ingestion reconciliation worker] closed unrecoverable orphaned execution processing_run_id=%s execution_id=%s candidate_id=%s model_name=%s skip_reason=%s reason=%q",
@@ -2893,9 +2907,6 @@ func (service *InferenceCommandService) persistCandidateRetrievalResult(ctx cont
 	retrievalState := stringPointer(string(retrievalResult.Outcome))
 	switch retrievalResult.Outcome {
 	case candidateRetrievalOutcomeLocal, candidateRetrievalOutcomeSuccess:
-		if modelIsRetired(job.ModelName) {
-			return service.settleRetiredCandidate(job, candidate, retrievalResult)
-		}
 		if examCompleteGateEnabled() {
 			return service.startCompleteCandidate(ctx, job, candidate, retrievalResult)
 		}
@@ -3175,9 +3186,6 @@ func (service *InferenceCommandService) recordManualRetrievalFailure(
 	candidate entity.InferenceIngestionCandidate,
 	retrievalErr error,
 ) {
-	if modelIsRetired(job.ModelName) {
-		return // no run waits for it
-	}
 	run, err := service.InferenceProcessingRunRepositoryInterface.SelectActiveProcessingRun(
 		ctx, strings.TrimSpace(candidate.TenantID), strings.TrimSpace(candidate.StudyInstanceUID),
 	)
@@ -3494,6 +3502,16 @@ func (service *InferenceCommandService) dispatchCandidateToStudyService(
 
 		httpErr := &DispatchStudyHTTPError{}
 		if errors.As(dispatchErr, &httpErr) {
+			if isModelRetiredDispatchError(*httpErr) {
+				// study-service has the model on its own list: skipped here
+				// too, never a failure and never retried.
+				service.recordSkippedProcessingDispatch(ctx, candidate, job, dispatchRequest,
+					entity.InferenceIngestionProcessingJobSkipReasonModelDisabled, retiredModelSkipMessage)
+				ObserveStudyServiceDispatchAttempt("skipped_model_retired", attemptDuration)
+				log.Printf("[Ingestion dispatch] skipped candidate_id=%s ingestion_job_id=%s request_id=%s reason=model_retired",
+					candidate.ID, job.ID, requestID)
+				return nil
+			}
 			if isNoSeriesForModalityDispatchError(*httpErr) &&
 				service.recordSkippedProcessingDispatch(ctx, candidate, job, dispatchRequest,
 					entity.InferenceIngestionProcessingJobSkipReasonNoUsableDICOM, noSeriesForModalitySkipMessage(dispatchRequest.Modality)) {
@@ -4307,6 +4325,10 @@ func (service *InferenceCommandService) generateInferenceModelPredictRequest(ctx
 	if err != nil {
 		return dockerInferenceTypes.PredictRequest{}, "", errors.New(apiError.DockerInferenceError)
 	}
+	if retired := RetiredModel(modelInfo.Data.ModelName); retired != nil {
+		// The name was not known before (refuseRetiredContainer): it is now.
+		return dockerInferenceTypes.PredictRequest{}, "", retired
+	}
 	if err := validateModelSeriesBounds(modelInfo, len(data.SeriesInstanceUIDs)); err != nil {
 		reason := "model_bounds"
 		if err.Error() == apiError.InferenceModelConfigurationInvalid {
@@ -4738,6 +4760,9 @@ func (service *InferenceCommandService) PredictPreparedInferenceModel(
 	containerName := strings.TrimPrefix(strings.TrimSpace(containerInfo.Name), "/")
 	if containerID == "" || containerName == "" {
 		return dockerInferenceTypes.PredictResponse{}, errors.New(apiError.DockerError)
+	}
+	if err := service.refuseRetiredPreparedRun(ctx, tenantID, containerID); err != nil {
+		return dockerInferenceTypes.PredictResponse{}, err
 	}
 	// Counted under the resolved ID: a name or a pinned deployment can mean
 	// another container than the reference suggests.

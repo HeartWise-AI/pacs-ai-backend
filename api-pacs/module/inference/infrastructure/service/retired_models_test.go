@@ -2,17 +2,23 @@ package service
 
 import (
 	"context"
+	"errors"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
+	orthancAPITypes "api-pacs/infrastructures/providers/api/orthanc/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 	domainRepository "api-pacs/module/inference/domain/repository"
 	serviceTypes "api-pacs/module/inference/infrastructure/service/types"
+	orthancApplication "api-pacs/module/orthanc/application"
+	orthancServiceTypes "api-pacs/module/orthanc/infrastructure/service/types"
 )
 
 const siteRetiredModels = "CardioSyntax=DeepCORO-SYNTAX, DeepCoro_CLIP_generic = DeepCORO-JEPA"
@@ -22,7 +28,9 @@ func TestRetiredModelComparesTheWholeName(t *testing.T) {
 		t.Setenv(retiredModelsVariable, setting)
 		require.Nil(t, RetiredModel("CardioSyntax"), "nothing is retired by %q", setting)
 	}
-	t.Setenv(retiredModelsVariable, siteRetiredModels+",OldModel")
+	t.Setenv(retiredModelsVariable, siteRetiredModels+",OldModel,echoalign (Research use only)=EchoAlign")
+	require.Equal(t, "EchoAlign", RetiredModel("EchoAlign (research use only)").Replacement)
+	require.Nil(t, RetiredModel("EchoAlign"), "the model that was renamed stays")
 	require.Equal(t, "DeepCORO-SYNTAX", RetiredModel("cardiosyntax").Replacement)
 	require.Equal(t, "DeepCORO-JEPA", RetiredModel(" DeepCoro_CLIP_generic ").Replacement)
 	require.Equal(t, "Ce modèle a été retiré. Utilisez DeepCORO-JEPA. / This model has been retired. Use DeepCORO-JEPA.",
@@ -42,8 +50,8 @@ func retiredPlannerFixture() (*InferenceCommandService, *concurrentProcessingRun
 				{ID: "candidate-new", TenantID: "tenant-a", IngestionJobID: "job-new", StudyInstanceUID: "1.2.3", ModalitiesInStudy: stringPointer("XA"), Status: entity.InferenceIngestionCandidateStatusRetrieved},
 			},
 			jobs: map[string]entity.InferenceIngestionJob{
-				"job-old": {ID: "job-old", TenantID: "tenant-a", ModelName: "DeepCoro_CLIP_generic", ModelVersion: "1.2.4", DICOMModality: "XA", Status: entity.InferenceIngestionJobStatusRunning},
-				"job-new": {ID: "job-new", TenantID: "tenant-a", ModelName: "DeepCORO-JEPA", ModelVersion: "2.3.1", DICOMModality: "XA", Status: entity.InferenceIngestionJobStatusRunning},
+				"job-old": {ID: "job-old", TenantID: "tenant-a", ModelName: "DeepCoro_CLIP_generic", ModelVersion: "1.2.4", DICOMModality: "XA", Modalities: []string{"XA"}, Status: entity.InferenceIngestionJobStatusRunning},
+				"job-new": {ID: "job-new", TenantID: "tenant-a", ModelName: "DeepCORO-JEPA", ModelVersion: "2.3.1", DICOMModality: "XA", Modalities: []string{"XA"}, Status: entity.InferenceIngestionJobStatusRunning},
 			},
 		},
 		InferenceProcessingRunRepositoryInterface: repository,
@@ -78,7 +86,7 @@ func TestReprocessingRefusesOnlyWhenNothingButRetiredModelsIsLeft(t *testing.T) 
 	userID := "user-a"
 	_, err := service.createStudyProcessingRun(context.Background(), serviceTypes.CreateStudyProcessingRun{
 		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", UserID: &userID,
-	}, entity.InferenceIngestionProcessingRunTriggerAuto)
+	}, entity.InferenceIngestionProcessingRunTriggerManualReprocess)
 	retired, ok := AsModelRetired(err)
 	require.True(t, ok, "%v", err)
 	require.Equal(t, "DeepCORO-JEPA", retired.Replacement)
@@ -86,26 +94,144 @@ func TestReprocessingRefusesOnlyWhenNothingButRetiredModelsIsLeft(t *testing.T) 
 	require.Zero(t, repository.created)
 }
 
-// The running ingestion job of a retired model: its exam is retrieved, for
-// the other models, and that is all. No run, no error, nothing to retry.
-func TestARetrievedExamOfARetiredModelDispatchesNothing(t *testing.T) {
-	for _, gate := range []string{"true", "false"} {
-		t.Setenv("EXAM_COMPLETE_GATE_ENABLED", gate)
-		t.Setenv(retiredModelsVariable, "EchoModel")
-		state, job, candidate := manualReprocessRetrievalFixture()
-		candidate.Status = entity.InferenceIngestionCandidateStatusRetrievalQueued
-		state.candidates[candidate.ID] = candidate
-		dispatcher := &guardedProcessingDispatcher{}
-		service := &InferenceCommandService{
-			InferenceQueryRepositoryInterface: state, InferenceCommandRepositoryInterface: state,
-			InferenceProcessingRunRepositoryInterface: state, ProcessingDispatcherInterface: dispatcher,
+func (state *realtimeWorklistE2EState) UpdateCandidateStatus(id string, status entity.InferenceIngestionCandidateStatus) error {
+	candidate := state.candidates[id]
+	candidate.Status = status
+	state.candidates[id] = candidate
+	return nil
+}
+
+// twoModelExam is one exam queued under the running jobs of two models,
+// EchoModel and OtherModel, with nothing of it in the local store yet.
+func twoModelExam(t *testing.T) (*gateFixture, entity.InferenceIngestionCandidate) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrievalQueued, nothingStored)
+	fixture.orthanc.afterRetrieve = &wholeExam
+	job, other := fixture.job, fixture.candidate
+	job.ID, job.ModelName = "job-b", "OtherModel"
+	other.ID, other.IngestionJobID = "candidate-b", job.ID
+	fixture.state.jobs[job.ID], fixture.state.candidates[other.ID] = job, other
+	return fixture, other
+}
+
+// The queued candidate of a retired model leaves the queue: no retrieval, no
+// failure. The exam's other model retrieves it under its own job and runs.
+func TestTheOtherModelsOfAnExamGetTheirImagesWithoutTheRetiredOne(t *testing.T) {
+	t.Setenv(retiredModelsVariable, "EchoModel")
+	fixture, other := twoModelExam(t)
+	fixture.service.retrieveQueuedCandidateOfRunningJob(context.Background(), fixture.candidate)
+	require.Zero(t, fixture.orthanc.retrieved())
+	require.Empty(t, fixture.orthanc.queries, "the PACS is not asked")
+	settled := fixture.stored()
+	require.Equal(t, entity.InferenceIngestionCandidateStatusStable, settled.Status)
+	require.Equal(t, candidateRetrievalStateModelRetired, *settled.LastRetrievalState)
+	require.Nil(t, settled.LastRetrievalError)
+	require.Empty(t, fixture.state.runs)
+
+	fixture.service.retrieveQueuedCandidateOfRunningJob(context.Background(), other)
+	require.Equal(t, 1, fixture.orthanc.retrieved())
+	fixture.requireModelsStarted()
+	require.Len(t, fixture.state.executions, 1)
+	for _, execution := range fixture.state.executions {
+		require.Equal(t, "OtherModel", execution.ModelName)
+	}
+}
+
+func TestAQueuedCandidateIsRetrievedAsBeforeWhenNothingIsRetired(t *testing.T) {
+	t.Setenv(retiredModelsVariable, "")
+	fixture, _ := twoModelExam(t)
+	fixture.service.retrieveQueuedCandidateOfRunningJob(context.Background(), fixture.candidate)
+	require.Equal(t, 1, fixture.orthanc.retrieved())
+	fixture.requireModelsStarted()
+}
+
+type countingModalityQuery struct {
+	orthancApplication.OrthancQueryServiceInterface
+	calls int
+}
+
+func (query *countingModalityQuery) FindModalityStudies(context.Context, orthancServiceTypes.FindModalityStudies) ([]orthancAPITypes.QueryModalityStudyAnswersResponse, string, error) {
+	query.calls++
+	return nil, "", errors.New("unreachable")
+}
+
+type noCandidateQueries struct {
+	domainRepository.InferenceQueryRepositoryInterface
+}
+
+func (noCandidateQueries) ListCandidatesByJob(string) ([]entity.InferenceIngestionCandidate, error) {
+	return nil, errors.New(apiError.MissingRecord)
+}
+
+func TestTheRunningJobOfARetiredModelQueriesNoPACS(t *testing.T) {
+	for setting, asked := range map[string]int{"": 2, "EchoModel=OtherModel": 1} {
+		t.Setenv(retiredModelsVariable, setting)
+		query := &countingModalityQuery{}
+		service := &InferenceCommandService{InferenceQueryRepositoryInterface: noCandidateQueries{}, OrthancQueryServiceInterface: query}
+		noon := time.Date(2026, 1, 2, 17, 0, 0, 0, time.UTC)
+		for _, model := range []string{"EchoModel", "OtherModel"} {
+			require.NoError(t, service.executeInferenceIngestionJob(context.Background(), entity.InferenceIngestionJob{
+				ID: "job-" + model, TenantID: "tenant-a", ModelName: model, DICOMModality: "PACS", Status: entity.InferenceIngestionJobStatusRunning,
+			}, noon, map[string][]orthancAPITypes.QueryModalityStudyAnswersResponse{}))
 		}
-		require.NoError(t, service.persistCandidateRetrievalResult(context.Background(), job, candidate, candidateRetrievalResult{
-			Outcome: candidateRetrievalOutcomeSuccess, OrthancJobIDs: []string{"move-1"},
-		}))
-		require.Equal(t, entity.InferenceIngestionCandidateStatusRetrieved, state.candidates[candidate.ID].Status)
-		require.Empty(t, state.runs)
-		require.Zero(t, dispatcher.dispatchCalls)
+		require.Equal(t, asked, query.calls, "setting %q", setting)
+	}
+}
+
+// A run asked for before the model was retired ends at once, and gives the
+// quota back since nothing of it was sent.
+func TestAPendingExecutionIsClosedAndItsQuotaGivenBackWhenTheCandidateIsSettled(t *testing.T) {
+	fixture := newGateFixture(t, entity.InferenceIngestionCandidateStatusRetrieved, nothingStored)
+	t.Setenv(retiredModelsVariable, "")
+	result, err := fixture.reprocess()
+	require.NoError(t, err)
+	require.Len(t, result.Executions, 1)
+	quota := fixture.service.InferenceQuotaManagerInterface.(*recordingInferenceQuotaManager)
+	require.Empty(t, quota.refunded)
+
+	t.Setenv(retiredModelsVariable, "EchoModel")
+	fixture.service.retrieveQueuedCandidateOfRunningJob(context.Background(), fixture.stored())
+	execution := fixture.state.executions[result.Executions[0].ID]
+	require.Equal(t, entity.InferenceIngestionProcessingJobStatusSkipped, execution.Status)
+	require.Equal(t, entity.InferenceIngestionProcessingJobSkipReasonModelDisabled, *execution.SkipReasonCode)
+	require.Equal(t, entity.InferenceIngestionProcessingRunPhaseTerminal, fixture.state.runs[result.Run.ID].Phase)
+	require.Len(t, quota.refunded, 1)
+	require.Equal(t, result.Run.ID, quota.refunded[0].ReservationID)
+	require.Equal(t, entity.InferenceIngestionCandidateStatusStable, fixture.stored().Status)
+	require.Zero(t, fixture.orthanc.retrieved())
+	fixture.requireNoModelStarted()
+}
+
+// study-service was switched on first: its refusal ends the execution as
+// skipped, once, with no failure on the exam.
+func TestTheRefusalOfStudyServiceIsASkipNotAFailure(t *testing.T) {
+	for body, skipped := range map[string]bool{
+		`{"detail":"Model retired","code":"MODEL_RETIRED","replacedBy":"model-two"}`: true,
+		`{"detail":"Upgrade in progress"}`:                                           false,
+	} {
+		runID := "run-1"
+		runs := &committedExecutionRepository{execution: entity.InferenceIngestionProcessingJob{
+			ID: "execution-1", ProcessingRunID: &runID, Status: entity.InferenceIngestionProcessingJobStatusPending,
+		}}
+		commands := &guardedDispatchCommandRepository{}
+		dispatcher := &guardedProcessingDispatcher{dispatchErrors: []error{&DispatchStudyHTTPError{StatusCode: http.StatusConflict, Body: body}}}
+		service := &InferenceCommandService{
+			InferenceCommandRepositoryInterface: commands, InferenceProcessingRunRepositoryInterface: runs, ProcessingDispatcherInterface: dispatcher,
+		}
+		configureReadyInferenceContainer(service)
+		err := service.dispatchCandidateToStudyService(context.Background(),
+			entity.InferenceIngestionJob{ID: "ingestion-1", ContainerID: "container-1", ModelName: "model-one"},
+			entity.InferenceIngestionCandidate{ID: "candidate-1", TenantID: "tenant-a"}, runID, "request-1", "", "")
+		require.Equal(t, skipped, err == nil, "%v", err)
+		require.Equal(t, 1, dispatcher.dispatchCalls)
+		if !skipped {
+			continue
+		}
+		require.Len(t, runs.transitions, 1)
+		require.Equal(t, entity.InferenceIngestionProcessingJobStatusSkipped, runs.transitions[0].Status)
+		require.Equal(t, entity.InferenceIngestionProcessingJobSkipReasonModelDisabled, runs.transitions[0].SkipReason.Code)
+		for _, update := range commands.dispatchStateUpdates {
+			require.Nil(t, update.LastDispatchError)
+		}
 	}
 }
 
@@ -233,4 +359,113 @@ func TestAStoredReportOfARetiredModelNeverStartsItsContainer(t *testing.T) {
 			require.EqualError(t, err, apiError.ReportNotAvailable)
 		}
 	}
+}
+
+// lateModelInfoAPI answers from the second question on.
+type lateModelInfoAPI struct {
+	dockerInferenceTypes.DockerInferenceAPIInterface
+	calls int
+}
+
+func (api *lateModelInfoAPI) GetModelInfo(context.Context, string) (dockerInferenceTypes.GetModelInfoResponse, error) {
+	api.calls++
+	if api.calls == 1 {
+		return dockerInferenceTypes.GetModelInfoResponse{}, nil // an answer that names no model
+	}
+	return dockerInferenceTypes.GetModelInfoResponse{Success: true, Data: dockerInferenceTypes.ModelInfo{ModelName: "CardioSyntax"}}, nil
+}
+
+// The model could not be named at the first check: it is refused when its
+// container names it, before any image is read.
+func TestADirectPredictionIsRefusedAsSoonAsTheModelIsNamed(t *testing.T) {
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
+	t.Setenv(retiredModelsVariable, siteRetiredModels)
+	api := &lateModelInfoAPI{}
+	service := &InferenceCommandService{
+		InferenceQueryRepositoryInterface: containerModelRepository{model: entity.InferenceModel{TenantID: "t1", ContainerID: "c1"}},
+		TenantStudies:                     retrievedTenantStudies{"t1": {"1.2.3"}},
+		DockerSDKInterface: &guardedDispatchDockerSDK{containerInfos: []dockerTypes.GetContainerInfoResult{
+			{Name: "/m", Lifecycle: dockerTypes.LifecycleRunning}, {Name: "/m", Lifecycle: dockerTypes.LifecycleRunning},
+		}},
+		DockerInferenceAPIInterface: api,
+	}
+	_, err := service.PredictInferenceModel(context.Background(), "t1", "c1", nil, serviceTypes.PredictInferenceModel{
+		StudyInstanceUID: "1.2.3", SeriesInstanceUIDs: []string{"1.2.3.4"},
+	})
+	require.EqualError(t, err, apiError.ModelRetired)
+	require.Equal(t, 2, api.calls)
+}
+
+type knownJobDispatcher struct {
+	*guardedProcessingDispatcher
+	job serviceTypes.StudyServiceJob
+	err error
+}
+
+func (dispatcher *knownJobDispatcher) GetJobByID(_ context.Context, _, jobID string) (serviceTypes.StudyServiceJob, bool, error) {
+	return dispatcher.job, dispatcher.err == nil && dispatcher.job.JobID == jobID, dispatcher.err
+}
+
+func TestAPreparedRunOfARetiredModelNeedsAnAcceptedJob(t *testing.T) {
+	containerID := strings.Repeat("a", 64)
+	for name, test := range map[string]struct {
+		setting, jobID string
+		job            serviceTypes.StudyServiceJob
+		lookup         error
+		runs           bool
+	}{
+		"nothing retired":               {runs: true},
+		"no job":                        {setting: siteRetiredModels},
+		"a job nobody knows":            {setting: siteRetiredModels, jobID: "job-1"},
+		"the job of another model":      {setting: siteRetiredModels, jobID: "job-1", job: serviceTypes.StudyServiceJob{JobID: "job-1", ModelName: "DeepCORO-SYNTAX"}},
+		"its accepted job":              {setting: siteRetiredModels, jobID: "job-1", job: serviceTypes.StudyServiceJob{JobID: "job-1", ModelName: "CardioSyntax"}, runs: true},
+		"study-service does not answer": {setting: siteRetiredModels, jobID: "job-1", lookup: errors.New("timeout"), runs: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(retiredModelsVariable, test.setting)
+			predictor := &recordingManagedPredictor{response: dockerInferenceTypes.PredictResponse{Success: true}}
+			service := &InferenceCommandService{
+				DockerSDKInterface: &managedGatewayDockerSDK{info: dockerTypes.GetContainerInfoResult{ID: containerID, Name: "/m"}},
+				InferenceQueryRepositoryInterface: &managedGatewayRepository{model: entity.InferenceModel{
+					TenantID: "tenant-a", ContainerID: containerID,
+					Deployment: &entity.InferenceModelDeployment{ContainerID: containerID, ModelName: "CardioSyntax"},
+				}},
+				ModelManager:                  predictor,
+				ProcessingDispatcherInterface: &knownJobDispatcher{job: test.job, err: test.lookup},
+			}
+			ctx := context.Background()
+			if test.jobID != "" {
+				ctx = entity.WithStudyServiceJob(ctx, test.jobID)
+			}
+			_, err := service.PredictPreparedInferenceModel(ctx, "tenant-a", "m", dockerInferenceTypes.PredictRequest{})
+			if test.runs {
+				require.NoError(t, err)
+				require.Equal(t, 1, predictor.calls)
+				return
+			}
+			require.EqualError(t, err, apiError.ModelRetired)
+			require.Zero(t, predictor.calls)
+		})
+	}
+}
+
+// The registration and the ingestion job named "CardioSyntax" now hold
+// DeepCORO-SYNTAX: an old CardioSyntax result is not given its identity.
+func TestAStoredResultOfARetiredModelKeepsItsIdentity(t *testing.T) {
+	registration := func(info *dockerInferenceTypes.ModelInfo, deployed string) viewerModelDirectory {
+		return viewerModelDirectory{
+			entries: []viewerModelEntry{{info: info, model: entity.InferenceModel{ID: "m1", Name: "CardioSyntax", ContainerID: "c1",
+				Deployment: &entity.InferenceModelDeployment{ContainerID: "c1", ModelName: deployed, ArtifactModelID: "artifact"}}}},
+			jobs: []entity.InferenceIngestionJob{{ModelName: "CardioSyntax", ModelID: "m1", ContainerID: "c1"}},
+		}
+	}
+	replacement := &dockerInferenceTypes.ModelInfo{ModelID: "deepcoro-syntax", ModelName: "DeepCORO-SYNTAX"}
+	t.Setenv(retiredModelsVariable, siteRetiredModels)
+	require.Nil(t, registration(replacement, "").match("CardioSyntax", "1.1.2"))
+	require.Nil(t, registration(nil, "DeepCORO-SYNTAX").match("CardioSyntax", "1.1.2"))
+	require.NotNil(t, registration(nil, "CardioSyntax").match("CardioSyntax", "1.1.2"))
+	require.NotNil(t, registration(nil, "").match("CardioSyntax", "1.1.2"), "nothing says that it holds another model")
+	require.NotNil(t, registration(replacement, "").match("DeepCORO-SYNTAX", "6.2.0"))
+	t.Setenv(retiredModelsVariable, "")
+	require.NotNil(t, registration(replacement, "").match("CardioSyntax", "1.1.2"), "as before")
 }
