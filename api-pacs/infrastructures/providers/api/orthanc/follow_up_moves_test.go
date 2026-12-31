@@ -22,6 +22,10 @@ func followUpFixture(t *testing.T) (*OrthancAPI, *diffOrthanc, *memoryStore, *ti
 	t.Helper()
 	now := time.Unix(1000, 0)
 	withTracker(t, &now)
+	lists, answers := seriesInstanceLists, studySeriesAnswers
+	seriesInstanceLists = &instanceListCache{lists: map[string]instanceList{}, failures: map[string]instanceList{}, now: time.Now}
+	studySeriesAnswers = &seriesAnswerCache{answers: map[string]seriesAnswer{}, failures: map[string]seriesAnswer{}, now: time.Now}
+	t.Cleanup(func() { seriesInstanceLists, studySeriesAnswers = lists, answers })
 	seriesMoves.now = func() time.Time { now = now.Add(time.Millisecond); return now }
 	store := newMemoryStore()
 	_ = seriesMoves.useStore(store)
@@ -44,7 +48,7 @@ func fetchLate(t *testing.T, api *OrthancAPI, number int) []types.QueryModalityR
 }
 
 func restedFollowUps(studyInstanceUID string) int {
-	asked, _ := seriesMoves.followUps(studyInstanceUID)
+	asked, _, _ := seriesMoves.followUps(studyInstanceUID)
 	return len(asked)
 }
 
@@ -219,5 +223,94 @@ func TestTheSeriesOfAStudyAreAskedForAsLongAsTheCallerWaits(t *testing.T) {
 	_, err := Init(server.URL).FindModalitySeriesByStudy(ctx, "PACS", "LOCAL", "1.2.3")
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 5*time.Second {
 		t.Fatalf("err = %v after %s; want the end of the caller's time", err, time.Since(started))
+	}
+}
+
+func TestTheNumberOfAFollowUpDoesNotComeBackOnceTheFirstIsForgotten(t *testing.T) {
+	_, _, _, now := followUpFixture(t)
+	start := *now
+	one := series("s9", "9", "1")
+	ask := func(at time.Duration) {
+		*now = start.Add(at)
+		_, last, _ := seriesMoves.followUps("1.2.3")
+		request := seriesMoveRequest(one, "LOCAL", 0)
+		markFollowUp(WithFollowUp(context.Background(), last+1), request)
+		id := at.String()
+		seriesMoves.enqueue(id, "PACS", request, one)
+		seriesMoves.dispatched(id, "job-"+id)
+	}
+	for _, at := range []time.Duration{0, 90 * time.Minute, 24*time.Hour + 5*time.Minute, 24*time.Hour + 15*time.Minute} {
+		ask(at)
+	}
+	asked, last, _ := seriesMoves.followUps("1.2.3")
+	if last != 4 || len(asked) != 3 {
+		t.Fatalf("highest number %d, times %v; want 4, and the three of the last day", last, asked)
+	}
+}
+
+func TestAFollowUpWhileTheExamGrowsMovesWholeAngiogramSeriesOnly(t *testing.T) {
+	api, fake, _, _ := followUpFixture(t)
+	fake.remote["s1"] = []string{"a", "a2"} // stored in part
+	fake.modality = map[string]string{"s1": "XA", "s2": "XA", "s3": "SR"}
+	retrieve := func(ctx context.Context) []types.QueryModalityResponse {
+		answers, err := api.RetrieveModalityStudyBySeries(ctx, "PACS", "LOCAL", "1.2.3", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answers
+	}
+	answers := retrieve(WithFollowUpWhileGrowing(context.Background(), 1))
+	if len(answers) != 1 || answers[0].SeriesInstanceUID != "s2" || fake.instanceQueries != 0 {
+		t.Fatalf("answers = %+v, image lists asked = %d; want the one missing angiogram series, and no list", answers, fake.instanceQueries)
+	}
+	DropWaitingFollowUps("1.2.3")
+	if answers = retrieve(WithFollowUp(context.Background(), 1)); len(answers) != 3 {
+		t.Fatalf("answers = %+v; want all three once the exam rested", answers)
+	}
+}
+
+// The most C-MOVE requests the follow-ups of one exam can make, with the limits
+// of late_images.go (8 while it grows, 12 once it rested): every move fails and
+// is sent four times, and each fetch has as many jobs as it can.
+func TestTheMostMovesTheFollowUpsOfAnExamCanSend(t *testing.T) {
+	api, fake, _, now := followUpFixture(t)
+	fake.jobState = "Failure"
+	fake.remote = map[string][]string{"s1": {"a", "a2"}, "s2": {"b", "b2"}, "s3": {"c", "c2"}}
+	fake.local = map[string][]string{"s1": {"a"}, "s2": {"b"}, "s3": {"c"}}
+	fake.unlisted = "s3"
+	for _, uid := range []string{"s4", "s5", "s6", "s7", "s8", "s9"} {
+		fake.remote[uid] = []string{uid}
+	}
+	t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "true")
+	fetch := func(ctx context.Context) int {
+		before := len(fake.moves)
+		if _, err := api.RetrieveModalityStudyBySeries(ctx, "PACS", "LOCAL", "1.2.3", false); err != nil {
+			t.Fatal(err)
+		}
+		for range 200 {
+			if !BackgroundMovesUnfinished() {
+				return len(fake.moves) - before
+			}
+			api.superviseOnce(context.Background())
+			*now = now.Add(31 * time.Second)
+		}
+		t.Fatal("the moves do not end")
+		return 0
+	}
+	total := 0
+	for number := 1; number <= 8; number++ {
+		sent := fetch(WithFollowUpWhileGrowing(context.Background(), number))
+		if total += sent; sent != 16 {
+			t.Fatalf("%d moves while growing; want 4 jobs, 4 times each", sent)
+		}
+	}
+	for number := 1; number <= 12; number++ {
+		sent := fetch(WithFollowUp(context.Background(), number))
+		if total += sent; sent != 20 {
+			t.Fatalf("%d moves once rested; want 5 jobs, 4 times each", sent)
+		}
+	}
+	if total != 368 {
+		t.Fatalf("%d moves in all; want 368", total)
 	}
 }

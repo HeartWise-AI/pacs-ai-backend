@@ -346,6 +346,9 @@ type caseExam struct {
 	uid       string
 	comes     []time.Duration // when each series reaches the PACS
 	images    int             // of a series, one a minute; 1 when not set
+	report    int             // the number of the series that is a report; 0 for none
+	never     int             // the number of the series that never arrives; 0 for none
+	forgotten int             // follow-ups made once rested that are no longer remembered
 	stored    map[int]int     // images of each series in the store
 	changedAt time.Duration
 	seen      int
@@ -408,15 +411,19 @@ func (room *caseRoom) exam(uid string) *caseExam {
 
 func (room *caseRoom) StudyStoredFacts(_ context.Context, data orthancServiceTypes.StudyStoredFactsQuery) (orthancAPITypes.StudyStoredFacts, error) {
 	exam := room.exam(data.StudyInstanceUID)
-	facts := orthancAPITypes.StudyStoredFacts{PACSSource: true, FollowUps: exam.rested, FollowUpsWhileGrowing: exam.growing}
+	facts := orthancAPITypes.StudyStoredFacts{PACSSource: true, FollowUps: exam.rested, LastFollowUp: exam.forgotten + len(exam.rested), FollowUpsWhileGrowing: exam.growing}
 	for index := range exam.comes {
 		announced, stored := exam.announced(index, room.at), exam.stored[index]
 		if announced == 0 {
 			continue
 		}
 		facts.LocalInstances += stored
+		modality := "XA"
+		if index > 0 && index == exam.report {
+			modality = "SR"
+		}
 		facts.SeriesFacts = append(facts.SeriesFacts, orthancAPITypes.SeriesStoredFacts{
-			SeriesInstanceUID: fmt.Sprintf("%s.%d", exam.uid, index), Modality: "XA",
+			SeriesInstanceUID: fmt.Sprintf("%s.%d", exam.uid, index), Modality: modality,
 			Announced: announced, Counted: true, Stored: stored, Complete: stored >= announced,
 		})
 	}
@@ -435,12 +442,15 @@ func (room *caseRoom) RetrieveModalityStudyBySeries(ctx context.Context, data or
 		require.Equal(room.t, exam.growing+1, number)
 		exam.growing = number
 	} else {
-		require.Equal(room.t, len(exam.rested)+1, number)
+		require.Equal(room.t, exam.forgotten+len(exam.rested)+1, number)
 		exam.rested = append(exam.rested, room.start.Add(room.at))
 	}
 	exam.fetched = append(exam.fetched, fmt.Sprintf("%d:%s:%d", int(room.at/time.Minute), kind, number))
 	if !room.broken {
 		for index := range exam.comes {
+			if index > 0 && index == exam.never || kind == "growing" && (exam.stored[index] > 0 || index > 0 && index == exam.report) {
+				continue
+			}
 			if images := exam.announced(index, room.at); images > 0 {
 				exam.stored[index] = images
 			}
@@ -586,5 +596,45 @@ func TestAnExamThatRestedForOneJobIsNoLongerGrowing(t *testing.T) {
 		}
 		require.Len(t, gathered.exams, 1)
 		require.False(t, gathered.exams[0].growing)
+	}
+}
+
+func TestAReportLeftDuringTheCaseIsFetchedOnceTheExamRested(t *testing.T) {
+	exam := &caseExam{uid: "1.2.1", comes: []time.Duration{0, 10 * time.Minute, 12 * time.Minute}, report: 2}
+	room := newCaseRoom(t, exam)
+	room.until(16)
+	require.Equal(t, []string{"15:growing:1"}, exam.fetched)
+	require.Zero(t, exam.stored[2])
+	room.until(60)
+	require.Equal(t, []string{"15:growing:1", "17:rested:1"}, exam.fetched)
+	exam.requireWhole(t)
+}
+
+func TestTheNextFollowUpIsNumberedAfterTheHighestThatIsRemembered(t *testing.T) {
+	exam := aCase("1.2.1", 5, 5)
+	exam.forgotten = 1
+	room := newCaseRoom(t, exam)
+	room.broken = true
+	room.until(200) // the room checks each number
+	require.Len(t, exam.rested, maxLateImageFollowUps)
+}
+
+// The worst exam: a series that never arrives, beside a case of an hour and then
+// counts that change, and rest, for as long as an exam is looked at.
+func TestAnExamIsFetchedTwentyTimesAtMostInADay(t *testing.T) {
+	for _, pause := range []int{6, 7, 11, 16, 26, 36, 61} {
+		exam := aCase("1.2.1", 5, 65)
+		exam.never = 4
+		for minute := 80; minute < 23*60; minute += pause {
+			exam.comes = append(exam.comes, time.Duration(minute)*time.Minute)
+		}
+		room := newCaseRoom(t, exam)
+		candidate := room.state.candidates[exam.uid]
+		candidate.FirstSeenAt = room.start
+		room.state.candidates[exam.uid] = candidate
+		room.until(24 * 60)
+		require.Equal(t, maxGrowingFollowUps, exam.growing, "a change every %d minutes", pause)
+		require.Len(t, exam.rested, maxLateImageFollowUpsInAll, "a change every %d minutes", pause)
+		require.Len(t, exam.fetched, 20)
 	}
 }

@@ -92,9 +92,11 @@ type StudyStoredFacts struct {
 	// by the viewer or in the background, has no final state yet.
 	MovesActive bool
 	// FollowUps is when series that came late were fetched in the last day,
-	// after the exam had rested; FollowUpsWhileGrowing how many times they
-	// were while it still grew (follow_up_moves.go).
+	// after the exam had rested, and LastFollowUp the highest number of these;
+	// FollowUpsWhileGrowing is how many times they were while it still grew
+	// (follow_up_moves.go).
 	FollowUps             []time.Time
+	LastFollowUp          int
 	FollowUpsWhileGrowing int
 	// Upload is set by the service that knows uploads: UploadFinished for a
 	// finished upload of the asking tenant, UploadUnderWay while an upload

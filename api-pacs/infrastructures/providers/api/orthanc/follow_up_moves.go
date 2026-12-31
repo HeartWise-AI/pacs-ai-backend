@@ -6,6 +6,7 @@ import (
 	"log"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"api-pacs/infrastructures/providers/api/orthanc/types"
@@ -46,7 +47,9 @@ func WithFollowUp(ctx context.Context, number int) context.Context {
 	return context.WithValue(ctx, followUpKey{}, followUpMark{number: number})
 }
 
-// WithFollowUpWhileGrowing marks one as the nth made while its exam grows.
+// WithFollowUpWhileGrowing marks one as the nth made while its exam grows. It
+// moves the angiogram series of which nothing is stored, and only these: the
+// PACS may still be receiving the others, which wait for the exam to rest.
 func WithFollowUpWhileGrowing(ctx context.Context, number int) context.Context {
 	return context.WithValue(ctx, followUpKey{}, followUpMark{number: number, growing: true})
 }
@@ -148,10 +151,18 @@ func (t *moveTracker) dropWaitingFollowUps(studyInstanceUID string) int {
 	return dropped
 }
 
+// wholeAngiogramSeries keeps what a follow-up made while the exam grows moves.
+func wholeAngiogramSeries(plan []plannedMove) []plannedMove {
+	return slices.DeleteFunc(plan, func(move plannedMove) bool {
+		return move.kind != moveWholeSeries || !strings.EqualFold(strings.TrimSpace(move.series.Modality), "XA")
+	})
+}
+
 // followUps gives the follow-ups the study had, those of which a move was
-// sent, in order: when each was asked for once the exam had rested, and how
-// many there were while it grew.
-func (t *moveTracker) followUps(studyInstanceUID string) (rested []time.Time, growing int) {
+// sent: when each was asked for once the exam had rested, in order, the highest
+// number of these, and how many there were while it grew. The number is not their
+// count: the first ones are forgotten (trackedMoveLifetime) before the others.
+func (t *moveTracker) followUps(studyInstanceUID string) (rested []time.Time, last, growing int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	asked := map[int]time.Time{}
@@ -163,11 +174,14 @@ func (t *moveTracker) followUps(studyInstanceUID string) (rested []time.Time, gr
 		}
 		if whileGrowing, _ := move.request[followUpGrowingField].(bool); whileGrowing {
 			growing = max(growing, number)
-		} else if at, known := asked[number]; !known || move.trackedAt.Before(at) {
+			continue
+		}
+		last = max(last, number)
+		if at, known := asked[number]; !known || move.trackedAt.Before(at) {
 			asked[number] = move.trackedAt
 		}
 	}
-	return slices.SortedFunc(maps.Values(asked), time.Time.Compare), growing
+	return slices.SortedFunc(maps.Values(asked), time.Time.Compare), last, growing
 }
 
 // followUpUnderWay reports whether a follow-up move was sent to Orthanc and

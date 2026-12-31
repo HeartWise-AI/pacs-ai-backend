@@ -327,6 +327,18 @@ type diffOrthanc struct {
 	local  map[string][]string // local store: series -> images
 	moves  []map[string]interface{}
 	jobs   []types.GetJobResponse // GET /jobs?expand
+
+	modality        map[string]string // of a series; XA when not set
+	unlisted        string            // the series whose images the PACS does not list
+	jobState        string            // of the moves taken; Running when not set
+	instanceQueries int
+}
+
+func (f *diffOrthanc) state() string {
+	if f.jobState != "" {
+		return f.jobState
+	}
+	return "Running"
 }
 
 func (f *diffOrthanc) handler(t *testing.T) http.Handler {
@@ -344,18 +356,29 @@ func (f *diffOrthanc) handler(t *testing.T) http.Handler {
 			id := "q-series"
 			if level == "Instance" {
 				id = "q-instances-" + query["SeriesInstanceUID"].(string)
+				f.instanceQueries++
 			}
 			_ = json.NewEncoder(w).Encode(types.QueryModalityResponse{ID: id})
 		case r.URL.Path == "/queries/q-series/answers":
 			var answers []types.QueryModalitySeriesAnswersResponse
-			for i, uid := range []string{"s1", "s2", "s3"} {
-				answers = append(answers, series(uid, strconv.Itoa(i+1), strconv.Itoa(len(f.remote[uid]))))
+			for i, uid := range []string{"s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"} {
+				if _, there := f.remote[uid]; !there && i > 2 {
+					continue
+				}
+				answer := series(uid, strconv.Itoa(i+1), strconv.Itoa(len(f.remote[uid])))
+				if answer.Modality = f.modality[uid]; answer.Modality == "" {
+					answer.Modality = "XA"
+				}
+				answers = append(answers, answer)
 			}
 			_ = json.NewEncoder(w).Encode(answers)
 		case strings.HasPrefix(r.URL.Path, "/queries/q-instances-"):
 			uid := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/queries/q-instances-"), "/answers")
 			var answers []map[string]string
 			for _, sop := range f.remote[uid] {
+				if uid == f.unlisted {
+					break
+				}
 				answers = append(answers, map[string]string{"SOPInstanceUID": sop})
 			}
 			_ = json.NewEncoder(w).Encode(answers)
@@ -386,11 +409,11 @@ func (f *diffOrthanc) handler(t *testing.T) http.Handler {
 			// The jobs set up by the test, then the moves taken here, still running.
 			jobs := append([]types.GetJobResponse{}, f.jobs...)
 			for _, move := range f.moves {
-				jobs = append(jobs, types.GetJobResponse{Type: dicomMoveJobType, State: "Running", Priority: uint(move["Priority"].(float64))})
+				jobs = append(jobs, types.GetJobResponse{Type: dicomMoveJobType, State: f.state(), Priority: uint(move["Priority"].(float64))})
 			}
 			_ = json.NewEncoder(w).Encode(jobs)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/jobs/"):
-			_ = json.NewEncoder(w).Encode(types.GetJobResponse{ID: strings.TrimPrefix(r.URL.Path, "/jobs/"), State: "Running", Type: dicomMoveJobType})
+			_ = json.NewEncoder(w).Encode(types.GetJobResponse{ID: strings.TrimPrefix(r.URL.Path, "/jobs/"), State: f.state(), Type: dicomMoveJobType})
 		default:
 			t.Errorf("unexpected call %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
