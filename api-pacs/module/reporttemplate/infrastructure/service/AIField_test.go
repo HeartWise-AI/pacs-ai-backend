@@ -586,10 +586,10 @@ func TestAUseIsLoggedWhenTheRequestOfTheUserEndsWhileTheModelWrites(t *testing.T
 	require.Equal(t, "request_ended", fixture.log.events[0].AIFieldReason)
 	require.Equal(t, 3, fixture.log.events[0].AIFieldInputs)
 
-	// The same with a deadline that passes.
+	// The same with a deadline that passes while the model writes: long enough to reach it on a busy machine.
 	fixture, chat = aiFixture(t)
 	chat.hold = make(chan struct{})
-	late, stop := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	late, stop := context.WithTimeout(context.Background(), time.Second)
 	defer stop()
 	result, err := fixture.GenerateAIField(late, member("u1"), storedID, "conclusion", study, "fr")
 	require.NoError(t, err)
