@@ -623,7 +623,11 @@ func (o *OrthancAPI) RetrieveModalityStudyBySeries(ctx context.Context, modality
 		return nil, err
 	}
 
-	jobs := batchMoves(planStudyMoves(orderSeriesForMove(remote), local))
+	plan := planStudyMoves(orderSeriesForMove(remote), local)
+	if FollowUpWhileGrowing(ctx) {
+		plan = wholeAngiogramSeries(plan)
+	}
+	jobs := batchMoves(plan)
 	results := make([]types.QueryModalityResponse, 0, len(jobs))
 	// Partly stored series whose images the PACS does not list: moved whole.
 	var unlisted []plannedMove
@@ -771,7 +775,7 @@ func (o *OrthancAPI) StudyStoredFacts(ctx context.Context, modalityIDs []string,
 	}
 	// Read last: a move that started while the store was read is seen.
 	facts.MovesActive = seriesMoves.unfinishedForStudy(studyInstanceUID, seriesInstanceUIDs)
-	facts.FollowUps = seriesMoves.followUps(studyInstanceUID)
+	facts.FollowUps, facts.LastFollowUp, facts.FollowUpsWhileGrowing = seriesMoves.followUps(studyInstanceUID)
 	facts.ShortVerified = len(short) > 0 && len(short) == facts.Missing && len(verified) == len(short) && !facts.MovesActive
 	for index := range facts.SeriesFacts {
 		series := &facts.SeriesFacts[index]
