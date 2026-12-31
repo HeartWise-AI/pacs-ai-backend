@@ -7846,14 +7846,14 @@
           "headline": {
             "allOf": [{ "$ref": "#/components/schemas/WorklistHeadlineText" }],
             "nullable": true,
-            "description": "Null when nothing certain can be said; never a normal result then. The headline of an echocardiogram without a finding is its LVEF alone, of level none, the measured one before the estimate."
+            "description": "Null when nothing certain can be said; never a normal result then. The headline of an echocardiogram without a finding is its LVEF alone, of level none, the measured one before the estimate. Two LVEF values 10 points or more apart, or on two sides of 50 %, are both in the headline."
           },
           "level": { "type": "string", "enum": ["abnormal", "normal", "none"] },
           "provisional": {
             "type": "boolean",
             "description": "A result of the study was made on a part of the exam. Such a result has no sentence."
           },
-          "modelName": { "type": "string", "description": "The model of the headline; empty without one." },
+          "modelName": { "type": "string", "description": "The model of the headline; empty without one. When the headline gives several LVEF values, the one a report takes: measured, PanEcho, EchoAlign, CathEF-CLIP." },
           "lines": {
             "type": "array",
             "items": {

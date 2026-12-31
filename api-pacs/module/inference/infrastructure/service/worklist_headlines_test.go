@@ -350,6 +350,65 @@ func TestWorklistHeadlinesLeaveOutRetiredAndHiddenModels(t *testing.T) {
 	require.Empty(t, backend.elements)
 }
 
+// The LVEF of a model that the user may not see, that the site hides or whose
+// result is provisional does not show through the main line.
+func TestWorklistHeadlineOfTwoLVEFsNamesOnlyWhatTheUserSees(t *testing.T) {
+	study := headlineStudy(1)
+	const both = "FEVG ~20 % ou ~34 % selon le modèle, réduite"
+	partial := &entity.ExamCoverageWire{}
+	require.NoError(t, json.Unmarshal([]byte(`{"kind":"partial"}`), partial))
+	for name, expected := range map[string]struct {
+		fr      string
+		allowed func(serviceTypes.StudyLatestModelResults) serviceTypes.StudyLatestModelResults
+		retired string
+		latest  func(string, []serviceTypes.StudyServiceLatestResult) []serviceTypes.StudyServiceLatestResult
+	}{
+		"both": {fr: both},
+		"restricted": {fr: "FEVG ~34 %, réduite", allowed: func(results serviceTypes.StudyLatestModelResults) serviceTypes.StudyLatestModelResults {
+			results.Results = slices.DeleteFunc(results.Results, func(result serviceTypes.StudyLatestModelResult) bool { return result.ModelName == "EchoAlign" })
+			return results
+		}},
+		"retired and hidden":   {fr: "FEVG ~34 %, réduite", retired: "EchoAlign=PanEcho:hidden"},
+		"retired, still shown": {fr: both, retired: "EchoAlign=PanEcho"},
+		"provisional": {fr: "FEVG ~34 %, réduite", latest: func(_ string, results []serviceTypes.StudyServiceLatestResult) []serviceTypes.StudyServiceLatestResult {
+			for index := range results {
+				if results[index].ModelName == "EchoAlign" {
+					results[index].ExamCoverage = partial
+				}
+			}
+			return results
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(retiredModelsVariable, expected.retired)
+			service, backend := newHeadlineService(t, map[string]string{study: "echo_both_quiet"})
+			backend.latest = expected.latest
+			backend.resolved = func(_, answer string) string { // PanEcho 57.8, EchoAlign 58.4
+				var resolved map[string]any
+				require.NoError(t, json.Unmarshal([]byte(answer), &resolved))
+				for _, element := range resolved["elements"].([]any) {
+					element := element.(map[string]any)
+					for id, number := range map[string]string{"panecho.lvef": "34", "echoalign.lvef": "20"} {
+						if element["id"] == id {
+							element["value"], element["sentence"] = json.Number(number), map[string]string{"fr": "FEVG : ~" + number + " %.", "en": "LVEF: ~" + number + "%."}
+						}
+					}
+				}
+				changed, err := json.Marshal(resolved)
+				require.NoError(t, err)
+				return string(changed)
+			}
+			answer, err := service.GetWorklistHeadlines(context.Background(), serviceTypes.GetWorklistHeadlines{TenantID: "tenant-a", StudyInstanceUIDs: []string{study}, Allowed: expected.allowed})
+			require.NoError(t, err)
+			require.Equal(t, expected.fr, headlineFR(answer.Studies[study]))
+			body, err := json.Marshal(answer)
+			require.NoError(t, err)
+			require.Equal(t, expected.fr == both, strings.Contains(string(body), "20 %"))
+			require.Equal(t, expected.fr == both, strings.Contains(string(body), "EchoAlign"))
+		})
+	}
+}
+
 func TestWorklistHeadlinesRefuseABadRequest(t *testing.T) {
 	service, backend := newHeadlineService(t, nil)
 	many := []string{}

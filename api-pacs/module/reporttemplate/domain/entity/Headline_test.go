@@ -2,12 +2,17 @@ package entity
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -111,7 +116,7 @@ func TestHeadlineOfAnExam(t *testing.T) {
 		// An echo without a finding: its LVEF alone, the measured one first, and none when that one cannot be read.
 		"echo_sr_all_quiet":       {LevelNone, "echo-sr-measurements", "FEVG mesurée : 55 %", "Measured LVEF: 55%"},
 		"echo_sr_lvef_only":       {LevelNone, "echo-sr-measurements", "FEVG mesurée : 55 %", "Measured LVEF: 55%"},
-		"echo_sr_reduced_lvef":    {LevelAbnormal, "echo-sr-measurements", "FEVG mesurée : 35 %, réduite", "Measured LVEF: 35%, reduced"},
+		"echo_sr_reduced_lvef":    {LevelAbnormal, "echo-sr-measurements", "FEVG mesurée : 35 %, estimation IA : ~58 %", "Measured LVEF: 35%, AI estimate: ~58%"},
 		"echo_sr_unreadable_lvef": {level: LevelNone},
 		"panecho_quiet":           {LevelNone, "PanEcho", quietFR, quietEN},
 		"panecho_old_quiet":       {LevelNone, "PanEcho", quietFR, quietEN},
@@ -555,17 +560,17 @@ func TestTheLVEFOfAnEcho(t *testing.T) {
 		"under it":                      {estimate: "49", level: LevelAbnormal, fr: "FEVG ~49 %, réduite", en: "LVEF ~49%, reduced"},
 		"measured":                      {estimate: "58", measured: "55 %", level: LevelNone, fr: "FEVG mesurée : 55 %", en: "Measured LVEF: 55%"},
 		"measured at the cut-off":       {estimate: "58", measured: "50 %", level: LevelNone, fr: "FEVG mesurée : 50 %", en: "Measured LVEF: 50%"},
-		"measured under it":             {estimate: "58", measured: "49,5 %", level: LevelAbnormal, fr: "FEVG mesurée : 49,5 %, réduite", en: "Measured LVEF: 49.5%, reduced"},
+		"measured under it":             {estimate: "58", measured: "49,5 %", level: LevelAbnormal, fr: "FEVG mesurée : 49,5 %, estimation IA : ~58 %", en: "Measured LVEF: 49.5%, AI estimate: ~58%"},
 		"both reduced":                  {estimate: "38", measured: "35 %", level: LevelAbnormal, fr: "FEVG mesurée : 35 %, réduite", en: "Measured LVEF: 35%, reduced"},
-		"measured normal, estimate not": {estimate: "38", measured: "55 %", level: LevelAbnormal, fr: "FEVG mesurée : 55 %, estimation IA : ~38 %, réduite", en: "Measured LVEF: 55%, AI estimate: ~38%, reduced"},
+		"measured normal, estimate not": {estimate: "38", measured: "55 %", level: LevelAbnormal, fr: "FEVG mesurée : 55 %, estimation IA : ~38 %", en: "Measured LVEF: 55%, AI estimate: ~38%"},
 		"measured unreadable":           {estimate: "58", measured: unreadable, level: LevelNone},
 		"measured unreadable, reduced":  {estimate: "38", measured: unreadable, level: LevelAbnormal, fr: "FEVG ~38 %, réduite", en: "LVEF ~38%, reduced"},
 		"line of the estimate": {estimate: "38", conclusion: line("FEVG modérément réduite (estimation IA : 38 % ± 9,7)", "Moderately reduced LVEF (AI estimate: 38 % ± 9.7)"),
 			level: LevelAbnormal, fr: "FEVG ~38 %, modérément réduite", en: "LVEF ~38%, moderately reduced"},
 		"line of the estimate, measured normal": {estimate: "38", measured: "55 %", conclusion: line("FEVG modérément réduite (estimation IA : 38 ± 10 %)", "Moderately reduced LVEF (AI estimate: 38 ± 10%)"),
-			level: LevelAbnormal, fr: "FEVG mesurée : 55 %, estimation IA : ~38 %, modérément réduite", en: "Measured LVEF: 55%, AI estimate: ~38%, moderately reduced"},
+			level: LevelAbnormal, fr: "FEVG mesurée : 55 %, estimation IA : ~38 %", en: "Measured LVEF: 55%, AI estimate: ~38%"},
 		"line of the estimate, measured reduced": {estimate: "25", measured: "45 %", conclusion: line("FEVG sévèrement réduite (estimation IA : 25 % ± 9,7)", "Severely reduced LVEF (AI estimate: 25 % ± 9.7)"),
-			level: LevelAbnormal, fr: "FEVG mesurée : 45 %, réduite", en: "Measured LVEF: 45%, reduced"},
+			level: LevelAbnormal, fr: "FEVG mesurée : 45 %, estimation IA : ~25 %, réduite", en: "Measured LVEF: 45%, AI estimate: ~25%, reduced"},
 		"line of the measured": {estimate: "58", conclusion: line("FEVG légèrement réduite (mesuré : SGL -12,1 % ; FEVG 45 %)", "Mildly reduced LVEF (measured: GLS -12.1 %; LVEF 45 %)"),
 			level: LevelAbnormal, fr: "FEVG mesurée : 45 %, légèrement réduite", en: "Measured LVEF: 45%, mildly reduced"},
 		"line with another number": {estimate: "58", conclusion: line("FEVG légèrement réduite (mesuré : SGL -12,1 %)", "Mildly reduced LVEF (measured: GLS -12.1 %)"),
@@ -600,6 +605,547 @@ func TestTheLVEFOfAnEcho(t *testing.T) {
 		fr, en := written(headline)
 		require.Equal(t, []string{expected.level, expected.fr, expected.en}, []string{headline.Level, fr, en}, name)
 	}
+}
+
+// Two LVEF values that do not say the same are both in the headline; otherwise it has the one
+// that a report takes. Values are given as model: number.
+func TestTheHeadlineSaysTwoLVEFs(t *testing.T) {
+	const sr, pan, align, cath = "echo-sr-measurements", "PanEcho", "EchoAlign", "CathEF-CLIP"
+	elements := map[string]string{sr: measuredLVEF, pan: "panecho.lvef", align: "echoalign.lvef", cath: "cathef-clip.lvef"}
+	fact := func(model, id, value, fr, en string) Fact {
+		return Fact{ID: id, State: ElementAssessed, Source: &FactSource{ModelName: model, JobID: "job-" + model}, Value: json.RawMessage(value), Sentence: &Text{FR: fr, EN: en}}
+	}
+	line := func(place, finding, english string) string {
+		return `[{"fr":"` + place + ` — ` + finding + `","en":"Place — ` + english + `"}]`
+	}
+	severe := line("Ventricule gauche", "Fonction systolique VG sévèrement réduite (estimation IA, 71 %)", "Severely reduced LV systolic function (AI estimate, 71 %)")
+	mitral := line("Valve mitrale", "Insuffisance mitrale sévère (estimation IA, 90 %)", "Severe mitral regurgitation (AI estimate, 90 %)")
+	for name, expected := range map[string]struct {
+		values               map[string]string
+		conclusion           string // of EchoAlign
+		level, model, fr, en string
+	}{
+		"demo":                          {map[string]string{pan: "34", align: "20"}, "", LevelAbnormal, pan, "FEVG ~20 % ou ~34 % selon le modèle, réduite", "LVEF ~20% or ~34% depending on the model, reduced"},
+		"the other way":                 {map[string]string{pan: "20", align: "34"}, "", LevelAbnormal, pan, "FEVG ~20 % ou ~34 % selon le modèle, réduite", "LVEF ~20% or ~34% depending on the model, reduced"},
+		"10 points":                     {map[string]string{pan: "30", align: "40"}, "", LevelAbnormal, pan, "FEVG ~30 % ou ~40 % selon le modèle, réduite", "LVEF ~30% or ~40% depending on the model, reduced"},
+		"9 points":                      {map[string]string{pan: "31", align: "40"}, "", LevelAbnormal, pan, "FEVG ~31 %, réduite", "LVEF ~31%, reduced"},
+		"9 points, the other way":       {map[string]string{pan: "40", align: "31"}, "", LevelAbnormal, pan, "FEVG ~40 %, réduite", "LVEF ~40%, reduced"},
+		"two sides":                     {map[string]string{pan: "50", align: "49"}, "", LevelAbnormal, pan, "FEVG ~49 % ou ~50 % selon le modèle", "LVEF ~49% or ~50% depending on the model"},
+		"both normal, near":             {map[string]string{pan: "55", align: "64"}, "", LevelNone, pan, "FEVG ~55 %", "LVEF ~55%"},
+		"both normal, far":              {map[string]string{pan: "65", align: "55"}, "", LevelNone, pan, "FEVG ~55 % ou ~65 % selon le modèle", "LVEF ~55% or ~65% depending on the model"},
+		"the same":                      {map[string]string{pan: "34", align: "34"}, "", LevelAbnormal, pan, "FEVG ~34 %, réduite", "LVEF ~34%, reduced"},
+		"one model":                     {map[string]string{align: "20"}, "", LevelAbnormal, align, "FEVG ~20 %, réduite", "LVEF ~20%, reduced"},
+		"function without a number":     {map[string]string{pan: "34", align: "20"}, severe, LevelAbnormal, pan, "FEVG ~20 % ou ~34 % selon le modèle, réduite", "LVEF ~20% or ~34% depending on the model, reduced"},
+		"function, both numbers normal": {map[string]string{pan: "65", align: "55"}, severe, LevelAbnormal, align, "Fonction systolique VG sévèrement réduite", "Severely reduced LV systolic function"},
+		"a worse finding":               {map[string]string{pan: "34", align: "20"}, mitral, LevelAbnormal, align, "Insuffisance mitrale sévère", "Severe mitral regurgitation"},
+		"a finding, both normal":        {map[string]string{pan: "65", align: "55"}, mitral, LevelAbnormal, align, "Insuffisance mitrale sévère", "Severe mitral regurgitation"},
+		"not a possible value":          {map[string]string{pan: "34", align: "150"}, "", LevelAbnormal, pan, "FEVG ~34 %, réduite", "LVEF ~34%, reduced"},
+		"measured, far":                 {map[string]string{sr: "35", pan: "48"}, "", LevelAbnormal, sr, "FEVG mesurée : 35 %, estimation IA : ~48 %, réduite", "Measured LVEF: 35%, AI estimate: ~48%, reduced"},
+		"measured, near":                {map[string]string{sr: "35", pan: "38", align: "41"}, "", LevelAbnormal, sr, "FEVG mesurée : 35 %, réduite", "Measured LVEF: 35%, reduced"},
+		"measured, both normal, far":    {map[string]string{sr: "70", align: "55"}, "", LevelNone, sr, "FEVG mesurée : 70 %, estimation IA : ~55 %", "Measured LVEF: 70%, AI estimate: ~55%"},
+		"measured, two estimates":       {map[string]string{sr: "55", pan: "58", align: "45"}, "", LevelAbnormal, sr, "FEVG mesurée : 55 %, estimations IA : ~45 % ou ~58 %", "Measured LVEF: 55%, AI estimates: ~45% or ~58%"},
+		"angiogram and echo":            {map[string]string{cath: "45", pan: "55"}, "", LevelAbnormal, pan, "FEVG ~45 % ou ~55 % selon le modèle", "LVEF ~45% or ~55% depending on the model"},
+		"angiogram and echo, reduced":   {map[string]string{cath: "30", align: "42"}, "", LevelAbnormal, align, "FEVG ~30 % ou ~42 % selon le modèle, réduite", "LVEF ~30% or ~42% depending on the model, reduced"},
+		"angiogram and measured":        {map[string]string{cath: "30", sr: "60"}, "", LevelAbnormal, sr, "FEVG mesurée : 60 %, estimation IA : ~30 %", "Measured LVEF: 60%, AI estimate: ~30%"},
+		"three models":                  {map[string]string{cath: "30", pan: "42", align: "38"}, "", LevelAbnormal, pan, "FEVG ~30 %, ~38 % ou ~42 % selon le modèle, réduite", "LVEF ~30%, ~38% or ~42% depending on the model, reduced"},
+	} {
+		models, facts := []string{}, []Fact{}
+		for model, value := range expected.values {
+			models = append(models, model)
+			sign := "~"
+			if model == sr {
+				sign = ""
+				noStenosis := fact(model, "echo-sr.as-grade", `"none"`, "Pas de sténose aortique au Doppler (mesurée).", "No AS by Doppler (measured).")
+				facts = append(facts, noStenosis)
+			}
+			facts = append(facts, fact(model, elements[model], value, "FEVG : "+sign+value+" %.", "LVEF: "+sign+value+"%."))
+			switch model {
+			case cath:
+				call := map[bool]string{true: `"reduced"`, false: `"preserved"`}[value < "40"]
+				facts = append(facts, fact(model, "cathef-clip.reduced-ef", call, "Appel.", "Call."))
+			case pan:
+				facts = append(facts, fact(model, "panecho.lv-systolic-function", `"2"`, "Fonction.", "Function."), fact(model, "panecho.conclusion", `[]`, "Aucune anomalie.", "None."))
+			case align:
+				conclusion := expected.conclusion
+				if conclusion == "" {
+					conclusion = `[]`
+				}
+				facts = append(facts, fact(model, "echoalign.lv-systolic-function", `"normal"`, "Fonction.", "Function."), fact(model, "echoalign.conclusion", conclusion, "Aucune anomalie.", "None."))
+			}
+		}
+		headline := HeadlineOf(models, facts, CoronarySides{}, true)
+		fr, en := written(headline)
+		require.Equal(t, []string{expected.level, expected.model, expected.fr, expected.en}, []string{headline.Level, headline.ModelName, fr, en}, name)
+		for _, line := range headline.Lines { // each stays the one of its model
+			require.NotContains(t, line.Text.FR, "selon le modèle", name)
+		}
+		if name == "demo" {
+			require.Len(t, headline.Lines, 2)
+			require.Equal(t, "FEVG ~34 %, réduite", headline.Lines[0].Text.FR)
+			require.Equal(t, "FEVG ~20 %, réduite", headline.Lines[1].Text.FR)
+		}
+		// A result left out takes the quiet headline away, two values or not.
+		if expected.level == LevelNone {
+			require.Nil(t, HeadlineOf(models, facts, CoronarySides{}, false).Text, name)
+		}
+	}
+}
+
+// The LVEF of the headline when the values agree: a measured line before an estimate, the more
+// severe of the measured ones with its note, PanEcho before EchoAlign between estimates. An
+// impossible or unreadable measured value is not printed and counts for no difference.
+func TestWhichLVEFLeads(t *testing.T) {
+	const sr, pan, align = "echo-sr-measurements", "PanEcho", "EchoAlign"
+	graded := func(wordFR, howFR, wordEN, howEN string) string {
+		return `[{"fr":"Ventricule gauche — FEVG ` + wordFR + ` réduite ` + howFR + `","en":"Left ventricle — ` + wordEN + ` reduced LVEF ` + howEN + `"}]`
+	}
+	severe := graded("sévèrement", "(mesuré : FEVG 25 %)", "Severely", "(measured: LVEF 25 %)")
+	severeAI := graded("sévèrement", "(estimation IA : 28 % ± 9,7)", "Severely", "(AI estimate: 28 % ± 9.7)")
+	const noteFR, noteEN = " (discordant : non signalé par l'estimation IA)", " (discordant: not flagged by the AI estimate)"
+	type run struct{ number, beside, conclusion string } // beside: the measured value in its sentence
+	for name, expected := range map[string]struct {
+		runs                 map[string]run
+		level, model, fr, en string
+	}{
+		"measured, severe in the report": {map[string]run{sr: {number: "25"}, pan: {"28", "25", severe}}, LevelAbnormal, pan,
+			"FEVG mesurée : 25 %, sévèrement réduite", "Measured LVEF: 25%, severely reduced"},
+		"one model, measured in its report only": {map[string]run{pan: {number: "25", conclusion: graded("sévèrement", "(mesuré : SGL -12,1 % ; FEVG 25 %)", "Severely", "(measured: GLS -12.1 %; LVEF 25 %)")}}, LevelAbnormal, pan,
+			"FEVG mesurée : 25 %, sévèrement réduite", "Measured LVEF: 25%, severely reduced"},
+		"the second model has the measured line": {map[string]run{pan: {number: "28"}, align: {number: "27", conclusion: severe}}, LevelAbnormal, align,
+			"FEVG mesurée : 25 %, sévèrement réduite", "Measured LVEF: 25%, severely reduced"},
+		"measured in a report only, estimates far apart": {map[string]run{pan: {number: "20"}, align: {number: "34", conclusion: severe}}, LevelAbnormal, align,
+			"FEVG mesurée : 25 %, sévèrement réduite", "Measured LVEF: 25%, severely reduced"},
+		"a note is kept": {map[string]run{sr: {number: "45"}, pan: {"49", "45", graded("légèrement", "(mesuré : FEVG 45 %)"+noteFR, "Mildly", "(measured: LVEF 45 %)"+noteEN)}}, LevelAbnormal, pan,
+			"FEVG mesurée : 45 %, légèrement réduite (discordant avec l'estimation IA)", "Measured LVEF: 45%, mildly reduced (discordant with the AI estimate)"},
+		"another note is kept": {map[string]run{sr: {number: "35"}, pan: {"38", "35", graded("modérément", "(mesuré : FEVG 35 %) (mesures discordantes)", "Moderately", "(measured: LVEF 35 %) (discordant measurements)")}}, LevelAbnormal, pan,
+			"FEVG mesurée : 35 %, modérément réduite (mesures discordantes)", "Measured LVEF: 35%, moderately reduced (discordant measurements)"},
+		"two measured values, the lower": {map[string]run{sr: {number: "38"}, pan: {"36", "38", graded("modérément", "(mesuré : FEVG 35 %)", "Moderately", "(measured: LVEF 35 %)")}}, LevelAbnormal, pan,
+			"FEVG mesurée : 35 %, modérément réduite", "Measured LVEF: 35%, moderately reduced"},
+		"two measured values, the lower first": {map[string]run{sr: {number: "35"}, pan: {"36", "35", graded("modérément", "(mesuré : FEVG 38 %)", "Moderately", "(measured: LVEF 38 %)")}}, LevelAbnormal, sr,
+			"FEVG mesurée : 35 %, réduite", "Measured LVEF: 35%, reduced"},
+		"measured before a severe estimate": {map[string]run{sr: {number: "31"}, pan: {"28", "31", severeAI}}, LevelAbnormal, sr,
+			"FEVG mesurée : 31 %, réduite", "Measured LVEF: 31%, reduced"},
+		"estimates: PanEcho first": {map[string]run{pan: {number: "32"}, align: {number: "28", conclusion: severeAI}}, LevelAbnormal, pan,
+			"FEVG ~32 %, réduite", "LVEF ~32%, reduced"},
+
+		"estimate 0":                         {map[string]run{pan: {number: "0"}}, LevelNone, "", "", ""},
+		"estimate 150":                       {map[string]run{pan: {number: "150"}}, LevelNone, "", "", ""},
+		"estimate 0, the other reduced":      {map[string]run{pan: {number: "0"}, align: {number: "34"}}, LevelAbnormal, align, "FEVG ~34 %, réduite", "LVEF ~34%, reduced"},
+		"estimate 0, measured":               {map[string]run{sr: {number: "35"}, pan: {number: "0"}}, LevelAbnormal, sr, "FEVG mesurée : 35 %, réduite", "Measured LVEF: 35%, reduced"},
+		"measured 150, reduced estimate":     {map[string]run{sr: {number: "150"}, pan: {"34", "150", ""}}, LevelAbnormal, pan, "FEVG ~34 %, réduite", "LVEF ~34%, reduced"},
+		"measured 150, normal estimate":      {map[string]run{sr: {number: "150"}, pan: {"58", "150", ""}}, LevelNone, "", "", ""},
+		"measured 150 beside the estimate":   {map[string]run{pan: {"58", "150", ""}}, LevelNone, "", "", ""},
+		"measured 150 in the record only":    {map[string]run{sr: {number: "150"}, pan: {number: "58"}}, LevelNone, "", "", ""},
+		"measured 0":                         {map[string]run{sr: {number: "0"}, pan: {"58", "0", ""}}, LevelNone, "", "", ""},
+		"measured 0, beside only":            {map[string]run{pan: {"34", "0", ""}}, LevelAbnormal, pan, "FEVG ~34 %, réduite", "LVEF ~34%, reduced"},
+		"measured 150, estimates far apart":  {map[string]run{sr: {number: "150"}, pan: {"34", "150", ""}, align: {"20", "150", ""}}, LevelAbnormal, pan, "FEVG ~20 % ou ~34 % selon le modèle, réduite", "LVEF ~20% or ~34% depending on the model, reduced"},
+		"measured 150, alone":                {map[string]run{sr: {number: "150"}}, LevelNone, "", "", ""},
+		"measured 100":                       {map[string]run{sr: {number: "100"}}, LevelNone, sr, "FEVG mesurée : 100 %", "Measured LVEF: 100%"},
+		"measured 150 in a conclusion line":  {map[string]run{pan: {number: "58", conclusion: graded("légèrement", "(mesuré : FEVG 150 %)", "Mildly", "(measured: LVEF 150 %)")}}, LevelAbnormal, pan, "FEVG légèrement réduite", "Mildly reduced LVEF"},
+		"measured unreadable, far estimates": {map[string]run{pan: {"34", "présente mais illisible", ""}, align: {"20", "présente mais illisible", ""}}, LevelAbnormal, pan, "FEVG ~20 % ou ~34 % selon le modèle, réduite", "LVEF ~20% or ~34% depending on the model, reduced"},
+	} {
+		models, facts := []string{}, []Fact{}
+		for model, run := range expected.runs {
+			models = append(models, model)
+			add := func(id, value, fr, en string) {
+				facts = append(facts, Fact{ID: id, State: ElementAssessed, Source: &FactSource{ModelName: model, JobID: "job-" + model}, Value: json.RawMessage(value), Sentence: &Text{FR: fr, EN: en}})
+			}
+			if model == sr {
+				add(measuredLVEF, run.number, "FEVG mesurée à l'échographie : "+run.number+" %.", "LVEF measured by echo: "+run.number+"%.")
+				add("echo-sr.as-grade", `"none"`, "Pas de sténose aortique au Doppler (mesurée).", "No AS by Doppler (measured).")
+				continue
+			}
+			besideFR, besideEN := "", ""
+			if run.beside != "" {
+				percentFR, percentEN := " %", "%"
+				if strings.Contains(run.beside, "illisible") {
+					percentFR, percentEN = "", ""
+				}
+				besideFR, besideEN = " (valeur mesurée à l'échographie : "+run.beside+percentFR+")", " (measured by echo: "+run.beside+percentEN+")"
+			}
+			prefix, normal, conclusion := "panecho", `"2"`, run.conclusion
+			if model == align {
+				prefix, normal = "echoalign", `"normal"`
+			}
+			if conclusion == "" {
+				conclusion = `[]`
+			}
+			add(prefix+".lvef", run.number, "FEVG à l'échographie, estimation par IA : ~"+run.number+" %"+besideFR+".", "LVEF from the echo, AI estimate: ~"+run.number+"%"+besideEN+".")
+			add(prefix+".lv-systolic-function", normal, "Fonction.", "Function.")
+			add(prefix+".conclusion", conclusion, "Conclusion.", "Conclusion.")
+		}
+		headline := HeadlineOf(models, facts, CoronarySides{}, true)
+		fr, en := written(headline)
+		assert.Equal(t, []string{expected.level, expected.model, expected.fr, expected.en}, []string{headline.Level, headline.ModelName, fr, en}, name)
+		for _, line := range headline.Lines {
+			assert.NotRegexp(t, `150|\b0 ?%`, line.Text.FR+line.Text.EN, name)
+		}
+	}
+}
+
+// The LVEF competes once, with the severity that its lines give it and not with that of its words.
+func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
+	const sr, pan, align, cath = "echo-sr-measurements", "PanEcho", "EchoAlign", "CathEF-CLIP"
+	const mildMeasured = `{"fr":"Ventricule gauche — FEVG légèrement réduite (mesuré : FEVG 45 %)","en":"Left ventricle — Mildly reduced LVEF (measured: LVEF 45 %)"}`
+	const mildEstimate = `{"fr":"Ventricule gauche — FEVG légèrement réduite (estimation IA : 45 % ± 9,7)","en":"Left ventricle — Mildly reduced LVEF (AI estimate: 45 % ± 9.7)"}`
+	const severeEstimate = `{"fr":"Ventricule gauche — FEVG sévèrement réduite (estimation IA : 28 % ± 9,7)","en":"Left ventricle — Severely reduced LVEF (AI estimate: 28 % ± 9.7)"}`
+	const severeFunction = `{"fr":"Ventricule gauche — Fonction systolique VG sévèrement réduite (estimation IA, 71 %)","en":"Left ventricle — Severely reduced LV systolic function (AI estimate, 71 %)"}`
+	mitral := func(fr, en string) string {
+		return `{"fr":"Valve mitrale — Insuffisance mitrale ` + fr + ` (estimation IA, 90 %)","en":"Mitral valve — ` + en + ` mitral regurgitation (AI estimate, 90 %)"}`
+	}
+	severeMitral := mitral("sévère", "Severe")
+	type run struct{ lvef, beside, conclusion, stenosis string }
+	for name, expected := range map[string]struct {
+		runs          map[string]run
+		model, fr, en string
+	}{
+		"mild measured, moderate stenosis": {map[string]run{sr: {lvef: "45", stenosis: "moderate"}, pan: {"48", "45", mildMeasured, ""}}, sr,
+			"Sténose aortique modérée", "Moderate AS"},
+		"mild measured, moderate or severe regurgitation": {map[string]run{sr: {lvef: "45", stenosis: "none"}, pan: {"48", "45", mildMeasured + "," + mitral("modérée ou sévère", "Moderate or severe"), ""}}, pan,
+			"Insuffisance mitrale modérée ou sévère", "Moderate or severe mitral regurgitation"},
+		"mild measured, severe estimate, severe regurgitation": {map[string]run{pan: {"28", "", severeEstimate + "," + severeMitral, ""}, align: {"34", "", mildMeasured, ""}}, pan,
+			"Insuffisance mitrale sévère", "Severe mitral regurgitation"},
+		"mild measured, mild regurgitation": {map[string]run{sr: {lvef: "45", stenosis: "none"}, pan: {"48", "45", mildMeasured + "," + mitral("légère", "Mild"), ""}}, pan,
+			"FEVG mesurée : 45 %, légèrement réduite", "Measured LVEF: 45%, mildly reduced"},
+		"severe estimate alone, severe regurgitation": {map[string]run{pan: {"28", "", severeEstimate + "," + severeMitral, ""}}, pan,
+			"FEVG ~28 %, sévèrement réduite", "LVEF ~28%, severely reduced"},
+		// Two values: their words have no degree, but the finding keeps the one that a model gives.
+		"two values, severe regurgitation": {map[string]run{pan: {"28", "", severeEstimate + "," + severeMitral, ""}, align: {"40", "", "", ""}}, pan,
+			"FEVG ~28 % ou ~40 % selon le modèle, réduite", "LVEF ~28% or ~40% depending on the model, reduced"},
+		"two values, severe function, severe regurgitation": {map[string]run{pan: {"34", "", "", ""}, align: {"20", "", severeFunction + "," + severeMitral, ""}}, pan,
+			"FEVG ~20 % ou ~34 % selon le modèle, réduite", "LVEF ~20% or ~34% depending on the model, reduced"},
+		"two values without a degree, severe regurgitation": {map[string]run{pan: {"34", "", severeMitral, ""}, align: {"20", "", "", ""}}, pan,
+			"Insuffisance mitrale sévère", "Severe mitral regurgitation"},
+		"mild or normal estimate, moderate or severe regurgitation": {map[string]run{pan: {"45", "", mildEstimate + "," + mitral("modérée ou sévère", "Moderate or severe"), ""}, align: {"55", "", "", ""}}, pan,
+			"Insuffisance mitrale modérée ou sévère", "Moderate or severe mitral regurgitation"},
+		"mild or normal estimate, mild regurgitation": {map[string]run{pan: {"45", "", mildEstimate + "," + mitral("légère", "Mild"), ""}, align: {"55", "", "", ""}}, pan,
+			"FEVG ~45 % ou ~55 % selon le modèle", "LVEF ~45% or ~55% depending on the model"},
+		"mild measured, normal estimate, moderate stenosis": {map[string]run{sr: {lvef: "45", stenosis: "moderate"}, pan: {"58", "45", mildMeasured, ""}}, sr,
+			"Sténose aortique modérée", "Moderate AS"},
+		"mild measured with a decimal, moderate stenosis": {map[string]run{sr: {lvef: "45.4", stenosis: "moderate"}, pan: {"48", "45.4", mildMeasured, ""}}, sr,
+			"Sténose aortique modérée", "Moderate AS"},
+		"mild measured with a half, moderate stenosis": {map[string]run{sr: {lvef: "45.5", stenosis: "moderate"}, pan: {"48", "45.5", mildMeasured, ""}}, sr,
+			"Sténose aortique modérée", "Moderate AS"},
+		"mild measured with a decimal, normal estimate": {map[string]run{sr: {lvef: "45.4", stenosis: "none"}, pan: {"58", "45.4", mildMeasured, ""}}, sr,
+			"FEVG mesurée : 45,4 %, estimation IA : ~58 %", "Measured LVEF: 45.4%, AI estimate: ~58%"},
+		"angiogram, impossible estimate": {map[string]run{cath: {lvef: "150"}}, cath, "FEVG réduite", "Reduced LVEF"},
+		// The angiogram gives the measured value too.
+		"angiogram, mild regurgitation": {map[string]run{cath: {lvef: "28", beside: "25"}, pan: {"28", "25", mitral("légère", "Mild"), ""}}, pan,
+			"FEVG mesurée : 25 %, réduite", "Measured LVEF: 25%, reduced"},
+		"angiogram, normal estimate, mild regurgitation": {map[string]run{cath: {lvef: "28", beside: "25"}, pan: {"58", "25", mitral("légère", "Mild"), ""}}, pan,
+			"FEVG mesurée : 25 %, estimations IA : ~28 % ou ~58 %", "Measured LVEF: 25%, AI estimates: ~28% or ~58%"},
+		// Reduced for the angiogram only.
+		"angiogram, normal echo, mild regurgitation": {map[string]run{cath: {lvef: "28"}, pan: {"58", "", mitral("légère", "Mild"), ""}}, pan,
+			"FEVG ~28 % ou ~58 % selon le modèle", "LVEF ~28% or ~58% depending on the model"},
+		"angiogram, normal echo, moderate regurgitation": {map[string]run{cath: {lvef: "28"}, pan: {"58", "", mitral("modérée", "Moderate"), ""}}, pan,
+			"Insuffisance mitrale modérée", "Moderate mitral regurgitation"},
+		"two values, moderate stenosis": {map[string]run{sr: {lvef: "35", stenosis: "moderate"}, pan: {"58", "35", "", ""}}, sr,
+			"FEVG mesurée : 35 %, estimation IA : ~58 %", "Measured LVEF: 35%, AI estimate: ~58%"},
+	} {
+		models, facts := []string{}, []Fact{}
+		for model, run := range expected.runs {
+			models = append(models, model)
+			add := func(id, value, fr, en string) {
+				facts = append(facts, Fact{ID: id, State: ElementAssessed, Source: &FactSource{ModelName: model, JobID: "job-" + model}, Value: json.RawMessage(value), Sentence: &Text{FR: fr, EN: en}})
+			}
+			if model == sr {
+				words := map[string]Text{"moderate": {"Sténose aortique modérée (mesurée).", "Moderate AS (measured)."}, "none": {"Pas de sténose aortique au Doppler (mesurée).", "No AS by Doppler (measured)."}}[run.stenosis]
+				add(measuredLVEF, run.lvef, "FEVG mesurée à l'échographie : "+strings.ReplaceAll(run.lvef, ".", ",")+" %.", "LVEF measured by echo: "+run.lvef+"%.")
+				add("echo-sr.as-grade", `"`+run.stenosis+`"`, words.FR, words.EN)
+				continue
+			}
+			prefix, normal, besideFR, besideEN := "panecho", `"2"`, "", ""
+			if model == align {
+				prefix, normal = "echoalign", `"normal"`
+			}
+			if run.beside != "" {
+				besideFR, besideEN = " (valeur mesurée à l'échographie : "+strings.ReplaceAll(run.beside, ".", ",")+" %)", " (measured by echo: "+run.beside+"%)"
+			}
+			if model == cath {
+				add("cathef-clip.lvef", run.lvef, "FEVG : ~"+run.lvef+" %"+besideFR+".", "LVEF: ~"+run.lvef+"%"+besideEN+".")
+				add("cathef-clip.reduced-ef", `"reduced"`, "Appel.", "Call.")
+				continue
+			}
+			add(prefix+".lvef", run.lvef, "FEVG à l'échographie, estimation par IA : ~"+run.lvef+" %"+besideFR+".", "LVEF from the echo, AI estimate: ~"+run.lvef+"%"+besideEN+".")
+			add(prefix+".lv-systolic-function", normal, "Fonction.", "Function.")
+			add(prefix+".conclusion", "["+run.conclusion+"]", "Conclusion.", "Conclusion.")
+		}
+		headline := HeadlineOf(models, facts, CoronarySides{}, true)
+		fr, en := written(headline)
+		assert.Equal(t, []string{LevelAbnormal, expected.model, expected.fr, expected.en}, []string{headline.Level, headline.ModelName, fr, en}, name)
+	}
+}
+
+// Every combination of what the models can say of an LVEF, with a valve and a coronary finding:
+// an oracle that knows only what was put in the exam tells which finding is the headline.
+func TestNoLVEFHidesAWorseFinding(t *testing.T) {
+	const sr, pan, align, cath = "echo-sr-measurements", "PanEcho", "EchoAlign", "CathEF-CLIP"
+	const mismatch = -1                    // an estimate that the French and the English do not print the same
+	const mild, moderate, severe = 1, 2, 3 // a finding without a degree counts as moderate
+	add := func(facts []Fact, model, id, value, fr, en string) []Fact {
+		return append(facts, Fact{ID: id, State: ElementAssessed, Source: &FactSource{ModelName: model, JobID: "job-" + model}, Value: json.RawMessage(value), Sentence: &Text{FR: fr, EN: en}})
+	}
+	// The degree of the reports: under 50, 40 and 30.
+	degree := func(lvef int) int {
+		switch {
+		case lvef >= 50 || lvef <= 0: // normal, or not possible
+			return 0
+		case lvef >= 40:
+			return mild
+		case lvef >= 30:
+			return moderate
+		}
+		return severe
+	}
+	words := map[int][2]string{mild: {"légèrement", "Mildly"}, moderate: {"modérément", "Moderately"}, severe: {"sévèrement", "Severely"}}
+	valves := map[int][2]string{mild: {"légère", "Mild"}, moderate: {"modérée", "Moderate"}, severe: {"sévère", "Severe"}}
+	stenoses := map[int]string{0: "none", mild: "mild", moderate: "moderate", severe: "severe"}
+	possible := func(value int) bool { return value > 0 && value <= 100 }
+	percents := func(value int) (fr, en string) {
+		if value == mismatch {
+			return "58 %", "35%"
+		}
+		number := strconv.Itoa(value)
+		return number + " %", number + "%"
+	}
+
+	// What one model of the echo says: nothing (no run), or an estimate, with the line of its report
+	// (graded) or a severe function without a number.
+	type echo struct {
+		run              bool
+		estimate         int
+		graded, function bool
+	}
+	panechos, echoaligns := []echo{{}}, []echo{{}}
+	for _, estimate := range []int{20, 28, 34, 45, 55, 58, 0, 150, mismatch} {
+		said := []echo{{run: true, estimate: estimate}}
+		if degree(estimate) > 0 {
+			said = append(said, echo{run: true, estimate: estimate, graded: true})
+		}
+		panechos, echoaligns = append(panechos, said...), append(echoaligns, said...)
+		panechos = append(panechos, echo{run: true, estimate: estimate, function: true})
+	}
+	// Where the measured value is.
+	type measure struct {
+		value                  int
+		record, beside, report bool
+		decimal                bool // it has one, which the report rounds off
+	}
+	measures := []measure{{}}
+	for _, value := range []int{25, 45, 58, 150} {
+		measures = append(measures, measure{value: value, record: true}, measure{value: value, beside: true}, measure{value: value, record: true, beside: true})
+		if degree(value) > 0 {
+			measures = append(measures, measure{value: value, report: true}, measure{value: value, record: true, beside: true, report: true},
+				measure{value: value, record: true, beside: true, decimal: true}, measure{value: value, record: true, beside: true, report: true, decimal: true})
+		}
+	}
+	coronaryModels, coronaryFacts, sides := readHeadlineExams(t).exam(t, "severe")
+	lesion, _ := written(HeadlineOf(coronaryModels, coronaryFacts, sides, true))
+	require.NotEmpty(t, lesion)
+	number, degreeWord := regexp.MustCompile(`~?\d+(,\d+)? %`), regexp.MustCompile(`(légère|modéré|sévère)ment`)
+
+	var ran atomic.Int64
+	check := func(t *testing.T, measured measure, first, second echo, angiogram, valve int, coronary bool) {
+		var models []string
+		var facts []Fact
+		besideFR, besideEN := "", ""
+		fr, en := percents(measured.value)
+		wholeFR, wholeEN, recorded := fr, en, strconv.Itoa(measured.value)
+		if measured.decimal {
+			fr, en, recorded = strings.Replace(fr, " %", ",4 %", 1), strings.Replace(en, "%", ".4%", 1), recorded+".4"
+		}
+		if measured.beside {
+			besideFR, besideEN = " (valeur mesurée à l'échographie : "+fr+")", " (measured by echo: "+en+")"
+		}
+		valveLeft := valve
+		allowed := []string{} // the values of the exam
+		unreadable := measured.value > 100
+		if measured.record {
+			models = append(models, sr)
+			facts = add(facts, sr, measuredLVEF, recorded, "FEVG mesurée à l'échographie : "+fr+".", "LVEF measured by echo: "+en+".")
+			if !first.run && !second.run {
+				facts = add(facts, sr, "echo-sr.as-grade", `"`+stenoses[valve]+`"`, "Sténose aortique "+valves[valve][0]+" (mesurée).", valves[valve][1]+" AS (measured).")
+				valveLeft = 0
+			} else {
+				facts = add(facts, sr, "echo-sr.as-grade", `"none"`, "Pas de sténose aortique au Doppler (mesurée).", "No AS by Doppler (measured).")
+			}
+		}
+		if possible(measured.value) {
+			allowed = append(allowed, fr, wholeFR)
+		}
+		reportLeft, reported := measured.report, false
+		worstEstimate, wordOf := 0, map[string]string{}
+		for index, model := range []string{pan, align} {
+			said := []echo{first, second}[index]
+			if !said.run {
+				continue
+			}
+			models = append(models, model)
+			prefix, normal := []string{"panecho", "echoalign"}[index], []string{`"2"`, `"normal"`}[index]
+			estimateFR, estimateEN := percents(said.estimate)
+			if possible(said.estimate) {
+				allowed = append(allowed, "~"+estimateFR)
+			}
+			unreadable = unreadable || !possible(said.estimate)
+			lines := []Text{}
+			ofThis := degree(said.estimate)
+			if ofThis > 0 && !said.graded {
+				ofThis = moderate
+			}
+			switch {
+			case reportLeft:
+				reportLeft, reported = false, true
+				word := words[degree(measured.value)]
+				wordOf[wholeFR] = word[0]
+				lines = append(lines, Text{"Ventricule gauche — FEVG " + word[0] + " réduite (mesuré : FEVG " + wholeFR + ")", "Left ventricle — " + word[1] + " reduced LVEF (measured: LVEF " + wholeEN + ")"})
+			case said.graded && ofThis > 0:
+				word := words[ofThis]
+				wordOf["~"+estimateFR] = word[0]
+				lines = append(lines, Text{"Ventricule gauche — FEVG " + word[0] + " réduite (estimation IA : " + estimateFR + " ± 9,7)", "Left ventricle — " + word[1] + " reduced LVEF (AI estimate: " + estimateFR + " ± 9.7)"})
+			case said.function:
+				ofThis = severe
+				lines = append(lines, Text{"Ventricule gauche — Fonction systolique VG sévèrement réduite (estimation IA, 71 %)", "Left ventricle — Severely reduced LV systolic function (AI estimate, 71 %)"})
+			}
+			worstEstimate = max(worstEstimate, ofThis)
+			if valveLeft > 0 {
+				lines = append(lines, Text{"Valve mitrale — Insuffisance mitrale " + valves[valve][0] + " (estimation IA, 90 %)", "Mitral valve — " + valves[valve][1] + " mitral regurgitation (AI estimate, 90 %)"})
+				valveLeft = 0
+			}
+			conclusion, err := json.Marshal(lines)
+			require.NoError(t, err)
+			facts = add(facts, model, prefix+".lvef", strconv.Itoa(said.estimate), "FEVG à l'échographie, estimation par IA : ~"+estimateFR+besideFR+".", "LVEF from the echo, AI estimate: ~"+estimateEN+besideEN+".")
+			facts = add(facts, model, prefix+".lv-systolic-function", normal, "Fonction.", "Function.")
+			facts = add(facts, model, prefix+".conclusion", string(conclusion), "Conclusion.", "Conclusion.")
+		}
+		hasEcho := len(models) > 0
+		reducedCall := angiogram != 0 && angiogram != 45 && angiogram != 58
+		if angiogram != 0 {
+			models = append(models, cath)
+			estimateFR, estimateEN := percents(angiogram)
+			if possible(angiogram) {
+				allowed = append(allowed, "~"+estimateFR)
+			}
+			unreadable = unreadable || !possible(angiogram)
+			call := map[bool]string{true: `"reduced"`, false: `"preserved"`}[reducedCall]
+			facts = add(facts, cath, "cathef-clip.lvef", strconv.Itoa(angiogram), "FEVG : ~"+estimateFR+besideFR+".", "LVEF: ~"+estimateEN+besideEN+".")
+			facts = add(facts, cath, "cathef-clip.reduced-ef", call, "Appel.", "Call.")
+		}
+		if len(models) == 0 || valveLeft > 0 || reportLeft || measured.beside && !measured.record && len(facts) == 0 {
+			return // the exam has no place for one of them
+		}
+		if coronary {
+			models, facts = append(models, coronaryModels...), append(facts, coronaryFacts...)
+		}
+
+		// The oracle. A severity of 0 is no finding.
+		known := possible(measured.value)
+		reducedMeasured := known && measured.value < 50
+		lvef := worstEstimate
+		switch {
+		case reducedMeasured && reported:
+			lvef = degree(measured.value)
+		case reducedMeasured:
+			lvef = moderate
+		case known:
+			lvef = min(lvef, moderate)
+		}
+		places := map[string]float64{"lvef": float64(lvef), "valve": float64(valve) - 0.1} // the LVEF before a valve of the same severity
+		if coronary {
+			places["coronary"] = 1.5 // the rule of the angiogram: after a moderate finding of the echo
+		}
+		if onlyAngiogram := lvef == 0 && reducedCall; onlyAngiogram && hasEcho {
+			places["lvef"] = mild
+		} else if onlyAngiogram || lvef > 0 && !hasEcho {
+			places["lvef"] = 0.5 // an angiogram alone: after a lesion
+		}
+		expected, place := "", 0.0
+		for finding, of := range places {
+			if of > place {
+				expected, place = finding, of
+			}
+		}
+
+		ran.Add(1)
+		headline := HeadlineOf(models, facts, sides, true)
+		text, _ := written(headline)
+		shown := ""
+		switch {
+		case text == lesion:
+			shown = "coronary"
+		case strings.Contains(text, "FEVG") || strings.Contains(text, "Fonction systolique"):
+			shown = "lvef"
+		case text != "":
+			shown = "valve"
+		}
+		fails := func(rule string) {
+			t.Errorf("%s: %q, expected %q; measured %+v, PanEcho %+v, EchoAlign %+v, CathEF %d, valve %d, coronary %t", rule, text, expected, measured, first, second, angiogram, valve, coronary)
+		}
+		if expected != "" && (shown != expected || headline.Level != LevelAbnormal) {
+			fails("the most severe finding")
+		}
+		if expected == "" && shown != "lvef" && shown != "" || headline.Level == LevelNormal {
+			fails("no finding")
+		}
+		if expected == "" && unreadable && angiogram != 45 && text != "" {
+			fails("a quiet headline with a value that is not possible")
+		}
+		for _, line := range headline.Lines {
+			for _, value := range number.FindAllString(line.Text.FR, -1) {
+				if line.Topic == leftVentricleTopic && !slices.Contains(allowed, value) {
+					fails("a line with a value that the exam does not have")
+				}
+			}
+		}
+		if reducedMeasured && shown == "valve" && valve == mild {
+			fails("a reduced measured LVEF behind a mild finding")
+		}
+		if shown != "lvef" {
+			return
+		}
+		numbers := number.FindAllString(text, -1)
+		for _, value := range numbers {
+			if !slices.Contains(allowed, value) {
+				fails("a value that the exam does not have")
+			}
+		}
+		if reducedMeasured && !slices.Contains(numbers, fr) && !(reported && slices.Contains(numbers, wholeFR)) {
+			fails("the measured value is not said")
+		}
+		said := degreeWord.FindAllString(text, -1)
+		if len(said) > 1 || len(said) == 1 && len(numbers) > 0 && (len(numbers) != 1 || wordOf[numbers[0]] != said[0]) {
+			fails("a word that is not the one of the value")
+		}
+	}
+	t.Run("exams", func(t *testing.T) {
+		for _, measured := range measures {
+			t.Run(fmt.Sprintf("%+v", measured), func(t *testing.T) {
+				t.Parallel()
+				exam := 0
+				check := func(first, second echo, angiogram, valve int, coronary bool) {
+					if exam++; exam%headlineExamStep == 0 {
+						check(t, measured, first, second, angiogram, valve, coronary)
+					}
+				}
+				for _, first := range panechos {
+					for _, second := range echoaligns {
+						for _, angiogram := range []int{0, 28, 45, 58, mismatch} {
+							for valve := range severe + 1 {
+								check(first, second, angiogram, valve, false)
+								if angiogram == 0 || angiogram == 28 {
+									check(first, second, angiogram, valve, true)
+								}
+							}
+							if t.Failed() {
+								return
+							}
+						}
+					}
+				}
+			})
+		}
+	})
+	t.Logf("%d combinations", ran.Load())
+	require.Greater(t, ran.Load(), int64(150000/headlineExamStep))
 }
 
 // The cut-off of an LVEF is the one of the reports of the models.
@@ -649,7 +1195,7 @@ func TestNotDetectedNeedsBothSides(t *testing.T) {
 // The LVEF measured by an echo beside the one of an angiogram.
 func TestAMeasuredLVEFBesideTheAngiogram(t *testing.T) {
 	exam := quietExams(t)["angiogram"]
-	for measured, expected := range map[string][]string{"55 %": {LevelNormal, "Pas de sténose significative"}, "35 %": {LevelAbnormal, "FEVG mesurée : 35 %, réduite"}, "présente": {LevelNone, ""}} {
+	for measured, expected := range map[string][]string{"55 %": {LevelNormal, "Pas de sténose significative"}, "35 %": {LevelAbnormal, "FEVG mesurée : 35 %, estimation IA : ~55 %"}, "présente": {LevelNone, ""}} {
 		facts := slices.Clone(exam.facts)
 		for index := range facts {
 			if facts[index].ID == "cathef-clip.lvef" {
