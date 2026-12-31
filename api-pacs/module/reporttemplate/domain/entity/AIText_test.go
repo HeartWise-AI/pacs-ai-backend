@@ -3,6 +3,7 @@ package entity
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -149,7 +150,8 @@ func TestTheLinesOfTheReportElementsGiveTheTotalSyntaxScore(t *testing.T) {
 	raw, err := os.ReadFile("testdata/syntax-total.json")
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal(raw, &stored))
-	said := map[string]bool{"under 23": true, "23 or more": true, "33 or more": true}
+	// Zero is printed 0,0 in one line and 0 in the other, and up to 6.0.6 a total of 14,0 is printed 14.
+	said := map[string]bool{"under 23": true, "23 or more": true, "33 or more": true, "zero": true, "6.0.6, zero": true, "6.0.6, under 23, a whole number": true}
 	facts, texts := map[string][]AIFact{}, map[string]Text{}
 	for _, one := range stored.Cases {
 		written, missing := AIFacts([]string{"syntax_band", "deepcoro-syntax.score"}, one.Elements)
@@ -159,11 +161,11 @@ func TestTheLinesOfTheReportElementsGiveTheTotalSyntaxScore(t *testing.T) {
 		require.Equal(t, said[one.Name], AISaid(one.Text.FR, written[1], written[:1], "fr"), one.Name)
 		require.Equal(t, said[one.Name], AISaid(one.Text.EN, written[1], written[:1], "en"), one.Name)
 	}
-	require.Len(t, facts, 9)
+	require.Len(t, facts, 12)
 	// The line of another class, or of another total, beside each text.
 	for name := range said {
 		for other, written := range facts {
-			if other == name {
+			if other == name || strings.HasSuffix(name, "zero") && strings.HasSuffix(other, "zero") {
 				continue
 			}
 			require.False(t, AISaid(texts[name].FR, written[1], facts[name][:1], "fr"), name+" / "+other)

@@ -313,12 +313,18 @@ var (
 	}
 )
 
+// aiValue is the value of a number that the patterns above found: 0 is 0,0, and 29 is 29,0 but not 29,3.
+func aiValue(number string) float64 {
+	value, _ := strconv.ParseFloat(strings.ReplaceAll(number, ",", "."), 64)
+	return value
+}
+
 func aiSentences(text string) []string {
 	return strings.Split(strings.TrimSuffix(strings.Join(strings.Fields(aiPlain(text)), " "), "."), ". ")
 }
 
 // AISaid reports whether the text gives the value of a result that it is not written from. Only the total SYNTAX score can be:
-// the text is written from the class of the same run, and the sentence right after the one of the class gives the same number.
+// the text is written from the class of the same run, and the sentence right after the one of the class gives the same value.
 // Both lines and the text say the same class.
 func AISaid(text string, fact AIFact, used []AIFact, language string) bool {
 	line, sentence := aiTotalLine[language], aiTotalSentence[language]
@@ -338,7 +344,7 @@ func AISaid(text string, fact AIFact, used []AIFact, language string) bool {
 			return false
 		}
 		for at := 1; at < len(said); at++ {
-			if given := sentence.FindStringSubmatch(said[at]); said[at-1] == words && given != nil && given[1] == total[1] {
+			if given := sentence.FindStringSubmatch(said[at]); said[at-1] == words && given != nil && aiValue(given[1]) == aiValue(total[1]) {
 				return true
 			}
 		}
