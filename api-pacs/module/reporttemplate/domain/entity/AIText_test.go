@@ -1,6 +1,7 @@
 package entity
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,4 +40,45 @@ func TestACharacterThatDoesNotExistIsNotPrinted(t *testing.T) {
 		require.True(t, AIUnprinted(text), "%q", text)
 	}
 	require.False(t, AIUnprinted("FEVG à l'échographie : ~35 % ; Vmax 3,4 m/s (≥ 33) — « sévère »\u00a0! e\u0301 ½ 😀"))
+}
+
+func TestAValueThatAnotherLineOfTheRunGivesIsInTheText(t *testing.T) {
+	run := Source{ModelName: "DeepCORO-SYNTAX", JobID: "invented-job"}
+	line := func(source Source, fr, en string) AIFact { return AIFact{Source: source, Phrase: Text{FR: fr, EN: en}} }
+	band := line(run, "Score SYNTAX de 23 ou plus. Score estimé : 29,3 (gauche 19,7 + droite 9,6)", "SYNTAX score 23 or more. Estimated score: 29.3 (left 19.7 + right 9.6)")
+	score := line(run, "Score SYNTAX estimé : ~29,3 points", "Estimated SYNTAX score: ~29.3 points")
+	fr := "Atteinte sévère de l'IVA. Score SYNTAX de 23 ou plus. Score estimé de 29,3 (gauche 19,7 + droite 9,6)."
+	en := "Severe disease of the LAD. SYNTAX score 23 or more. Estimated score 29.3 (left 19.7 + right 9.6)."
+	require.True(t, AISaid(fr, score, []AIFact{band}, "fr"))
+	require.True(t, AISaid(en, score, []AIFact{band}, "en"))
+	require.True(t, AISaid(strings.ReplaceAll(fr, "29,3", "29,30"), score, []AIFact{band}, "fr"))
+
+	for name, other := range map[string]AIFact{
+		"another value":              line(run, "Score SYNTAX estimé : ~29,4 points", "Estimated SYNTAX score: ~29.4 points"),
+		"a part of the number":       line(run, "Score SYNTAX estimé : ~29 points", "Estimated SYNTAX score: ~29 points"),
+		"the limit of the class":     line(run, "Score SYNTAX estimé : ~23 points", "Estimated SYNTAX score: ~23 points"),
+		"the value of one side":      line(run, "Score SYNTAX estimé : ~19,7 points", "Estimated SYNTAX score: ~19.7 points"),
+		"at least the value":         line(run, "Score SYNTAX estimé : au moins 29,3", "Estimated SYNTAX score: at least 29.3"),
+		"the value of another thing": line(run, "Score SYNTAX estimé, territoire gauche : ~29,3 points", "Estimated SYNTAX score, left territory: ~29.3 points"),
+		"another unit":               line(run, "Score SYNTAX estimé : 29,3 %", "Estimated SYNTAX score: 29.3%"),
+		"a remark":                   line(run, "Score SYNTAX estimé : 29,3 points, à refaire", "Estimated SYNTAX score: 29.3 points, to repeat"),
+		"another name":               line(run, "FEVG : 29,3", "LVEF: 29.3"),
+		"no number":                  line(run, "Score SYNTAX estimé : élevé", "Estimated SYNTAX score: high"),
+		"another run":                line(Source{ModelName: "DeepCORO-SYNTAX", JobID: "another"}, score.Phrase.FR, score.Phrase.EN),
+		"no run":                     line(Source{ModelName: "DeepCORO-SYNTAX"}, score.Phrase.FR, score.Phrase.EN),
+	} {
+		require.False(t, AISaid(fr, other, []AIFact{band}, "fr"), name)
+		require.False(t, AISaid(en, other, []AIFact{band}, "en"), name)
+	}
+	for _, text := range []string{
+		"Score SYNTAX de 23 ou plus. Score estimé de 28,3 (gauche 19,7 + droite 9,6).",
+		"Score SYNTAX de 23 ou plus. Score estimé de 29,3 ou plus.",
+		"Score SYNTAX de 23 ou plus. Score non estimé : 29,3.",
+		"Score SYNTAX de 23 ou plus.",
+		"FEVG de 29,3 %.",
+		"",
+	} {
+		require.False(t, AISaid(text, score, []AIFact{band}, "fr"), text)
+	}
+	require.False(t, AISaid(fr, score, nil, "fr"), "no line in the text gives it")
 }

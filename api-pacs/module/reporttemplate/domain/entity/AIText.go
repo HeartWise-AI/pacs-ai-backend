@@ -288,3 +288,79 @@ func AIBasis(templateID, studyInstanceUID string, version int, field AIField, fa
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:16])
 }
+
+// aiReading is the first number of a clause, with the words before it and what stands after it.
+type aiReading struct {
+	words []string
+	// number is written as aiNumbers writes it.
+	number, rest string
+}
+
+var (
+	aiClauseEnd = regexp.MustCompile(`[.;](?:\s+|$)`)
+	aiUnit      = regexp.MustCompile(`^points?\b\s*`)
+)
+
+func aiClauses(text string) []string {
+	return aiClauseEnd.Split(strings.ToLower(strings.Join(strings.Fields(aiPlain(text)), " ")), -1)
+}
+
+func aiSaidWords(text string) []string {
+	words := []string{}
+	for _, word := range strings.Fields(text) {
+		if word = strings.Trim(word, ":,()~"); word != "" {
+			words = append(words, word)
+		}
+	}
+	return words
+}
+
+func aiRead(clause string) (aiReading, bool) {
+	at := aiNumber.FindStringIndex(clause)
+	if at == nil {
+		return aiReading{}, false
+	}
+	read := aiReading{words: aiSaidWords(clause[:at[0]]), rest: aiUnit.ReplaceAllString(strings.TrimSpace(clause[at[1]:]), "")}
+	// "Score : 12" is written "Score de 12" by the chat backend, and "FEVG : 30 %" "FEVG à 30 %".
+	if last := len(read.words) - 1; last > 0 && (read.words[last] == "de" || read.words[last] == "à") {
+		read.words = read.words[:last]
+	}
+	for number := range aiNumbers(clause[at[0]:at[1]]) {
+		read.number = number
+	}
+	return read, len(read.words) > 0
+}
+
+// says reports whether a clause of the text gives this value under this name: the same number with nothing after it that
+// changes it ("23 or more"), and no word that the name does not have. A word of the name that the clause leaves out is in the
+// clause before: "SYNTAX score 23 or more. Estimated score: 29.3 (left 19.7 + right 9.6)."
+func (value aiReading) says(text string) bool {
+	before := []string{}
+	for _, clause := range aiClauses(text) {
+		read, some := aiRead(clause)
+		after, same := strings.CutPrefix(read.rest, value.rest)
+		if some && same && read.number == value.number && (after == "" || strings.HasPrefix(strings.TrimSpace(after), "(")) &&
+			!slices.ContainsFunc(read.words, func(word string) bool { return !slices.Contains(value.words, word) }) &&
+			!slices.ContainsFunc(value.words, func(word string) bool {
+				return !slices.Contains(read.words, word) && !slices.Contains(before, word)
+			}) {
+			return true
+		}
+		before = aiSaidWords(clause)
+	}
+	return false
+}
+
+// AISaid reports whether the text gives the value of a result that it is not written from: the line of another result of
+// the same run gives it too, as the class of a SYNTAX score gives the score. In doubt it does not.
+func AISaid(text string, fact AIFact, used []AIFact, language string) bool {
+	clauses := aiClauses(AIPhrase(inLanguage(fact.Phrase.Filled(), language)))
+	value, some := aiRead(clauses[0])
+	if len(clauses) != 1 || !some || fact.Source.JobID == "" || !value.says(text) {
+		return false
+	}
+	return slices.ContainsFunc(used, func(other AIFact) bool {
+		return other.Source.JobID == fact.Source.JobID && other.Source.ModelName == fact.Source.ModelName &&
+			value.says(inLanguage(other.Phrase.Filled(), language))
+	})
+}

@@ -1389,3 +1389,30 @@ func TestAResultMadeFromAProvisionalOneIsProvisional(t *testing.T) {
 	_, read, _, _, _ = aiFieldOf(template, study, "f", facts[1:], map[string]bool{"j": true}, nil)
 	require.False(t, read[0].Provisional, "study-service names the one run of a rule")
 }
+
+// The class of the SYNTAX score gives the score too: the score is then in the text, though the text is written from the class.
+func TestAScoreThatTheTextGivesIsNotSaidToBeLeftOut(t *testing.T) {
+	resolved := func(score string) string {
+		return `{"studyInstanceUID":"1.2.3","elements":[
+			{"id":"syntax_band","label":{"fr":"Score SYNTAX et dépistage","en":"SYNTAX score and screening"},"state":"assessed","origin":"model",
+			 "sentence":{"fr":"Score SYNTAX de 23 ou plus. Score estimé : 29,3 (gauche 19,7 + droite 9,6).","en":"SYNTAX score 23 or more. Estimated score: 29.3 (left 19.7 + right 9.6)."},
+			 "source":{"modelName":"DeepCORO-SYNTAX","modelVersion":"6.2.0","jobId":"invented-job"}},
+			{"id":"lvef","label":{"fr":"Score SYNTAX estimé","en":"Estimated SYNTAX score"},"state":"assessed","origin":"model",
+			 "sentence":{"fr":"Score SYNTAX estimé : ~` + strings.ReplaceAll(score, ".", ",") + ` points.","en":"Estimated SYNTAX score: ~` + score + ` points."},
+			 "source":{"modelName":"DeepCORO-SYNTAX","modelVersion":"6.2.0","jobId":"invented-job"}}]}`
+	}
+	for language, text := range map[string]string{
+		"fr": "Score SYNTAX de 23 ou plus. Score estimé de 29,3 (gauche 19,7 + droite 9,6).",
+		"en": "SYNTAX score 23 or more. Estimated score 29.3 (left 19.7 + right 9.6).",
+	} {
+		for score, left := range map[string]int{"29.3": 0, "31.2": 1} {
+			fixture, chat := aiFixtureChoosing(t, "syntax_band", "lvef")
+			fixture.stub.answer = resolved(score)
+			chat.answer = func(FieldRequest) FieldAnswer { return saying(text, "F1") }
+			result, err := fixture.GenerateAIField(context.Background(), member("u1"), storedID, "conclusion", study, language)
+			require.NoError(t, err)
+			require.Equal(t, text, result.Text)
+			require.Len(t, result.NotIncluded, left, language+" "+score)
+		}
+	}
+}
