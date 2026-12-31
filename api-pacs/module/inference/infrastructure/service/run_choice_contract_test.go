@@ -55,7 +55,7 @@ func TestTheViewerIsAnsweredWhatStudyServiceSaysOfLabelledAndChosenRuns(t *testi
 		"choice replaced":             {"default": "job-many(job-many job-few)", "label=POST-PCI": ""},
 		"choice before a label":       {"default": "job-chosen-then-moved(job-other job-chosen-then-moved)", "label=POST-PCI": ""},
 		"chosen provisional":          {"default": "job-part(job-whole job-part)", "label=POST-PCI": ""},
-		"labelled post-PCI":           {"default": "job-diagnostic(job-diagnostic)", "label=POST-PCI": "job-post(job-post job-moved)"},
+		"labelled post-PCI":           {"default": "job-diagnostic(job-diagnostic)", "label=POST-PCI": "job-moved(job-post job-moved)"},
 		"dispatched post-PCI is best": {"default": "", "label=POST-PCI": "job-post(job-post job-moved)"},
 		"labelled diagnostic":         {"default": "job-relabelled(job-relabelled)", "label=POST-PCI": ""},
 		"both labels":                 {"default": "job-both(job-both)", "label=POST-PCI": "job-both(job-both)"},
