@@ -27,6 +27,10 @@ var errStudyServiceRunLabelNotFound = errors.New("study-service run label not fo
 // too many labels.
 var errStudyServiceRunLabelInvalid = errors.New("study-service run label invalid")
 
+// errStudyServiceRunNotSelectable is study-service's 409: only a completed run
+// can be chosen as the best result, or another was chosen at the same moment.
+var errStudyServiceRunNotSelectable = errors.New("study-service run cannot be chosen")
+
 // Headers that carry a label change's audit facts to study-service, for its
 // MedLog event: the execution api-pacs logged the run under, and the role of
 // the user who changed the label.
@@ -92,6 +96,8 @@ func (service *StudyServiceDispatcher) runLabelRequest(
 		return resp.StatusCode, errStudyServiceRunLabelNotFound
 	case resp.StatusCode == http.StatusUnprocessableEntity:
 		return resp.StatusCode, errStudyServiceRunLabelInvalid
+	case resp.StatusCode == http.StatusConflict:
+		return resp.StatusCode, errStudyServiceRunNotSelectable
 	case resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices:
 		return resp.StatusCode, &StudyServiceLookupHTTPError{StatusCode: resp.StatusCode}
 	}
@@ -143,6 +149,41 @@ func (service *StudyServiceDispatcher) RemoveJobLabel(ctx context.Context, tenan
 	}
 	_, err := service.runLabelRequest(ctx, http.MethodDelete, tenantID, jobLabelsPath(jobID), query, nil, &labels, audit)
 	return labels, err
+}
+
+// ReplaceJobLabel puts one label in the place of another on a tenant job, in
+// one transaction of study-service.
+func (service *StudyServiceDispatcher) ReplaceJobLabel(ctx context.Context, tenantID, jobID, label, replaceWith, changedBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceJobLabels, error) {
+	var labels serviceTypes.StudyServiceJobLabels
+	body := map[string]string{"label": label, "replaceWith": replaceWith}
+	if changedBy = strings.TrimSpace(changedBy); changedBy != "" {
+		body["changedBy"] = changedBy
+	}
+	_, err := service.runLabelRequest(ctx, http.MethodPut, tenantID, jobLabelsPath(jobID), nil, body, &labels, audit)
+	return labels, err
+}
+
+func jobBestRunPath(jobID string) string {
+	return fmt.Sprintf("/jobs/%s/best-run", url.PathEscape(strings.TrimSpace(jobID)))
+}
+
+// ChooseBestRun makes a tenant job the best result of its exam, model and phase.
+func (service *StudyServiceDispatcher) ChooseBestRun(ctx context.Context, tenantID, jobID, chosenBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceBestRun, error) {
+	var run serviceTypes.StudyServiceBestRun
+	body := map[string]string{"chosenBy": strings.TrimSpace(chosenBy)}
+	_, err := service.runLabelRequest(ctx, http.MethodPut, tenantID, jobBestRunPath(jobID), nil, body, &run, audit)
+	return run, err
+}
+
+// UndoBestRun ends the choice of a tenant job.
+func (service *StudyServiceDispatcher) UndoBestRun(ctx context.Context, tenantID, jobID, removedBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceBestRun, error) {
+	var run serviceTypes.StudyServiceBestRun
+	query := url.Values{}
+	if removedBy = strings.TrimSpace(removedBy); removedBy != "" {
+		query.Set("removedBy", removedBy)
+	}
+	_, err := service.runLabelRequest(ctx, http.MethodDelete, tenantID, jobBestRunPath(jobID), query, nil, &run, audit)
+	return run, err
 }
 
 // GetRunLabelCatalog lists the labels the tenant has used.

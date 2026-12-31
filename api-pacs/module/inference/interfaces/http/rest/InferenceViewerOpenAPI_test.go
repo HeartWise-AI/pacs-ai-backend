@@ -41,10 +41,13 @@ func TestViewerResultsOpenAPIDocumentsRoutesAndAuthorization(t *testing.T) {
 		require.Contains(t, paths, path)
 	}
 	labelRoute := openAPIMap(t, paths["/inference/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels"])
-	for _, method := range []string{"get", "post", "delete"} {
+	for _, method := range []string{"get", "post", "put", "delete"} {
 		require.Contains(t, labelRoute, method)
 	}
-	for _, optional := range []string{"runs", "bestRun", "eligibleVideoCount", "inputVideoCount", "labels"} {
+	bestRunRoute := openAPIMap(t, paths["/inference/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/best-run"])
+	require.Contains(t, bestRunRoute, "put")
+	require.Contains(t, bestRunRoute, "delete")
+	for _, optional := range []string{"runs", "bestRun", "eligibleVideoCount", "inputVideoCount", "labels", "selectedBy", "choice", "labelConflict", "runPhase", "storedRunPhase", "phaseSource"} {
 		require.Contains(t, openAPIMap(t, latest["properties"]), optional)
 		require.NotContains(t, latest["required"], optional)
 	}

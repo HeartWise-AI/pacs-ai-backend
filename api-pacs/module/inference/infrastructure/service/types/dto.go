@@ -226,14 +226,32 @@ type StudyServiceJob struct {
 
 	// RunPhase is the job's procedure phase and PhasePlan the plan it ran
 	// with (GET /jobs/{id} run_phase, phase_plan); absent from a
-	// study-service that predates phases: read them with Phase.
+	// study-service that predates phases. RunPhase is the phase recorded at
+	// the dispatch: what matches or records an execution reads it.
 	RunPhase  string          `json:"run_phase,omitempty"`
 	PhasePlan json.RawMessage `json:"phase_plan,omitempty"`
+	// EffectiveRunPhase is the phase the result counts as, and PhaseSource
+	// what decided it: "run" (RunPhase) or "label" (a person's label, which
+	// wins). What shows or judges a result reads them with Phase.
+	EffectiveRunPhase string `json:"effective_run_phase,omitempty"`
+	PhaseSource       string `json:"phase_source,omitempty"`
 }
 
-// Phase is the job's procedure phase (RunPhaseOf).
+// Phase is the procedure phase the job's result counts as: the one a person
+// labelled it with, else its own (RunPhaseOf).
 func (job StudyServiceJob) Phase() (phase string, consistent bool) {
+	if phase := labelledPhase(job.PhaseSource, job.EffectiveRunPhase); phase != "" {
+		return phase, true
+	}
 	return RunPhaseOf(job.RunPhase, job.PhasePlan)
+}
+
+// labelledPhase is the phase a person's label gives a run, "" when none does.
+func labelledPhase(phaseSource, phase string) string {
+	if strings.TrimSpace(phaseSource) != PhaseSourceLabel {
+		return ""
+	}
+	return strings.TrimSpace(phase)
 }
 
 // Diagnostic reports whether the job is a diagnostic run for certain: its
@@ -314,8 +332,19 @@ type StudyServiceLatestResult struct {
 	Labels []string `json:"labels,omitempty"`
 	// RunPhase is the run's procedure phase and PhasePlan the plan it ran
 	// with; both absent from a study-service that predates procedure phases.
-	RunPhase  string          `json:"runPhase,omitempty"`
-	PhasePlan json.RawMessage `json:"phasePlan,omitempty"`
+	// RunPhase is the one the run counts as: a person's label wins
+	// (PhaseSource "label") over StoredRunPhase, the one of its dispatch.
+	RunPhase       string          `json:"runPhase,omitempty"`
+	StoredRunPhase string          `json:"storedRunPhase,omitempty"`
+	PhaseSource    string          `json:"phaseSource,omitempty"`
+	PhasePlan      json.RawMessage `json:"phasePlan,omitempty"`
+	// LabelConflict: people's labels on the run name both phases; its own
+	// phase then counts.
+	LabelConflict *bool `json:"labelConflict,omitempty"`
+	// SelectedBy says what made the run the model's result: "person" or
+	// "rule"; nil on the other runs. Choice is the person's choice.
+	SelectedBy *string    `json:"selectedBy,omitempty"`
+	Choice     *RunChoice `json:"choice,omitempty"`
 
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback.
 	RetryOfJobID *string `json:"retryOfJobId"`
@@ -324,6 +353,16 @@ type StudyServiceLatestResult struct {
 	// either spelling of the key); absent when the job has none.
 	ExamCoverage      *entity.ExamCoverageWire `json:"examCoverage,omitempty"`
 	ExamCoverageSnake *entity.ExamCoverageWire `json:"exam_coverage,omitempty"`
+}
+
+// LabelledPhase is the phase a person's label gives the run, "" when none does.
+func (result StudyServiceLatestResult) LabelledPhase() string {
+	return labelledPhase(result.PhaseSource, result.RunPhase)
+}
+
+// ChosenByPerson tells whether a person chose the run as the result.
+func (result StudyServiceLatestResult) ChosenByPerson() bool {
+	return result.SelectedBy != nil && *result.SelectedBy == SelectedByPerson
 }
 
 // SaidExamCoverage is the coverage study-service says of the result.

@@ -5797,6 +5797,29 @@
           "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
         }
       },
+      "put": {
+        "tags": ["inference"],
+        "summary": "Replace a label of a model run by another",
+        "description": "Takes label (matched without case) off the run and puts replaceWith on, in one step; who and when are kept for both. Same access as adding a label. A person's label that names a procedure phase (DIAGNOSTIC, PRE-PCI, POST-PCI and their spellings) decides which phase the run's result counts as; the phase recorded at the dispatch is never rewritten.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
+          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["label", "replaceWith"], "properties": { "label": { "type": "string", "maxLength": 40 }, "replaceWith": { "type": "string", "maxLength": 40 } }, "additionalProperties": false } } }
+        },
+        "responses": {
+          "200": { "description": "The run's labels", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunLabelsResponse" } } } },
+          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
+          "403": { "$ref": "#/components/responses/WorklistForbidden" },
+          "404": { "description": "MISSING_RECORD: the job is not a run of this study in the tenant, or the run does not carry label; nothing is changed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "500": { "$ref": "#/components/responses/WorklistServerError" },
+          "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
+        }
+      },
       "delete": {
         "tags": ["inference"],
         "summary": "Remove a label from a model run (PACS-447)",
@@ -5813,6 +5836,47 @@
           "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
           "403": { "$ref": "#/components/responses/WorklistForbidden" },
           "404": { "description": "MISSING_RECORD: the job is not a run of this study in the tenant, or (DELETE) the run does not carry the label", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "500": { "$ref": "#/components/responses/WorklistServerError" },
+          "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
+        }
+      }
+    },
+    "/inference/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/best-run": {
+      "put": {
+        "tags": ["inference"],
+        "summary": "Choose a model run as the best result",
+        "description": "Makes one completed run the result of its exam, model and procedure phase, before the automatic rule (most eligible videos) and until it is undone; the run chosen before is replaced. A newer run does not take its place: latest-results says it in choice.newerRun. A provisional run stays marked provisional. Needs models.use and access to the run's model, as a label. No body.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
+          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "The chosen run", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BestRunResponse" } } } },
+          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
+          "403": { "$ref": "#/components/responses/WorklistForbidden" },
+          "404": { "description": "MISSING_RECORD: the job is not a run of this study in the tenant", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "409": { "description": "RUN_CANNOT_BE_CHOSEN: the run is not completed, or another run was chosen at the same moment", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "500": { "$ref": "#/components/responses/WorklistServerError" },
+          "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
+        }
+      },
+      "delete": {
+        "tags": ["inference"],
+        "summary": "Undo the choice of a model run",
+        "description": "The automatic rule decides the result again. Who chose, who undid and when are kept. Same access as choosing.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
+          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "The run, no longer chosen (chosenBy and chosenAt null)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BestRunResponse" } } } },
+          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
+          "403": { "$ref": "#/components/responses/WorklistForbidden" },
+          "404": { "description": "MISSING_RECORD: the job is not a run of this study in the tenant, or it is not the chosen run", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "500": { "$ref": "#/components/responses/WorklistServerError" },
           "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
         }
@@ -7406,6 +7470,42 @@
             "type": "boolean",
             "description": "Set on listed runs only: true for the run reported as the result."
           },
+          "selectedBy": {
+            "type": "string",
+            "enum": ["person", "rule"],
+            "description": "Optional. What made the run the model's result: a person's choice or the automatic rule. Omitted on listed runs that are not the result."
+          },
+          "choice": {
+            "type": "object",
+            "description": "Optional. The person's choice, when selectedBy is person.",
+            "properties": {
+              "chosenBy": { "type": "string", "nullable": true },
+              "chosenAt": { "type": "string", "nullable": true },
+              "newerRun": {
+                "type": "object",
+                "nullable": true,
+                "description": "A completed run made after the chosen one; the choice stays.",
+                "properties": { "jobId": { "type": "string" }, "completedAt": { "type": "string", "nullable": true } }
+              }
+            }
+          },
+          "labelConflict": {
+            "type": "boolean",
+            "description": "Optional. true when people's labels on the run name both phases: the phase recorded at the dispatch then counts."
+          },
+          "runPhase": {
+            "type": "string",
+            "description": "With ?phases=all, and on every run of another phase answered to ?label= naming that phase (POST-PCI); absent otherwise, the run then counts as diagnostic. The procedure phase the result counts as: a person's label wins over the recorded one."
+          },
+          "storedRunPhase": {
+            "type": "string",
+            "description": "Sent with runPhase. The phase recorded at the dispatch."
+          },
+          "phaseSource": {
+            "type": "string",
+            "enum": ["run", "label"],
+            "description": "Sent with runPhase. What decided it."
+          },
           "labels": {
             "type": "array",
             "items": { "type": "string" },
@@ -7439,6 +7539,27 @@
               "modelName": { "type": "string" },
               "modality": { "type": "string" },
               "labels": { "type": "array", "items": { "$ref": "#/components/schemas/RunLabel" } }
+            }
+          }
+        }
+      },
+      "BestRunResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "message": { "type": "string" },
+          "data": {
+            "type": "object",
+            "required": ["studyInstanceUID", "studyServiceJobId", "modelName", "modality", "runPhase", "chosenBy", "chosenAt"],
+            "properties": {
+              "studyInstanceUID": { "type": "string" },
+              "studyServiceJobId": { "type": "string" },
+              "modelName": { "type": "string" },
+              "modality": { "type": "string" },
+              "runPhase": { "type": "string" },
+              "chosenBy": { "type": "string", "nullable": true },
+              "chosenAt": { "type": "string", "nullable": true }
             }
           }
         }
