@@ -1,0 +1,706 @@
+{
+ "comment": "Invented DeepCORO-SYNTAX results as the report elements of study-service 5ba04bc778e4 answer them, and the text that the chat backend d09412915 writes from the first one.",
+ "cases": [
+  {
+   "name": "under 23",
+   "version": "6.2.0",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 1,
+     "sentence": {
+      "fr": "Score SYNTAX inférieur à 23. Score estimé : 11,8 (gauche 7,3 + droite 4,5).",
+      "en": "SYNTAX score under 23. Estimated score: 11.8 (left 7.3 + right 4.5)."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, 6 résultats sur 400 sous 23 avaient une référence de 23 ou plus.",
+       "en": "On the test set, 6 of 400 results under 23 had a reference score of 23 or more."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 11.8,
+     "sentence": {
+      "fr": "Score SYNTAX estimé : ~11,8 points.",
+      "en": "Estimated SYNTAX score: ~11.8 points."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, les scores affichés de 23 à 32 dépassaient la référence de 7,9 points en moyenne, ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6.",
+       "en": "On the test set, scores shown from 23 to 32 were 7.9 points above the reference on average, those of 33 or more 4.9 above, and those under 23 0.6 above."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX inférieur à 23. Score estimé de 11,8 (gauche 7,3 + droite 4,5).",
+    "en": "SYNTAX score under 23. Estimated score 11.8 (left 7.3 + right 4.5)."
+   }
+  },
+  {
+   "name": "23 or more",
+   "version": "6.2.0",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 2,
+     "sentence": {
+      "fr": "Score SYNTAX de 23 ou plus. Score estimé : 28,0 (gauche 18,8 + droite 9,2).",
+      "en": "SYNTAX score 23 or more. Estimated score: 28.0 (left 18.8 + right 9.2)."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, parmi les résultats de 23 à 32, 7 sur 10 avaient une référence sous 23 ; parmi tous ceux de 23 ou plus, la moitié (49 sur 96).",
+       "en": "On the test set, 7 of 10 results from 23 to 32 had a reference score below 23; of all those of 23 or more, half did (49 of 96)."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      },
+      {
+       "fr": "La tête de sévérité du même modèle donne une autre catégorie.",
+       "en": "The severity head of the same model gives another band."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 28.0,
+     "sentence": {
+      "fr": "Score SYNTAX estimé : ~28,0 points ; dépistage : 23 ou plus.",
+      "en": "Estimated SYNTAX score: ~28.0 points; screening: 23 or more."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, les scores affichés de 23 à 32 dépassaient la référence de 7,9 points en moyenne, ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6.",
+       "en": "On the test set, scores shown from 23 to 32 were 7.9 points above the reference on average, those of 33 or more 4.9 above, and those under 23 0.6 above."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX de 23 ou plus. Score estimé de 28,0 (gauche 18,8 + droite 9,2).",
+    "en": "SYNTAX score 23 or more. Estimated score 28.0 (left 18.8 + right 9.2)."
+   }
+  },
+  {
+   "name": "33 or more",
+   "version": "6.2.0",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 3,
+     "sentence": {
+      "fr": "Score SYNTAX de 33 ou plus. Score estimé : 36,0 (gauche 25,1 + droite 10,9).",
+      "en": "SYNTAX score 33 or more. Estimated score: 36.0 (left 25.1 + right 10.9)."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, parmi les résultats de 33 ou plus, la moitié avaient une référence sous 33.",
+       "en": "On the test set, half of the results of 33 or more had a reference score below 33."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      },
+      {
+       "fr": "La tête de sévérité du même modèle donne une autre catégorie.",
+       "en": "The severity head of the same model gives another band."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 36.0,
+     "sentence": {
+      "fr": "Score SYNTAX estimé : ~36,0 points ; dépistage : 33 ou plus.",
+      "en": "Estimated SYNTAX score: ~36.0 points; screening: 33 or more."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, les scores affichés de 23 à 32 dépassaient la référence de 7,9 points en moyenne, ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6.",
+       "en": "On the test set, scores shown from 23 to 32 were 7.9 points above the reference on average, those of 33 or more 4.9 above, and those under 23 0.6 above."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX de 33 ou plus. Score estimé de 36,0 (gauche 25,1 + droite 10,9).",
+    "en": "SYNTAX score 33 or more. Estimated score 36.0 (left 25.1 + right 10.9)."
+   }
+  },
+  {
+   "name": "zero",
+   "version": "6.2.0",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 0,
+     "sentence": {
+      "fr": "Score SYNTAX inférieur à 23. Score estimé : 0.",
+      "en": "SYNTAX score under 23. Estimated score: 0."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, 6 résultats sur 400 sous 23 avaient une référence de 23 ou plus.",
+       "en": "On the test set, 6 of 400 results under 23 had a reference score of 23 or more."
+      },
+      {
+       "fr": "Dans le test, 16 résultats sur 146 sous 0,5 avaient une référence au-dessus de 0, jusqu'à 9,5 points.",
+       "en": "On the test set, 16 of 146 results under 0.5 had a reference score above 0, up to 9.5 points."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 0.0,
+     "sentence": {
+      "fr": "Score SYNTAX estimé : ~0,0 points.",
+      "en": "Estimated SYNTAX score: ~0.0 points."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, les scores affichés de 23 à 32 dépassaient la référence de 7,9 points en moyenne, ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6.",
+       "en": "On the test set, scores shown from 23 to 32 were 7.9 points above the reference on average, those of 33 or more 4.9 above, and those under 23 0.6 above."
+      },
+      {
+       "fr": "Dans le test, 16 résultats sur 146 sous 0,5 avaient une référence au-dessus de 0, jusqu'à 9,5 points.",
+       "en": "On the test set, 16 of 146 results under 0.5 had a reference score above 0, up to 9.5 points."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX inférieur à 23. Score estimé de 0.",
+    "en": "SYNTAX score under 23. Estimated score 0."
+   }
+  },
+  {
+   "name": "imaged sides not known",
+   "version": "6.2.0",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 2,
+     "sentence": {
+      "fr": "Score SYNTAX de 23 ou plus. Score estimé : 28,0 (gauche 18,8 + droite 9,2) (coronaires filmées non précisées).",
+      "en": "SYNTAX score 23 or more. Estimated score: 28.0 (left 18.8 + right 9.2) (imaged coronary arteries not stated)."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, parmi les résultats de 23 à 32, 7 sur 10 avaient une référence sous 23 ; parmi tous ceux de 23 ou plus, la moitié (49 sur 96).",
+       "en": "On the test set, 7 of 10 results from 23 to 32 had a reference score below 23; of all those of 23 or more, half did (49 of 96)."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      },
+      {
+       "fr": "La tête de sévérité du même modèle donne une autre catégorie.",
+       "en": "The severity head of the same model gives another band."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 28.0,
+     "sentence": {
+      "fr": "Score SYNTAX estimé : ~28,0 points ; dépistage : 23 ou plus (coronaires filmées non précisées).",
+      "en": "Estimated SYNTAX score: ~28.0 points; screening: 23 or more (imaged coronary arteries not stated)."
+     },
+     "cautions": [
+      {
+       "fr": "Dans le test, les scores affichés de 23 à 32 dépassaient la référence de 7,9 points en moyenne, ceux de 33 ou plus de 4,9, et ceux sous 23 de 0,6.",
+       "en": "On the test set, scores shown from 23 to 32 were 7.9 points above the reference on average, those of 33 or more 4.9 above, and those under 23 0.6 above."
+      },
+      {
+       "fr": "Dans le test, pour une référence de 33 ou plus, le score affiché était en moyenne 4,1 points sous celle-ci (ICM : 5,0).",
+       "en": "On the test set, for a reference of 33 or more, the score shown was 4.1 points below it on average (MHI: 5.0)."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.2.0",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX de 23 ou plus. Score estimé de 28,0 (gauche 18,8 + droite 9,2) (coronaires filmées non précisées).",
+    "en": "SYNTAX score 23 or more. Estimated score 28.0 (left 18.8 + right 9.2) (imaged coronary arteries not stated)."
+   }
+  },
+  {
+   "name": "6.0.7, 23 or more",
+   "version": "6.0.7",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 2,
+     "sentence": {
+      "fr": "Score SYNTAX de 23 ou plus. Score estimé (gauche + droite) : 27,4. Cette somme n'a pas été évaluée par rapport au score de référence.",
+      "en": "SYNTAX score 23 or more. Estimated score (left + right): 27.4. This sum has not been evaluated against the reference score."
+     },
+     "cautions": [
+      {
+       "fr": "Score sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+       "en": "The score is biased downward in occlusive and multivessel disease."
+      },
+      {
+       "fr": "Sert à exclure : un résultat positif ne confirme pas.",
+       "en": "For ruling out: a positive result does not confirm."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.0.7",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 27.4,
+     "sentence": {
+      "fr": "Score SYNTAX estimé (gauche + droite) : ~27,4 points. Cette somme n'a pas été évaluée par rapport au score de référence.",
+      "en": "Estimated SYNTAX score (left + right): ~27.4 points. This sum has not been evaluated against the reference score."
+     },
+     "cautions": [
+      {
+       "fr": "Score sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+       "en": "The score is biased downward in occlusive and multivessel disease."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.0.7",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX de 23 ou plus. Score estimé (gauche + droite) de 27,4. Cette somme n'a pas été évaluée par rapport au score de référence.",
+    "en": "SYNTAX score 23 or more. Estimated score (left + right) 27.4. This sum has not been evaluated against the reference score."
+   }
+  },
+  {
+   "name": "6.0.7, at least 23",
+   "version": "6.0.7",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 2,
+     "sentence": {
+      "fr": "Score SYNTAX de 23 ou plus. Score estimé : au moins 23 (somme du modèle 19,4 ; seuil du modèle 16,98). Cette somme n'a pas été évaluée par rapport au score de référence.",
+      "en": "SYNTAX score 23 or more. Estimated score: at least 23 (model's sum 19.4; model cut-off 16.98). This sum has not been evaluated against the reference score."
+     },
+     "cautions": [
+      {
+       "fr": "Score sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+       "en": "The score is biased downward in occlusive and multivessel disease."
+      },
+      {
+       "fr": "Sert à exclure : un résultat positif ne confirme pas.",
+       "en": "For ruling out: a positive result does not confirm."
+      },
+      {
+       "fr": "La tête de sévérité du même modèle donne une autre catégorie.",
+       "en": "The severity head of the same model gives another band."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.0.7",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 19.4,
+     "sentence": {
+      "fr": "Score SYNTAX estimé : au moins 23 (somme du modèle 19,4). Cette somme n'a pas été évaluée par rapport au score de référence.",
+      "en": "Estimated SYNTAX score: at least 23 (model's sum 19.4). This sum has not been evaluated against the reference score."
+     },
+     "cautions": [
+      {
+       "fr": "Score sous-estimé en cas de maladie occlusive ou pluritronculaire.",
+       "en": "The score is biased downward in occlusive and multivessel disease."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.0.7",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX de 23 ou plus. Score estimé : au moins 23 (somme du modèle 19,4 ; seuil du modèle 16,98). Cette somme n'a pas été évaluée par rapport au score de référence.",
+    "en": "SYNTAX score 23 or more. Estimated score: at least 23 (model's sum 19.4; model cut-off 16.98). This sum has not been evaluated against the reference score."
+   }
+  },
+  {
+   "name": "6.0.6, 23 or more",
+   "version": "6.0.6",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 2,
+     "sentence": {
+      "fr": "Score SYNTAX de 23 ou plus. Score estimé : 27,4.",
+      "en": "SYNTAX score 23 or more. Estimated score: 27.4."
+     },
+     "cautions": [
+      {
+       "fr": "Sous-estime les scores élevés (environ 10 points quand la référence est de 33 ou plus).",
+       "en": "Underestimates high scores (about 10 points when the reference is 33 or more)."
+      },
+      {
+       "fr": "Sert à exclure : un résultat positif ne confirme pas.",
+       "en": "For ruling out: a positive result does not confirm."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.0.6",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 27.4,
+     "sentence": {
+      "fr": "Score SYNTAX estimé : ~27 points.",
+      "en": "Estimated SYNTAX score: ~27 points."
+     },
+     "cautions": [
+      {
+       "fr": "Sous-estime les scores élevés (environ 10 points quand la référence est de 33 ou plus).",
+       "en": "Underestimates high scores (about 10 points when the reference is 33 or more)."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.0.6",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX de 23 ou plus. Score estimé de 27,4.",
+    "en": "SYNTAX score 23 or more. Estimated score 27.4."
+   }
+  },
+  {
+   "name": "6.0.6, under 23",
+   "version": "6.0.6",
+   "elements": [
+    {
+     "id": "syntax_band",
+     "label": {
+      "fr": "Score SYNTAX et dépistage",
+      "en": "SYNTAX score and screening"
+     },
+     "state": "assessed",
+     "value": 1,
+     "sentence": {
+      "fr": "Score SYNTAX inférieur à 23. Score estimé : 12,4.",
+      "en": "SYNTAX score under 23. Estimated score: 12.4."
+     },
+     "cautions": [
+      {
+       "fr": "Sous-estime les scores élevés (environ 10 points quand la référence est de 33 ou plus).",
+       "en": "Underestimates high scores (about 10 points when the reference is 33 or more)."
+      },
+      {
+       "fr": "Sert à exclure : un résultat positif ne confirme pas.",
+       "en": "For ruling out: a positive result does not confirm."
+      }
+     ],
+     "concept": "syntax_band",
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.0.6",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     },
+     "resolvedFrom": "deepcoro-syntax.band"
+    },
+    {
+     "id": "deepcoro-syntax.score",
+     "label": {
+      "fr": "Score SYNTAX estimé",
+      "en": "Estimated SYNTAX score"
+     },
+     "state": "assessed",
+     "value": 12.4,
+     "sentence": {
+      "fr": "Score SYNTAX estimé : ~12 points.",
+      "en": "Estimated SYNTAX score: ~12 points."
+     },
+     "cautions": [
+      {
+       "fr": "Sous-estime les scores élevés (environ 10 points quand la référence est de 33 ou plus).",
+       "en": "Underestimates high scores (about 10 points when the reference is 33 or more)."
+      }
+     ],
+     "concept": null,
+     "origin": "model",
+     "source": {
+      "modelName": "DeepCORO-SYNTAX",
+      "modelVersion": "6.0.6",
+      "jobId": "job-DeepCORO-SYNTAX",
+      "completedAt": null,
+      "provenance": null,
+      "newerRun": null
+     }
+    }
+   ],
+   "text": {
+    "fr": "Score SYNTAX inférieur à 23. Score estimé de 12,4.",
+    "en": "SYNTAX score under 23. Estimated score 12.4."
+   }
+  }
+ ]
+}

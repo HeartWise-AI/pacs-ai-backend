@@ -1,6 +1,8 @@
 package entity
 
 import (
+	"encoding/json"
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -47,7 +49,7 @@ func TestTheTotalSyntaxScoreAfterItsClassIsInTheText(t *testing.T) {
 	}
 	const class, total = "deepcoro-syntax.band", "deepcoro-syntax.score"
 	band := line(class, "j1", "Score SYNTAX de 23 ou plus. Score estimé : 29,3 (gauche 19,7 + droite 9,6)", "SYNTAX score 23 or more. Estimated score: 29.3 (left 19.7 + right 9.6)")
-	score := line(total, "j1", "Score SYNTAX estimé : ~29,3 points", "Estimated SYNTAX score: ~29.3 points")
+	score := line(total, "j1", "Score SYNTAX estimé : ~29,3 points ; dépistage : 23 ou plus", "Estimated SYNTAX score: ~29.3 points; screening: 23 or more")
 	const fr = "Atteinte sévère de l'IVA. Score SYNTAX de 23 ou plus. Score estimé de 29,3 (gauche 19,7 + droite 9,6)."
 	const en = "Severe disease of the LAD. SYNTAX score 23 or more. Estimated score 29.3 (left 19.7 + right 9.6)."
 
@@ -70,6 +72,10 @@ func TestTheTotalSyntaxScoreAfterItsClassIsInTheText(t *testing.T) {
 		"another value":          line(total, "j1", "Score SYNTAX estimé : ~29,4 points", "Estimated SYNTAX score: ~29.4 points"),
 		"a part of the number":   line(total, "j1", "Score SYNTAX estimé : ~29 points", "Estimated SYNTAX score: ~29 points"),
 		"the limit of the class": line(total, "j1", "Score SYNTAX estimé : ~23 points", "Estimated SYNTAX score: ~23 points"),
+		"another class":          line(total, "j1", "Score SYNTAX estimé : ~29,3 points ; dépistage : 33 ou plus", "Estimated SYNTAX score: ~29.3 points; screening: 33 or more"),
+		"no class":               line(total, "j1", "Score SYNTAX estimé : ~29,3 points", "Estimated SYNTAX score: ~29.3 points"),
+		"an unknown class":       line(total, "j1", "Score SYNTAX estimé : ~29,3 points ; dépistage : 28 ou plus", "Estimated SYNTAX score: ~29.3 points; screening: 28 or more"),
+		"a remark on the class":  line(total, "j1", "Score SYNTAX estimé : ~29,3 points ; dépistage : 23 ou plus (à refaire)", "Estimated SYNTAX score: ~29.3 points; screening: 23 or more (to repeat)"),
 		"another unit":           line(total, "j1", "Score SYNTAX estimé : 29,3 %", "Estimated SYNTAX score: 29.3%"),
 		"the score of a side":    line("deepcoro-syntax.territory-left", "j1", score.Phrase.FR, score.Phrase.EN),
 		"another run":            line(total, "j2", score.Phrase.FR, score.Phrase.EN),
@@ -129,4 +135,39 @@ func TestTheTotalSyntaxScoreAfterItsClassIsInTheText(t *testing.T) {
 
 	require.False(t, AISaid(fr, score, nil, "fr"), "the text is not written from the class")
 	require.False(t, AISaid(fr, score, []AIFact{line("deepcoro-syntax.rule-out", "j1", band.Phrase.FR, band.Phrase.EN)}, "fr"))
+}
+
+// The lines are those of the report elements, and the texts those of the chat backend: none is written by hand.
+func TestTheLinesOfTheReportElementsGiveTheTotalSyntaxScore(t *testing.T) {
+	var stored struct {
+		Cases []struct {
+			Name     string
+			Elements []Fact
+			Text     Text
+		}
+	}
+	raw, err := os.ReadFile("testdata/syntax-total.json")
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	said := map[string]bool{"under 23": true, "23 or more": true, "33 or more": true}
+	facts, texts := map[string][]AIFact{}, map[string]Text{}
+	for _, one := range stored.Cases {
+		written, missing := AIFacts([]string{"syntax_band", "deepcoro-syntax.score"}, one.Elements)
+		require.Empty(t, missing, one.Name)
+		require.Len(t, written, 2, one.Name)
+		facts[one.Name], texts[one.Name] = written, one.Text
+		require.Equal(t, said[one.Name], AISaid(one.Text.FR, written[1], written[:1], "fr"), one.Name)
+		require.Equal(t, said[one.Name], AISaid(one.Text.EN, written[1], written[:1], "en"), one.Name)
+	}
+	require.Len(t, facts, 9)
+	// The line of another class, or of another total, beside each text.
+	for name := range said {
+		for other, written := range facts {
+			if other == name {
+				continue
+			}
+			require.False(t, AISaid(texts[name].FR, written[1], facts[name][:1], "fr"), name+" / "+other)
+			require.False(t, AISaid(texts[name].EN, written[1], facts[name][:1], "en"), name+" / "+other)
+		}
+	}
 }
