@@ -2,5 +2,5 @@
 
 package entity
 
-// The race detector makes a test ten times slower: one exam in seven, spread over all the values.
-const headlineExamStep = 7
+// The race detector makes a test ten times slower: one exam in thirteen, spread over all the values.
+const headlineExamStep = 13

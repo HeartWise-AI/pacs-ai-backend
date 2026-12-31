@@ -728,6 +728,10 @@ func TestWhichLVEFLeads(t *testing.T) {
 		"estimates: PanEcho first": {map[string]run{pan: {number: "32"}, align: {number: "28", conclusion: severeAI}}, LevelAbnormal, pan,
 			"FEVG ~32 %, réduite", "LVEF ~32%, reduced"},
 
+		"estimate 0":                         {map[string]run{pan: {number: "0"}}, LevelNone, "", "", ""},
+		"estimate 150":                       {map[string]run{pan: {number: "150"}}, LevelNone, "", "", ""},
+		"estimate 0, the other reduced":      {map[string]run{pan: {number: "0"}, align: {number: "34"}}, LevelAbnormal, align, "FEVG ~34 %, réduite", "LVEF ~34%, reduced"},
+		"estimate 0, measured":               {map[string]run{sr: {number: "35"}, pan: {number: "0"}}, LevelAbnormal, sr, "FEVG mesurée : 35 %, réduite", "Measured LVEF: 35%, reduced"},
 		"measured 150, reduced estimate":     {map[string]run{sr: {number: "150"}, pan: {"34", "150", ""}}, LevelAbnormal, pan, "FEVG ~34 %, réduite", "LVEF ~34%, reduced"},
 		"measured 150, normal estimate":      {map[string]run{sr: {number: "150"}, pan: {"58", "150", ""}}, LevelNone, "", "", ""},
 		"measured 150 beside the estimate":   {map[string]run{pan: {"58", "150", ""}}, LevelNone, "", "", ""},
@@ -818,6 +822,13 @@ func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
 			"FEVG ~45 % ou ~55 % selon le modèle", "LVEF ~45% or ~55% depending on the model"},
 		"mild measured, normal estimate, moderate stenosis": {map[string]run{sr: {lvef: "45", stenosis: "moderate"}, pan: {"58", "45", mildMeasured, ""}}, sr,
 			"Sténose aortique modérée", "Moderate AS"},
+		"mild measured with a decimal, moderate stenosis": {map[string]run{sr: {lvef: "45.4", stenosis: "moderate"}, pan: {"48", "45.4", mildMeasured, ""}}, sr,
+			"Sténose aortique modérée", "Moderate AS"},
+		"mild measured with a half, moderate stenosis": {map[string]run{sr: {lvef: "45.5", stenosis: "moderate"}, pan: {"48", "45.5", mildMeasured, ""}}, sr,
+			"Sténose aortique modérée", "Moderate AS"},
+		"mild measured with a decimal, normal estimate": {map[string]run{sr: {lvef: "45.4", stenosis: "none"}, pan: {"58", "45.4", mildMeasured, ""}}, sr,
+			"FEVG mesurée : 45,4 %, estimation IA : ~58 %", "Measured LVEF: 45.4%, AI estimate: ~58%"},
+		"angiogram, impossible estimate": {map[string]run{cath: {lvef: "150"}}, cath, "FEVG réduite", "Reduced LVEF"},
 		// The angiogram gives the measured value too.
 		"angiogram, mild regurgitation": {map[string]run{cath: {lvef: "28", beside: "25"}, pan: {"28", "25", mitral("légère", "Mild"), ""}}, pan,
 			"FEVG mesurée : 25 %, réduite", "Measured LVEF: 25%, reduced"},
@@ -839,7 +850,7 @@ func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
 			}
 			if model == sr {
 				words := map[string]Text{"moderate": {"Sténose aortique modérée (mesurée).", "Moderate AS (measured)."}, "none": {"Pas de sténose aortique au Doppler (mesurée).", "No AS by Doppler (measured)."}}[run.stenosis]
-				add(measuredLVEF, run.lvef, "FEVG mesurée à l'échographie : "+run.lvef+" %.", "LVEF measured by echo: "+run.lvef+"%.")
+				add(measuredLVEF, run.lvef, "FEVG mesurée à l'échographie : "+strings.ReplaceAll(run.lvef, ".", ",")+" %.", "LVEF measured by echo: "+run.lvef+"%.")
 				add("echo-sr.as-grade", `"`+run.stenosis+`"`, words.FR, words.EN)
 				continue
 			}
@@ -848,7 +859,7 @@ func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
 				prefix, normal = "echoalign", `"normal"`
 			}
 			if run.beside != "" {
-				besideFR, besideEN = " (valeur mesurée à l'échographie : "+run.beside+" %)", " (measured by echo: "+run.beside+"%)"
+				besideFR, besideEN = " (valeur mesurée à l'échographie : "+strings.ReplaceAll(run.beside, ".", ",")+" %)", " (measured by echo: "+run.beside+"%)"
 			}
 			if model == cath {
 				add("cathef-clip.lvef", run.lvef, "FEVG : ~"+run.lvef+" %"+besideFR+".", "LVEF: ~"+run.lvef+"%"+besideEN+".")
@@ -869,6 +880,7 @@ func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
 // an oracle that knows only what was put in the exam tells which finding is the headline.
 func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 	const sr, pan, align, cath = "echo-sr-measurements", "PanEcho", "EchoAlign", "CathEF-CLIP"
+	const mismatch = -1                    // an estimate that the French and the English do not print the same
 	const mild, moderate, severe = 1, 2, 3 // a finding without a degree counts as moderate
 	add := func(facts []Fact, model, id, value, fr, en string) []Fact {
 		return append(facts, Fact{ID: id, State: ElementAssessed, Source: &FactSource{ModelName: model, JobID: "job-" + model}, Value: json.RawMessage(value), Sentence: &Text{FR: fr, EN: en}})
@@ -876,7 +888,7 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 	// The degree of the reports: under 50, 40 and 30.
 	degree := func(lvef int) int {
 		switch {
-		case lvef >= 50:
+		case lvef >= 50 || lvef <= 0: // normal, or not possible
 			return 0
 		case lvef >= 40:
 			return mild
@@ -888,36 +900,49 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 	words := map[int][2]string{mild: {"légèrement", "Mildly"}, moderate: {"modérément", "Moderately"}, severe: {"sévèrement", "Severely"}}
 	valves := map[int][2]string{mild: {"légère", "Mild"}, moderate: {"modérée", "Moderate"}, severe: {"sévère", "Severe"}}
 	stenoses := map[int]string{0: "none", mild: "mild", moderate: "moderate", severe: "severe"}
-	percents := func(value int) (fr, en string) { number := strconv.Itoa(value); return number + " %", number + "%" }
+	possible := func(value int) bool { return value > 0 && value <= 100 }
+	percents := func(value int) (fr, en string) {
+		if value == mismatch {
+			return "58 %", "35%"
+		}
+		number := strconv.Itoa(value)
+		return number + " %", number + "%"
+	}
 
-	// What one model of the echo says: nothing (0), or an estimate, with the line of its report
+	// What one model of the echo says: nothing (no run), or an estimate, with the line of its report
 	// (graded) or a severe function without a number.
 	type echo struct {
+		run              bool
 		estimate         int
 		graded, function bool
 	}
-	estimates := []int{20, 28, 34, 45, 55, 58}
 	panechos, echoaligns := []echo{{}}, []echo{{}}
-	for _, estimate := range estimates {
-		panechos = append(panechos, echo{estimate: estimate}, echo{estimate: estimate, graded: true}, echo{estimate: estimate, function: true})
-		echoaligns = append(echoaligns, echo{estimate: estimate}, echo{estimate: estimate, graded: true})
+	for _, estimate := range []int{20, 28, 34, 45, 55, 58, 0, 150, mismatch} {
+		said := []echo{{run: true, estimate: estimate}}
+		if degree(estimate) > 0 {
+			said = append(said, echo{run: true, estimate: estimate, graded: true})
+		}
+		panechos, echoaligns = append(panechos, said...), append(echoaligns, said...)
+		panechos = append(panechos, echo{run: true, estimate: estimate, function: true})
 	}
 	// Where the measured value is.
 	type measure struct {
 		value                  int
 		record, beside, report bool
+		decimal                bool // it has one, which the report rounds off
 	}
 	measures := []measure{{}}
 	for _, value := range []int{25, 45, 58, 150} {
 		measures = append(measures, measure{value: value, record: true}, measure{value: value, beside: true}, measure{value: value, record: true, beside: true})
 		if degree(value) > 0 {
-			measures = append(measures, measure{value: value, report: true}, measure{value: value, record: true, beside: true, report: true})
+			measures = append(measures, measure{value: value, report: true}, measure{value: value, record: true, beside: true, report: true},
+				measure{value: value, record: true, beside: true, decimal: true}, measure{value: value, record: true, beside: true, report: true, decimal: true})
 		}
 	}
 	coronaryModels, coronaryFacts, sides := readHeadlineExams(t).exam(t, "severe")
 	lesion, _ := written(HeadlineOf(coronaryModels, coronaryFacts, sides, true))
 	require.NotEmpty(t, lesion)
-	number, degreeWord := regexp.MustCompile(`~?\d+ %`), regexp.MustCompile(`(légère|modéré|sévère)ment`)
+	number, degreeWord := regexp.MustCompile(`~?\d+(,\d+)? %`), regexp.MustCompile(`(légère|modéré|sévère)ment`)
 
 	var ran atomic.Int64
 	check := func(t *testing.T, measured measure, first, second echo, angiogram, valve int, coronary bool) {
@@ -925,35 +950,43 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 		var facts []Fact
 		besideFR, besideEN := "", ""
 		fr, en := percents(measured.value)
+		wholeFR, wholeEN, recorded := fr, en, strconv.Itoa(measured.value)
+		if measured.decimal {
+			fr, en, recorded = strings.Replace(fr, " %", ",4 %", 1), strings.Replace(en, "%", ".4%", 1), recorded+".4"
+		}
 		if measured.beside {
 			besideFR, besideEN = " (valeur mesurée à l'échographie : "+fr+")", " (measured by echo: "+en+")"
 		}
 		valveLeft := valve
 		allowed := []string{} // the values of the exam
+		unreadable := measured.value > 100
 		if measured.record {
 			models = append(models, sr)
-			facts = add(facts, sr, measuredLVEF, strconv.Itoa(measured.value), "FEVG mesurée à l'échographie : "+fr+".", "LVEF measured by echo: "+en+".")
-			if first.estimate == 0 && second.estimate == 0 {
+			facts = add(facts, sr, measuredLVEF, recorded, "FEVG mesurée à l'échographie : "+fr+".", "LVEF measured by echo: "+en+".")
+			if !first.run && !second.run {
 				facts = add(facts, sr, "echo-sr.as-grade", `"`+stenoses[valve]+`"`, "Sténose aortique "+valves[valve][0]+" (mesurée).", valves[valve][1]+" AS (measured).")
 				valveLeft = 0
 			} else {
 				facts = add(facts, sr, "echo-sr.as-grade", `"none"`, "Pas de sténose aortique au Doppler (mesurée).", "No AS by Doppler (measured).")
 			}
 		}
-		if measured.value > 0 && measured.value <= 100 {
-			allowed = append(allowed, fr)
+		if possible(measured.value) {
+			allowed = append(allowed, fr, wholeFR)
 		}
 		reportLeft, reported := measured.report, false
 		worstEstimate, wordOf := 0, map[string]string{}
 		for index, model := range []string{pan, align} {
 			said := []echo{first, second}[index]
-			if said.estimate == 0 {
+			if !said.run {
 				continue
 			}
 			models = append(models, model)
 			prefix, normal := []string{"panecho", "echoalign"}[index], []string{`"2"`, `"normal"`}[index]
 			estimateFR, estimateEN := percents(said.estimate)
-			allowed = append(allowed, "~"+estimateFR)
+			if possible(said.estimate) {
+				allowed = append(allowed, "~"+estimateFR)
+			}
+			unreadable = unreadable || !possible(said.estimate)
 			lines := []Text{}
 			ofThis := degree(said.estimate)
 			if ofThis > 0 && !said.graded {
@@ -963,8 +996,8 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 			case reportLeft:
 				reportLeft, reported = false, true
 				word := words[degree(measured.value)]
-				wordOf[fr] = word[0]
-				lines = append(lines, Text{"Ventricule gauche — FEVG " + word[0] + " réduite (mesuré : FEVG " + fr + ")", "Left ventricle — " + word[1] + " reduced LVEF (measured: LVEF " + fr + ")"})
+				wordOf[wholeFR] = word[0]
+				lines = append(lines, Text{"Ventricule gauche — FEVG " + word[0] + " réduite (mesuré : FEVG " + wholeFR + ")", "Left ventricle — " + word[1] + " reduced LVEF (measured: LVEF " + wholeEN + ")"})
 			case said.graded && ofThis > 0:
 				word := words[ofThis]
 				wordOf["~"+estimateFR] = word[0]
@@ -985,11 +1018,15 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 			facts = add(facts, model, prefix+".conclusion", string(conclusion), "Conclusion.", "Conclusion.")
 		}
 		hasEcho := len(models) > 0
-		if angiogram > 0 {
+		reducedCall := angiogram != 0 && angiogram != 45 && angiogram != 58
+		if angiogram != 0 {
 			models = append(models, cath)
 			estimateFR, estimateEN := percents(angiogram)
-			allowed = append(allowed, "~"+estimateFR)
-			call := map[bool]string{true: `"reduced"`, false: `"preserved"`}[angiogram < 40]
+			if possible(angiogram) {
+				allowed = append(allowed, "~"+estimateFR)
+			}
+			unreadable = unreadable || !possible(angiogram)
+			call := map[bool]string{true: `"reduced"`, false: `"preserved"`}[reducedCall]
 			facts = add(facts, cath, "cathef-clip.lvef", strconv.Itoa(angiogram), "FEVG : ~"+estimateFR+besideFR+".", "LVEF: ~"+estimateEN+besideEN+".")
 			facts = add(facts, cath, "cathef-clip.reduced-ef", call, "Appel.", "Call.")
 		}
@@ -1001,7 +1038,7 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 		}
 
 		// The oracle. A severity of 0 is no finding.
-		known := measured.value > 0 && measured.value <= 100
+		known := possible(measured.value)
 		reducedMeasured := known && measured.value < 50
 		lvef := worstEstimate
 		switch {
@@ -1016,7 +1053,7 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 		if coronary {
 			places["coronary"] = 1.5 // the rule of the angiogram: after a moderate finding of the echo
 		}
-		if onlyAngiogram := lvef == 0 && angiogram > 0 && angiogram < 40; onlyAngiogram && hasEcho {
+		if onlyAngiogram := lvef == 0 && reducedCall; onlyAngiogram && hasEcho {
 			places["lvef"] = mild
 		} else if onlyAngiogram || lvef > 0 && !hasEcho {
 			places["lvef"] = 0.5 // an angiogram alone: after a lesion
@@ -1049,6 +1086,16 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 		if expected == "" && shown != "lvef" && shown != "" || headline.Level == LevelNormal {
 			fails("no finding")
 		}
+		if expected == "" && unreadable && angiogram != 45 && text != "" {
+			fails("a quiet headline with a value that is not possible")
+		}
+		for _, line := range headline.Lines {
+			for _, value := range number.FindAllString(line.Text.FR, -1) {
+				if line.Topic == leftVentricleTopic && !slices.Contains(allowed, value) {
+					fails("a line with a value that the exam does not have")
+				}
+			}
+		}
 		if reducedMeasured && shown == "valve" && valve == mild {
 			fails("a reduced measured LVEF behind a mild finding")
 		}
@@ -1061,7 +1108,7 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 				fails("a value that the exam does not have")
 			}
 		}
-		if reducedMeasured && !slices.Contains(numbers, fr) {
+		if reducedMeasured && !slices.Contains(numbers, fr) && !(reported && slices.Contains(numbers, wholeFR)) {
 			fails("the measured value is not said")
 		}
 		said := degreeWord.FindAllString(text, -1)
@@ -1081,10 +1128,10 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 				}
 				for _, first := range panechos {
 					for _, second := range echoaligns {
-						for _, angiogram := range []int{0, 28, 45, 58} {
+						for _, angiogram := range []int{0, 28, 45, 58, mismatch} {
 							for valve := range severe + 1 {
 								check(first, second, angiogram, valve, false)
-								if angiogram < 45 {
+								if angiogram == 0 || angiogram == 28 {
 									check(first, second, angiogram, valve, true)
 								}
 							}
@@ -1098,7 +1145,7 @@ func TestNoLVEFHidesAWorseFinding(t *testing.T) {
 		}
 	})
 	t.Logf("%d combinations", ran.Load())
-	require.Greater(t, ran.Load(), int64(100000/headlineExamStep))
+	require.Greater(t, ran.Load(), int64(150000/headlineExamStep))
 }
 
 // The cut-off of an LVEF is the one of the reports of the models.

@@ -227,9 +227,9 @@ func knownSyntaxClass(facts headlineFacts, id string) bool {
 
 func knownNumber(facts headlineFacts, id string) bool {
 	var number float64
-	printed, found := facts.number(id)
+	_, found := facts.number(id)
 	_, unreadable := facts.measuredBeside(id)
-	return found && possibleLVEF(printed) && !unreadable && facts.value(id, &number) && number > 0 && number <= 100
+	return found && !unreadable && facts.value(id, &number) && number > 0 && number <= 100
 }
 
 func knownScore(facts headlineFacts, id string) bool {
@@ -400,7 +400,7 @@ func (headline Headline) lvefWords(apart lvefs, disagree bool) *HeadlineLine {
 	isMeasured := lvef != nil && lvef.measured != Text{}
 	switch {
 	case disagree && apart.reduced && (lvef != nil || function == nil) &&
-		!(isMeasured && lvef.measured != apart.measured): // a measured value that only a report has goes before the others
+		!(isMeasured && !sameLVEF(lvef.measured, apart.measured)): // a measured value that only a report has goes before the others
 		both := abnormal(leftVentricleTopic, apart.text, apart.text, 0)
 		both.Source.ModelName = apart.model
 		return &both
@@ -414,7 +414,7 @@ func (headline Headline) lvefWords(apart lvefs, disagree bool) *HeadlineLine {
 // same measured number in the report of a model, or the estimate of the same model.
 func (headline Headline) gradedElsewhere(line HeadlineLine) bool {
 	return line.lvef && !line.graded && slices.ContainsFunc(headline.Lines, func(other HeadlineLine) bool {
-		return other.graded && other.measured == line.measured && (line.measured != Text{} || other.Source.ModelName == line.Source.ModelName)
+		return other.graded && sameLVEF(other.measured, line.measured) && (line.measured != Text{} || other.Source.ModelName == line.Source.ModelName)
 	})
 }
 
@@ -853,7 +853,7 @@ func readSyntax(facts headlineFacts) ([]HeadlineLine, *statement) {
 	return []HeadlineLine{{Topic: syntaxTopic, Text: text, Level: LevelNone}}, nil
 }
 
-// number is the number of an element as the registry prints it: "~58 %".
+// number is the LVEF of an element as the registry prints it: "~58 %". One that is not possible is not read.
 func (facts headlineFacts) number(id string) (Text, bool) {
 	fact := facts[id]
 	if !fact.assessed() || fact.Source == nil {
@@ -863,7 +863,11 @@ func (facts headlineFacts) number(id string) (Text, bool) {
 	if fr == nil || en == nil {
 		return Text{}, false
 	}
-	return Text{FR: fr[1], EN: en[1]}, true
+	number := Text{FR: fr[1], EN: en[1]}
+	if !possibleLVEF(number) {
+		return Text{}, false
+	}
+	return number, true
 }
 
 // normalLVEF: under it, a measured LVEF is reduced, and an AI estimate too. It is the first cut
@@ -895,13 +899,20 @@ func possibleLVEF(number Text) bool {
 	return read && value > 0 && value <= 100 && digits != nil && strings.ReplaceAll(digits[1], ",", ".") == percent.FindStringSubmatch(number.EN)[1]
 }
 
-// measuredNumber is the LVEF of echo-sr-measurements; one that is not possible is not read.
-func (facts headlineFacts) measuredNumber() (Text, bool) {
-	number, found := facts.number(measuredLVEF)
-	if !found || !possibleLVEF(number) {
-		return Text{}, false
+// measuredNumber is the LVEF of echo-sr-measurements.
+func (facts headlineFacts) measuredNumber() (Text, bool) { return facts.number(measuredLVEF) }
+
+// sameLVEF tells whether two measured numbers are one measurement: the report of a model prints
+// it without decimals (echo_report.py, digits 0), the record with its own. A half can go either
+// way, as the report rounds the value and not its print.
+func sameLVEF(a, b Text) bool {
+	first, readFirst := lvefValue(a)
+	second, readSecond := lvefValue(b)
+	if !readFirst || !readSecond {
+		return a == b
 	}
-	return number, true
+	whole := first == math.Trunc(first) || second == math.Trunc(second)
+	return first == second || whole && math.Abs(first-second) <= 0.5
 }
 
 // measuredBeside is the measured LVEF that study-service adds to the sentence of an estimate.
@@ -991,7 +1002,7 @@ func (facts headlineFacts) lvefsApart() (apart lvefs, found bool) {
 			measured, hasMeasured, apart.model = beside, true, facts[id].Source.ModelName
 		}
 		number, printed := facts.number(id)
-		if !printed || !possibleLVEF(number) {
+		if !printed {
 			continue
 		}
 		value, _ := lvefValue(number)
