@@ -38,7 +38,13 @@ type PredictionJSONLLine struct {
 	// (e.g. DIAGNOSTIC); free-text user labels are never exported. Null when
 	// the labels could not be read.
 	RunLabels []string `json:"run_labels"`
-	Status    string   `json:"status"`
+	// RunPhase is the procedure phase the execution was dispatched for (the
+	// export holds diagnostic ones only). EffectiveRunPhase is the one its
+	// result counts as: a person's label wins. Null when study-service did
+	// not say it.
+	RunPhase          string  `json:"run_phase"`
+	EffectiveRunPhase *string `json:"effective_run_phase"`
+	Status            string  `json:"status"`
 	// RunOutcome is the stored outcome of the run, null while it is active.
 	RunOutcome *entity.InferenceIngestionProcessingRunOutcome `json:"run_outcome"`
 	// Trigger is auto or manual; TriggerDetail is the stored run trigger.
@@ -63,6 +69,9 @@ const (
 	PredictionResultNotCompleted = "not_completed"
 	PredictionResultUnavailable  = "unavailable"
 	PredictionResultUnrecognized = "unrecognized"
+	// PredictionResultOtherPhase: the run is not a diagnostic reading
+	// (effective_run_phase): its predictions are not exported as one.
+	PredictionResultOtherPhase = "other_phase"
 )
 
 // PredictionsJSONLSummary is the last line of a complete JSON Lines export.

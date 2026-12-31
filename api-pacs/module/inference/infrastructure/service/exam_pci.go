@@ -16,7 +16,7 @@ func resultsSayPCI(latest types.StudyServiceLatestResults, studyInstanceUID stri
 	}
 	for _, result := range latest.Results {
 		for _, run := range append([]types.StudyServiceLatestResult{result}, result.Runs...) {
-			if strings.TrimSpace(run.RunPhase) == types.PostPCIRunPhase || planSaysPCI(run.PhasePlan) {
+			if strings.TrimSpace(run.RunPhase) == types.PostPCIRunPhase || strings.TrimSpace(run.StoredRunPhase) == types.PostPCIRunPhase || planSaysPCI(run.PhasePlan) {
 				return true
 			}
 		}

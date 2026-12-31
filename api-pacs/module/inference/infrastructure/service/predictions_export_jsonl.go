@@ -281,6 +281,8 @@ type exportJobData struct {
 	labels       []string
 	result       json.RawMessage
 	resultStatus string
+	// effectivePhase is the phase the result counts as, "" when unknown.
+	effectivePhase string
 }
 
 // exportMedLogEvent describes the export for the AI usage log, without any
@@ -547,6 +549,8 @@ func (service *InferencePredictionsService) predictionJSONLLine(
 		ModelVersion:       execution.ModelVersion,
 		ModelID:            optionalString(strings.TrimSpace(modelID(execution.ModelName, trimmedPointerValue(execution.ModelVersion)))),
 		RunLabels:          job.labels,
+		RunPhase:           types.DefaultRunPhase,
+		EffectiveRunPhase:  optionalString(job.effectivePhase),
 		Status:             string(execution.State),
 		RunOutcome:         execution.RunOutcome,
 		Trigger:            exportTrigger(execution.Trigger),
@@ -636,6 +640,7 @@ func (service *InferencePredictionsService) readExportJob(
 		if err == nil && found && strings.TrimSpace(labels.JobID) == jobID &&
 			strings.TrimSpace(labels.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) {
 			data.labels = exportLabelCodes(labels.Labels)
+			data.effectivePhase = strings.TrimSpace(labels.RunPhase)
 		}
 	}
 	if !options.IncludeResults || service.ExportResults == nil ||
@@ -645,6 +650,15 @@ func (service *InferencePredictionsService) readExportJob(
 	callCtx, cancel := context.WithTimeout(ctx, predictionsJSONLCallTimeout)
 	job, found, err := service.ExportResults.GetJobResultByID(callCtx, tenantID, jobID)
 	cancel()
+	if err == nil && found && strings.TrimSpace(job.JobID) == jobID && trimmedPointerValue(job.TenantID) == tenantID {
+		if phase, consistent := job.Phase(); consistent && job.EffectiveRunPhase != "" {
+			data.effectivePhase = phase
+		}
+	}
+	if data.effectivePhase != "" && data.effectivePhase != types.DefaultRunPhase {
+		data.resultStatus = types.PredictionResultOtherPhase
+		return data
+	}
 	if err != nil || !found || !exportJobMatches(job.StudyServiceJob, tenantID, jobID, row) ||
 		len(bytes.TrimSpace(job.ResultJSON)) == 0 {
 		data.resultStatus = types.PredictionResultUnavailable

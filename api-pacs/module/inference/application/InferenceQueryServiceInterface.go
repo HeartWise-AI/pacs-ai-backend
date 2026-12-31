@@ -52,6 +52,10 @@ type InferenceQueryServiceInterface interface {
 	GetStudyRunLabels(ctx context.Context, data types.GetRunLabels) (types.RunLabels, error)
 	AddStudyRunLabel(ctx context.Context, data types.ChangeRunLabel) (types.RunLabels, bool, error)
 	RemoveStudyRunLabel(ctx context.Context, data types.ChangeRunLabel) (types.RunLabels, error)
+	ReplaceStudyRunLabel(ctx context.Context, data types.ChangeRunLabel) (types.RunLabels, error)
+	// The run a person chose as the best result of its exam, model and phase.
+	ChooseStudyBestRun(ctx context.Context, data types.ChooseBestRun) (types.BestRun, error)
+	UndoStudyBestRun(ctx context.Context, data types.ChooseBestRun) (types.BestRun, error)
 	GetRunLabelCatalog(ctx context.Context, tenantID string) (types.RunLabelCatalog, error)
 	// GetModelFeedBackByUser gets the model feedback by user
 	GetModelFeedBackByUser(ctx context.Context, data types.GetModelFeedbackByUser) (types.GetModelFeedbackResult, error)

@@ -88,6 +88,9 @@ func TestWorklistRoutesAllowReadsAndProtectReprocessing(t *testing.T) {
 			getRunLabels:       respond,
 			addRunLabel:        respond,
 			removeRunLabel:     respond,
+			replaceRunLabel:    respond,
+			chooseBestRun:      respond,
+			undoBestRun:        respond,
 			getRunLabelCatalog: respond,
 		},
 	)
@@ -176,9 +179,13 @@ func TestWorklistRoutesAllowReadsAndProtectReprocessing(t *testing.T) {
 		require.Equal(t, http.StatusPreconditionRequired, recorder.Code)
 	})
 
-	for _, method := range []string{http.MethodPost, http.MethodDelete} {
-		t.Run("regular user can change run labels "+method, func(t *testing.T) {
-			request := authenticatedWorklistRequest(method, "/worklist/studies/1.2.3/jobs/job-1/labels")
+	for _, route := range [][2]string{
+		{http.MethodPost, "labels"}, {http.MethodPut, "labels"}, {http.MethodDelete, "labels"},
+		{http.MethodPut, "best-run"}, {http.MethodDelete, "best-run"},
+	} {
+		method, path := route[0], "/worklist/studies/1.2.3/jobs/job-1/"+route[1]
+		t.Run("regular user can change run labels "+method+" "+route[1], func(t *testing.T) {
+			request := authenticatedWorklistRequest(method, path)
 			recorder := httptest.NewRecorder()
 
 			router.ServeHTTP(recorder, request)
@@ -186,10 +193,10 @@ func TestWorklistRoutesAllowReadsAndProtectReprocessing(t *testing.T) {
 			require.Equal(t, http.StatusNoContent, recorder.Code)
 		})
 
-		t.Run("changing run labels needs models.use "+method, func(t *testing.T) {
+		t.Run("changing run labels needs models.use "+method+" "+route[1], func(t *testing.T) {
 			authService.role = "VIEWER"
 			defer func() { authService.role = iamEntity.UserRole }()
-			request := authenticatedWorklistRequest(method, "/worklist/studies/1.2.3/jobs/job-1/labels")
+			request := authenticatedWorklistRequest(method, path)
 			recorder := httptest.NewRecorder()
 
 			router.ServeHTTP(recorder, request)
@@ -197,8 +204,8 @@ func TestWorklistRoutesAllowReadsAndProtectReprocessing(t *testing.T) {
 			require.Equal(t, http.StatusForbidden, recorder.Code)
 		})
 
-		t.Run("changing run labels requires authentication "+method, func(t *testing.T) {
-			request := httptest.NewRequest(method, "/worklist/studies/1.2.3/jobs/job-1/labels", nil)
+		t.Run("changing run labels requires authentication "+method+" "+route[1], func(t *testing.T) {
+			request := httptest.NewRequest(method, path, nil)
 			recorder := httptest.NewRecorder()
 
 			router.ServeHTTP(recorder, request)

@@ -30,12 +30,28 @@ import (
 // is moved, once no other background move waits or runs. When there is none the
 // exam is finished, and nothing is asked again until its counts change.
 //
+// A PCI adds a series every minute or two and rests only when it is over. An
+// exam that keeps growing is therefore looked at as well, every
+// lateImagesGrowingInterval from its first change. What that brings may be a
+// series the PACS is still receiving; the look once the exam rested completes
+// it, and brings the reports, which are left alone until then. That look is made
+// whatever the looks before it found or fetched.
+//
 // Only images are brought. The candidate stays retrieved, no model is started
 // and no result changes: the study-service sees the new series by itself.
 const (
-	lateImagesModality      = "XA"
-	maxLateImageFollowUps   = 3
-	lateImagesLookAgain     = 10 * time.Minute
+	lateImagesModality = "XA"
+	// Of an exam that rested, since its last change: a pause during a case
+	// takes nothing from the end of it.
+	maxLateImageFollowUps = 3
+	// Of such an exam, in all: its counts may change for hours beside a series
+	// that never arrives.
+	maxLateImageFollowUpsInAll = 12
+	lateImagesLookAgain        = 10 * time.Minute
+	// Of an exam that grows, in all.
+	maxGrowingFollowUps       = 8
+	lateImagesGrowingInterval = 5 * time.Minute
+
 	lateImagesMaxExams      = 5                // looked at in one pass of the runner
 	lateImagesPassTimeout   = 30 * time.Second // of all of them: the runner waits for the pass
 	lateImagesLooksLifetime = 24 * time.Hour
@@ -58,6 +74,7 @@ type lateImageExam struct {
 	job       entity.InferenceIngestionJob
 	studyUID  string
 	changedAt time.Time
+	growing   bool // it has not rested for the stability time of any of them
 }
 
 func (exam lateImageExam) key() string { return exam.job.TenantID + "\x00" + exam.studyUID }
@@ -82,21 +99,30 @@ func (gathered *lateImageExams) add(job entity.InferenceIngestionJob, candidates
 		return
 	}
 	for _, candidate := range candidates {
-		if _, listed := seen[candidate.StudyInstanceUID]; !listed || !changedAfterRetrieval(job, candidate, stableBefore) {
+		if _, listed := seen[candidate.StudyInstanceUID]; !listed || !changedAfterRetrieval(job, candidate) {
 			continue
 		}
-		exam := lateImageExam{job: job, studyUID: candidate.StudyInstanceUID, changedAt: candidate.LastChangedAt}
+		exam := lateImageExam{
+			job: job, studyUID: candidate.StudyInstanceUID, changedAt: candidate.LastChangedAt,
+			growing: candidate.LastChangedAt.After(stableBefore),
+		}
 		index := slices.IndexFunc(gathered.exams, func(other lateImageExam) bool { return other.key() == exam.key() })
 		if index < 0 {
 			gathered.exams = append(gathered.exams, exam)
-		} else if exam.changedAt.After(gathered.exams[index].changedAt) {
-			gathered.exams[index].changedAt = exam.changedAt
+			continue
+		}
+		known := &gathered.exams[index]
+		switch {
+		case known.growing && !exam.growing:
+			*known = exam // rested for this job: that is enough
+		case known.growing == exam.growing && exam.changedAt.After(known.changedAt):
+			known.changedAt = exam.changedAt
 		}
 	}
 }
 
-func changedAfterRetrieval(job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate, stableBefore time.Time) bool {
-	if candidate.Status != entity.InferenceIngestionCandidateStatusRetrieved || candidate.LastChangedAt.After(stableBefore) {
+func changedAfterRetrieval(job entity.InferenceIngestionJob, candidate entity.InferenceIngestionCandidate) bool {
+	if candidate.Status != entity.InferenceIngestionCandidateStatusRetrieved {
 		return false
 	}
 	// Queued once it had rested: any later change is one the retrieval may
@@ -130,14 +156,38 @@ type lateImageLook struct {
 
 type lateImageLooks struct {
 	mu    sync.Mutex
-	looks map[string]lateImageLook
+	looks map[string]lateImageLook // once the exam rested
+	// growing holds, for an exam that grows, when it was last looked at; at
+	// first, its first change. After a restart that is its latest change.
+	growing map[string]time.Time
 }
 
-var lateImagesLooked = &lateImageLooks{looks: map[string]lateImageLook{}}
+func newLateImageLooks() *lateImageLooks {
+	return &lateImageLooks{looks: map[string]lateImageLook{}, growing: map[string]time.Time{}}
+}
+
+var lateImagesLooked = newLateImageLooks()
+
+// note starts the clock of the exams that began to grow, and forgets that of
+// those that rested: their next change is a first one.
+func (looked *lateImageLooks) note(exams []lateImageExam) {
+	looked.mu.Lock()
+	defer looked.mu.Unlock()
+	for _, exam := range exams {
+		if !exam.growing {
+			delete(looked.growing, exam.key())
+		} else if _, known := looked.growing[exam.key()]; !known {
+			looked.growing[exam.key()] = exam.changedAt
+		}
+	}
+}
 
 func (looked *lateImageLooks) due(exam lateImageExam, now time.Time) bool {
 	looked.mu.Lock()
 	defer looked.mu.Unlock()
+	if exam.growing {
+		return now.Sub(looked.growing[exam.key()]) >= lateImagesGrowingInterval
+	}
 	look, known := looked.looks[exam.key()]
 	switch {
 	case !known || exam.changedAt.After(look.changedAt):
@@ -157,6 +207,15 @@ func (looked *lateImageLooks) record(exam lateImageExam, now time.Time, settled 
 			delete(looked.looks, key)
 		}
 	}
+	for key, since := range looked.growing {
+		if now.Sub(since) > lateImagesLooksLifetime {
+			delete(looked.growing, key)
+		}
+	}
+	if exam.growing {
+		looked.growing[exam.key()] = now
+		return
+	}
 	looked.looks[exam.key()] = lateImageLook{at: now, changedAt: exam.changedAt, settled: settled}
 }
 
@@ -167,6 +226,7 @@ func (service *InferenceCommandService) fetchLateImages(ctx context.Context, gat
 	if gathered == nil {
 		return
 	}
+	lateImagesLooked.note(gathered.exams)
 	slices.SortStableFunc(gathered.exams, func(a, b lateImageExam) int { return a.changedAt.Compare(b.changedAt) })
 	ctx, cancel := context.WithTimeout(ctx, lateImagesPassTimeout)
 	defer cancel()
@@ -191,8 +251,9 @@ func (service *InferenceCommandService) fetchLateImages(ctx context.Context, gat
 }
 
 // fetchLateImagesOf moves what the store lacks of the exam, when that holds a
-// whole angiogram series. It returns true when there is nothing more to do
-// until the exam changes again, and ErrFollowUpMustWait when it could not start.
+// whole angiogram series, or what the fetches made while the exam grew left. It
+// returns true when there is nothing more to do until the exam changes again,
+// and ErrFollowUpMustWait when it could not start.
 func (service *InferenceCommandService) fetchLateImagesOf(ctx context.Context, exam lateImageExam, now time.Time) (bool, error) {
 	// The retrieval worker holds the same lock while it handles the exam.
 	if !retrievalStudyLocks.tryLock(exam.key()) {
@@ -225,18 +286,32 @@ func (service *InferenceCommandService) fetchLateImagesOf(ctx context.Context, e
 	if facts.LocalInstances == 0 {
 		return true, nil // removed from the store since: a person may retrieve it
 	}
-	missing := missingLateSeries(facts)
-	if missing == 0 {
-		log.Printf("[Late images] exam finished: every angiogram series of the PACS is stored job_id=%s follow_ups=%d", exam.job.ID, facts.FollowUps)
+	missing, left := missingLateSeries(facts), 0
+	if !exam.growing && facts.FollowUpsWhileGrowing > 0 {
+		left = seriesLeftWhileGrowing(facts)
+	}
+	followUps, growing := len(facts.FollowUps), facts.FollowUpsWhileGrowing
+	if missing+left == 0 {
+		if !exam.growing {
+			log.Printf("[Late images] exam finished: every angiogram series of the PACS is stored job_id=%s follow_ups=%d while_growing=%d", exam.job.ID, followUps, growing)
+		}
 		return true, nil
 	}
-	if facts.FollowUps >= maxLateImageFollowUps {
-		log.Printf("[Late images] exam left as it is after %d follow-ups job_id=%s missing_series=%d", facts.FollowUps, exam.job.ID, missing)
+	followUp := orthancProvider.WithFollowUp(ctx, facts.LastFollowUp+1)
+	if exam.growing {
+		if growing >= maxGrowingFollowUps {
+			log.Printf("[Late images] growing exam left until it rests after %d follow-ups job_id=%s missing_series=%d", growing, exam.job.ID, missing)
+			return false, nil
+		}
+		followUp = orthancProvider.WithFollowUpWhileGrowing(ctx, growing+1)
+	} else if sinceChange := followUpsSince(facts, exam.changedAt); sinceChange >= maxLateImageFollowUps || followUps >= maxLateImageFollowUpsInAll {
+		log.Printf("[Late images] exam left as it is after %d follow-ups since its last change, %d in all job_id=%s missing_series=%d other_series=%d",
+			sinceChange, followUps, exam.job.ID, missing, left)
 		return true, nil
 	}
 
 	moves, err := service.OrthancCommandServiceInterface.RetrieveModalityStudyBySeries(
-		orthancProvider.WithFollowUp(ctx, facts.FollowUps+1),
+		followUp,
 		orthancServiceTypes.RetrieveModalityStudyBySeries{
 			TenantID: exam.job.TenantID, ModalityID: exam.job.DICOMModality, StudyInstanceUID: exam.studyUID,
 		})
@@ -244,12 +319,14 @@ func (service *InferenceCommandService) fetchLateImagesOf(ctx context.Context, e
 		if errors.Is(err, orthancProvider.ErrFollowUpMustWait) {
 			return false, err
 		}
-		if err.Error() != apiError.DuplicateRecord { // stored meanwhile
-			log.Printf("[Late images] cannot fetch late series job_id=%s err=%v", exam.job.ID, err)
+		if err.Error() == apiError.DuplicateRecord {
+			return missing == 0, nil // stored meanwhile, or nothing more to have of the others
 		}
+		log.Printf("[Late images] cannot fetch late series job_id=%s err=%v", exam.job.ID, err)
 		return false, nil
 	}
-	log.Printf("[Late images] fetching late series job_id=%s follow_up=%d missing_series=%d moves=%d", exam.job.ID, facts.FollowUps+1, missing, len(moves))
+	log.Printf("[Late images] fetching late series job_id=%s growing=%t follow_up=%d missing_series=%d other_series=%d moves=%d",
+		exam.job.ID, exam.growing, orthancProvider.FollowUpNumber(followUp), missing, left, len(moves))
 	return false, nil // looked at again once the moves are over
 }
 
@@ -264,4 +341,30 @@ func missingLateSeries(facts orthancAPITypes.StudyStoredFacts) int {
 		}
 	}
 	return missing
+}
+
+// seriesLeftWhileGrowing counts what a fetch made while the exam grew does not
+// bring: the rest of a series stored in part, and the series that are no
+// angiogram. They are a reason to fetch only for an exam that had such a fetch.
+func seriesLeftWhileGrowing(facts orthancAPITypes.StudyStoredFacts) int {
+	left := 0
+	for _, series := range facts.SeriesFacts {
+		if series.Stored == 0 && isLateImagesModality(series.Modality) {
+			continue // missingLateSeries
+		}
+		if series.Counted && series.Announced > 0 && !series.Complete || !series.Counted && series.Stored == 0 {
+			left++
+		}
+	}
+	return left
+}
+
+func followUpsSince(facts orthancAPITypes.StudyStoredFacts, change time.Time) int {
+	since := 0
+	for _, at := range facts.FollowUps {
+		if at.After(change) {
+			since++
+		}
+	}
+	return since
 }

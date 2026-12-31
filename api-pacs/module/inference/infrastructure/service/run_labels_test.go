@@ -25,6 +25,7 @@ type fakeRunLabelProvider struct {
 	removed []string
 	users   []string
 	audits  []serviceTypes.RunLabelAudit
+	best    []string
 }
 
 func (provider *fakeRunLabelProvider) GetJobLabels(_ context.Context, tenantID, jobID string) (serviceTypes.StudyServiceJobLabels, bool, error) {
@@ -51,6 +52,32 @@ func (provider *fakeRunLabelProvider) RemoveJobLabel(_ context.Context, tenantID
 		return serviceTypes.StudyServiceJobLabels{}, errStudyServiceRunLabelNotFound
 	}
 	return provider.jobs[tenantID+"/"+jobID], nil
+}
+
+func (provider *fakeRunLabelProvider) ReplaceJobLabel(_ context.Context, tenantID, jobID, label, replaceWith, changedBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceJobLabels, error) {
+	provider.audits = append(provider.audits, audit)
+	provider.added, provider.removed = append(provider.added, replaceWith), append(provider.removed, label)
+	if label == "absent" {
+		return serviceTypes.StudyServiceJobLabels{}, errStudyServiceRunLabelNotFound
+	}
+	labels := provider.jobs[tenantID+"/"+jobID]
+	labels.Labels = []serviceTypes.RunLabel{{Label: replaceWith, Key: strings.ToLower(replaceWith), Source: "user", CreatedBy: &changedBy}}
+	return labels, nil
+}
+
+func (provider *fakeRunLabelProvider) ChooseBestRun(_ context.Context, tenantID, jobID, chosenBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceBestRun, error) {
+	provider.audits = append(provider.audits, audit)
+	provider.best = append(provider.best, "choose "+tenantID+"/"+jobID+" "+chosenBy)
+	if provider.err != nil {
+		return serviceTypes.StudyServiceBestRun{}, provider.err
+	}
+	return serviceTypes.StudyServiceBestRun{JobID: jobID, StudyInstanceUID: "1.2.3", RunPhase: "diagnostic", ChosenBy: &chosenBy}, nil
+}
+
+func (provider *fakeRunLabelProvider) UndoBestRun(_ context.Context, tenantID, jobID, removedBy string, audit serviceTypes.RunLabelAudit) (serviceTypes.StudyServiceBestRun, error) {
+	provider.audits = append(provider.audits, audit)
+	provider.best = append(provider.best, "undo "+tenantID+"/"+jobID+" "+removedBy)
+	return serviceTypes.StudyServiceBestRun{}, errStudyServiceRunLabelNotFound
 }
 
 func (provider *fakeRunLabelProvider) GetRunLabelCatalog(context.Context, string) (serviceTypes.RunLabelCatalog, error) {

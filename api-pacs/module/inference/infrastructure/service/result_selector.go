@@ -27,6 +27,9 @@ type shownResult struct {
 // the newest, whatever study-service reports. The index of the one to show,
 // -1 for none.
 //
+// A run a person chose stands before the rule (shownAmongListedRuns): api-pacs
+// does not store the choice, study-service says it with the results.
+//
 // The work list and the AI Predictions page apply the same rule in SQL
 // (InferenceQueryRepository.ListWorklistStudyStatuses,
 // InferencePredictionsRepository.ListPredictionExecutions).
@@ -81,6 +84,11 @@ func shownAmongListedRuns(
 	coverageOf func(types.StudyServiceLatestResult) *entity.ExamCoverage,
 	samePhase func(types.StudyServiceLatestResult) bool,
 ) types.StudyServiceLatestResult {
+	if reported.ChosenByPerson() {
+		// A person's choice stands, one made on a part of the exam too: it
+		// stays marked provisional.
+		return reported
+	}
 	completedAt := func(result types.StudyServiceLatestResult) string {
 		if result.CompletedAt == nil {
 			return ""
@@ -107,5 +115,6 @@ func shownAmongListedRuns(
 		shown.RunPhase = reported.RunPhase
 	}
 	shown.Runs = reported.Runs
+	shown.SelectedBy, shown.Choice = reported.SelectedBy, nil
 	return shown
 }

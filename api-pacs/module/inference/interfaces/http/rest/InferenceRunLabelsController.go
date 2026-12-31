@@ -1,6 +1,7 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -20,6 +21,12 @@ const runLabelMaxBodyBytes = 4 << 10
 // AddRunLabelRequest is the body of POST .../jobs/{studyServiceJobId}/labels.
 type AddRunLabelRequest struct {
 	Label string `json:"label"`
+}
+
+// ReplaceRunLabelRequest is the body of PUT .../jobs/{studyServiceJobId}/labels.
+type ReplaceRunLabelRequest struct {
+	Label       string `json:"label"`
+	ReplaceWith string `json:"replaceWith"`
 }
 
 // runLabelTarget reads the tenant, the run and the caller's model access.
@@ -104,6 +111,70 @@ func (controller *InferenceQueryController) AddStudyRunLabel(w http.ResponseWrit
 	}
 	response := viewmodels.HTTPResponseVM{Status: status, Success: true, Message: message, Data: labels}
 	response.JSON(w)
+}
+
+// ReplaceStudyRunLabel puts one label in the place of another on one run, in
+// one step. Mounted behind models.use, as adding one.
+func (controller *InferenceQueryController) ReplaceStudyRunLabel(w http.ResponseWriter, r *http.Request) {
+	target, ok := runLabelTarget(w, r)
+	if !ok {
+		return
+	}
+	userID, ok := runLabelUserID(r)
+	if !ok {
+		writeViewerResultsError(w, apiError.UnauthorizedAccess)
+		return
+	}
+	var request ReplaceRunLabelRequest
+	decoder := json.NewDecoder(io.LimitReader(r.Body, runLabelMaxBodyBytes))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		writeViewerResultsError(w, apiError.InvalidPayload)
+		return
+	}
+	labels, err := controller.InferenceQueryServiceInterface.ReplaceStudyRunLabel(r.Context(), serviceTypes.ChangeRunLabel{
+		GetRunLabels: target, UserID: userID, Label: request.Label, ReplaceWith: request.ReplaceWith,
+	})
+	if err != nil {
+		writeRunLabelError(w, err)
+		return
+	}
+	writeWorklistQuerySuccess(w, "Successfully replaced run label.", labels)
+}
+
+// ChooseStudyBestRun chooses one run as the best result of its exam, model
+// and phase. Mounted behind models.use; the run's model must be one the
+// caller may use, as for a label.
+func (controller *InferenceQueryController) ChooseStudyBestRun(w http.ResponseWriter, r *http.Request) {
+	controller.changeBestRun(w, r, controller.InferenceQueryServiceInterface.ChooseStudyBestRun, "Successfully chose the best run.")
+}
+
+// UndoStudyBestRun gives the result back to the automatic rule; same access.
+func (controller *InferenceQueryController) UndoStudyBestRun(w http.ResponseWriter, r *http.Request) {
+	controller.changeBestRun(w, r, controller.InferenceQueryServiceInterface.UndoStudyBestRun, "Successfully undid the choice of the best run.")
+}
+
+func (controller *InferenceQueryController) changeBestRun(
+	w http.ResponseWriter,
+	r *http.Request,
+	change func(context.Context, serviceTypes.ChooseBestRun) (serviceTypes.BestRun, error),
+	message string,
+) {
+	target, ok := runLabelTarget(w, r)
+	if !ok {
+		return
+	}
+	userID, ok := runLabelUserID(r)
+	if !ok {
+		writeViewerResultsError(w, apiError.UnauthorizedAccess)
+		return
+	}
+	run, err := change(r.Context(), serviceTypes.ChooseBestRun{GetRunLabels: target, UserID: userID})
+	if err != nil {
+		writeRunLabelError(w, err)
+		return
+	}
+	writeWorklistQuerySuccess(w, message, run)
 }
 
 // RemoveStudyRunLabel takes the label given in ?label= off one run. Mounted
