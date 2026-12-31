@@ -42,7 +42,7 @@ type HeadlineLine struct {
 	lvef, function bool
 	// measured is the number of an lvef line that was measured, not estimated.
 	measured Text
-	// graded: the line has the degree of the report, and its note.
+	// graded: the line has the degree that its model gives, and the note of the report.
 	graded bool
 }
 
@@ -71,6 +71,8 @@ type headlineModel struct {
 	elements []headlineElement
 	// lead: its abnormal lines come before those of the other models.
 	lead bool
+	// echo: it reads the echocardiogram.
+	echo bool
 	// decides: the exam has no quiet headline unless this model, when it has a result, says so.
 	decides bool
 	// coronary: it reads the coronary arteries, so that what it does not find means nothing
@@ -115,13 +117,13 @@ var headlineModels = []headlineModel{
 	{name: "DeepRV-CLIP", read: readRightVentricle, elements: []headlineElement{
 		{id: "deeprv-clip.rv-function", known: oneOf("abnormal normal"), nothingToRead: noCoronaryRun}}},
 	{name: "DeepCORO-MACE", read: readMACE, elements: []headlineElement{{id: "deepcoro-mace.composite-mace", known: knownScore}}},
-	{name: "echo-sr-measurements", lead: true, read: readMeasuredEcho, elements: []headlineElement{
+	{name: "echo-sr-measurements", lead: true, echo: true, read: readMeasuredEcho, elements: []headlineElement{
 		{id: measuredLVEF, known: knownNumber, nothingToRead: noMeasure},
 		{id: "echo-sr.as-grade", known: oneOf("none none_or_mild mild moderate severe"), nothingToRead: noDoppler}}},
-	{name: "PanEcho", lead: true, decides: true, read: readEcho("panecho"), elements: []headlineElement{
+	{name: "PanEcho", lead: true, echo: true, decides: true, read: readEcho("panecho"), elements: []headlineElement{
 		{id: "panecho.lvef", known: knownNumber}, {id: "panecho.lv-systolic-function", known: oneOf("0 1 2")},
 		{id: "panecho.conclusion", known: knownLines}}},
-	{name: "EchoAlign", lead: true, decides: true, read: readEcho("echoalign"), elements: []headlineElement{
+	{name: "EchoAlign", lead: true, echo: true, decides: true, read: readEcho("echoalign"), elements: []headlineElement{
 		{id: "echoalign.lvef", known: knownNumber},
 		{id: "echoalign.lv-systolic-function", known: oneOf("normal mildly_reduced moderately_reduced severely_reduced")},
 		{id: "echoalign.conclusion", known: knownLines}}},
@@ -267,11 +269,12 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 	}
 	headline := Headline{Level: LevelNone, Lines: []HeadlineLine{}}
 	var nothing *statement
-	nothingModel, undecided := "", !complete || !known.readWhole(models, sides)
+	echo, nothingModel, undecided := false, "", !complete || !known.readWhole(models, sides)
 	for _, model := range headlineModels {
 		if !slices.Contains(models, model.name) {
 			continue
 		}
+		echo = echo || model.echo
 		read := model.read
 		if model.name == CoronaryModel {
 			read = sides.readCoronaries
@@ -301,15 +304,10 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 			nothing, nothingModel = says, source.ModelName
 		}
 	}
-	lvef := headline.leadingLVEF()
 	apart, disagree := known.lvefsApart()
-	if lvef != nil && lvef.measured != (Text{}) && !apart.measured {
-		disagree = false // measured, by the report of a model only: it goes before the estimates
-	}
-	// One line speaks of a reduced LVEF, and it competes with the other findings by its own words:
-	// the two values that disagree, or else the leading line.
-	bothValues := disagree && apart.reduced
-	leadModel := lvef != nil && lvef.lead
+	lvef := headline.lvefFinding(apart, disagree, echo)
+	// The one order of the findings: those of the models that lead, then the rank, then the
+	// order of the lines. All that is said of the LVEF competes once, in the place of its first line.
 	var worst *HeadlineLine
 	compete := func(line *HeadlineLine) {
 		if worst == nil || line.lead && !worst.lead || line.lead == worst.lead && line.rank > worst.rank {
@@ -317,23 +315,14 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 		}
 	}
 	for index := range headline.Lines {
-		line := &headline.Lines[index]
-		if line.Level != LevelAbnormal || line.lvef && (bothValues || line != lvef) || line.function && bothValues {
-			leadModel = leadModel || line.lead && line.function
-			continue
+		if line := &headline.Lines[index]; line.reducesLV() {
+			compete(lvef)
+		} else if line.Level == LevelAbnormal {
+			compete(line)
 		}
-		compete(line)
 	}
-	if bothValues {
-		both := abnormal(leftVentricleTopic, apart.text, apart.text, -1) // no model calls it reduced: after any finding
-		if lvef != nil {
-			both.rank = lvef.rank
-		}
-		if both.lead = leadModel; leadModel {
-			both.rank = echoRank(apart.text.EN, leftVentricleTopic.EN)
-		}
-		both.Source.ModelName = apart.model
-		compete(&both)
+	if lvef != nil {
+		compete(lvef) // two values, and no model calls its own reduced
 	}
 	switch {
 	case worst != nil:
@@ -346,27 +335,92 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 	return headline
 }
 
-// leadingLVEF is the line of a reduced LVEF that the headline takes; nil without one. A measured
-// one goes before an estimate, and the first model of the lines before the next. Among measured
-// lines, or lines of one model, it is the more severe.
-func (headline Headline) leadingLVEF() (best *HeadlineLine) {
-	for index := range headline.Lines {
-		line := &headline.Lines[index]
-		if line.lvef && !headline.gradedElsewhere(*line) && (best == nil || line.before(*best)) {
-			best = line
-		}
+// reducesLV tells whether a line says that the LVEF, or the systolic function of the LV, is reduced.
+func (line HeadlineLine) reducesLV() bool { return line.lvef || line.function }
+
+// lvefFinding is all that the lines of an exam say of a reduced LVEF, as one finding; nil when
+// they say nothing. echo: a model read an echocardiogram. Its place among the findings
+// (lvefSeverity) and its words (lvefWords) are found apart, and the words change nothing of the place.
+func (headline Headline) lvefFinding(apart lvefs, disagree, echo bool) *HeadlineLine {
+	finding := headline.lvefWords(apart, disagree)
+	if finding == nil {
+		return nil
 	}
-	return best
+	said := *finding
+	said.rank, said.lead = headline.lvefSeverity(apart.measured, echo)
+	return &said
 }
 
-// gradedElsewhere tells whether the report of a model gives the same measured number with its degree.
+// lvefSeverity is the rank of the LVEF of an exam, and whether it competes with the findings of
+// the models that lead. measured is the measured LVEF, if any. The rank is that of the measured
+// lines when one is reduced; or else the most severe degree that a model gives, an LVEF that is
+// reduced without a degree being ranked as a moderate one.
+func (headline Headline) lvefSeverity(measured Text, echo bool) (rank int, lead bool) {
+	const mild, noDegree = "mild LVEF", "LVEF"
+	rank = -1 // no model calls it reduced: after any finding
+	isMeasured := slices.ContainsFunc(headline.Lines, func(line HeadlineLine) bool { return line.lvef && line.measured != Text{} })
+	for _, line := range headline.Lines {
+		if !line.reducesLV() {
+			continue
+		}
+		lead = lead || line.lead
+		if isMeasured && line.measured == (Text{}) || headline.gradedElsewhere(line) {
+			continue
+		}
+		rank = max(rank, line.rank)
+	}
+	switch {
+	case rank < 0:
+		return rank, false
+	case isMeasured:
+		return rank, lead || echo
+	case !lead && echo:
+		// Reduced for the angiogram only, not for the echo: before a mild finding of the echo,
+		// after a moderate one.
+		return echoRank(mild, leftVentricleTopic.EN), true
+	case measured != Text{}:
+		return min(rank, echoRank(noDegree, leftVentricleTopic.EN)), lead // the measured value is normal
+	}
+	return rank, lead
+}
+
+// lvefWords is the line with the words of the headline on a reduced LVEF: the values that
+// disagree, or else the leading line, or else the function without a number.
+func (headline Headline) lvefWords(apart lvefs, disagree bool) *HeadlineLine {
+	var lvef, function *HeadlineLine
+	for index := range headline.Lines {
+		line := &headline.Lines[index]
+		if line.lvef && (line.measured == Text{} || !headline.gradedElsewhere(*line)) && (lvef == nil || line.before(*lvef)) {
+			lvef = line
+		}
+		if line.function && (function == nil || line.rank > function.rank) {
+			function = line
+		}
+	}
+	isMeasured := lvef != nil && lvef.measured != Text{}
+	switch {
+	case disagree && apart.reduced && (lvef != nil || function == nil) &&
+		!(isMeasured && lvef.measured != apart.measured): // a measured value that only a report has goes before the others
+		both := abnormal(leftVentricleTopic, apart.text, apart.text, 0)
+		both.Source.ModelName = apart.model
+		return &both
+	case function != nil && !isMeasured && (lvef == nil || function.rank > lvef.rank):
+		return function
+	}
+	return lvef
+}
+
+// gradedElsewhere tells whether another line gives the degree of an LVEF that has none: the
+// same measured number in the report of a model, or the estimate of the same model.
 func (headline Headline) gradedElsewhere(line HeadlineLine) bool {
-	return line.measured != Text{} && !line.graded && slices.ContainsFunc(headline.Lines, func(other HeadlineLine) bool {
-		return other.graded && other.measured == line.measured
+	return line.lvef && !line.graded && slices.ContainsFunc(headline.Lines, func(other HeadlineLine) bool {
+		return other.graded && other.measured == line.measured && (line.measured != Text{} || other.Source.ModelName == line.Source.ModelName)
 	})
 }
 
-// before compares two lines of an LVEF, line being the later one.
+// before compares two lines of a reduced LVEF, line being the later one: a measured one goes
+// before an estimate, and the first model of the lines before the next, but an echo before the
+// angiogram. Among measured lines, or lines of one model, it is the more severe, then the lower.
 func (line HeadlineLine) before(best HeadlineLine) bool {
 	measured := line.measured != Text{}
 	switch {
@@ -377,7 +431,9 @@ func (line HeadlineLine) before(best HeadlineLine) bool {
 	case measured:
 		value, _ := lvefValue(line.measured)
 		lowest, _ := lvefValue(best.measured)
-		return value < lowest
+		if value != lowest {
+			return value < lowest
+		}
 	}
 	return line.lead && !best.lead
 }
@@ -889,15 +945,15 @@ func measuredLine(number Text) HeadlineLine {
 	if !reducedLVEF(number) {
 		return HeadlineLine{Topic: leftVentricleTopic, Text: text, Level: LevelNone}
 	}
-	line := reducedLine(text, reducedWord, reducedWord)
+	line := reducedLine(text, reducedWord)
 	line.measured = number
 	return line
 }
 
-// reducedLine is an LVEF with the word for it. ranked is the word that orders it.
-func reducedLine(lvef, word, ranked Text) HeadlineLine {
+// reducedLine is an LVEF with the word for it, which orders it.
+func reducedLine(lvef, word Text) HeadlineLine {
 	text := Text{FR: lvef.FR + ", " + word.FR, EN: lvef.EN + ", " + word.EN}
-	line := abnormal(leftVentricleTopic, text, text, echoRank(ranked.EN+" LVEF", leftVentricleTopic.EN))
+	line := abnormal(leftVentricleTopic, text, text, echoRank(word.EN+" LVEF", leftVentricleTopic.EN))
 	line.lvef = true
 	return line
 }
@@ -914,8 +970,8 @@ type lvefs struct {
 	text    Text
 	reduced bool   // one of them at least
 	model   string // the one that a report takes
-	// measured: one of them is a measured one.
-	measured bool
+	// measured is the measured one, given also when the values say the same.
+	measured Text
 }
 
 // lvefsApart is the headline of an exam on which two values, as they are printed, are far apart
@@ -946,17 +1002,17 @@ func (facts headlineFacts) lvefsApart() (apart lvefs, found bool) {
 			estimates = append(estimates, estimate{number, value})
 		}
 	}
+	apart.measured = measured
 	if len(estimates) == 0 {
-		return lvefs{}, false
+		return apart, false
 	}
 	slices.SortFunc(estimates, func(a, b estimate) int { return cmp.Compare(a.value, b.value) })
 	low, high := estimates[0].value, estimates[len(estimates)-1].value
 	if value, read := lvefValue(measured); hasMeasured && read {
-		apart.measured = true
 		low, high = min(low, value), max(high, value)
 	}
 	if math.Round((high-low)*10) < lvefsFarApart*10 && (low < normalLVEF) == (high < normalLVEF) {
-		return lvefs{}, false
+		return apart, false
 	}
 	numbers := estimates[0].number
 	for index, other := range estimates[1:] {
@@ -1141,13 +1197,9 @@ func readEcho(model string) func(headlineFacts) ([]HeadlineLine, *statement) {
 		estimated := func(number, word Text) HeadlineLine {
 			if hasMeasured && !reducedLVEF(measured) {
 				lvef := measuredText(measured)
-				return reducedLine(Text{FR: lvef.FR + ", estimation IA : " + number.FR, EN: lvef.EN + ", AI estimate: " + number.EN}, word, reducedWord)
+				return reducedLine(Text{FR: lvef.FR + ", estimation IA : " + number.FR, EN: lvef.EN + ", AI estimate: " + number.EN}, word)
 			}
-			ranked := word
-			if hasMeasured {
-				ranked = reducedWord
-			}
-			return reducedLine(Text{FR: "FEVG " + number.FR, EN: "LVEF " + number.EN}, word, ranked)
+			return reducedLine(Text{FR: "FEVG " + number.FR, EN: "LVEF " + number.EN}, word)
 		}
 		var conclusion []Text
 		var notes struct {
@@ -1175,10 +1227,12 @@ func readEcho(model string) func(headlineFacts) ([]HeadlineLine, *statement) {
 				word := Text{FR: wordFR, EN: uncapitalized(wordEN)}
 				if number, isEstimate, found := lineLVEF(textFR, textEN); found && isEstimate {
 					estimateSaid = true
-					findings = append(findings, estimated(number, word.with(limit)))
+					said := estimated(number, word.with(limit))
+					said.graded = true
+					findings = append(findings, said)
 					continue
 				} else if found {
-					said := reducedLine(measuredText(number), word.with(limit), word)
+					said := reducedLine(measuredText(number), word.with(limit))
 					said.measured, said.graded = number, true
 					findings = append(findings, said)
 					continue
@@ -1186,7 +1240,7 @@ func readEcho(model string) func(headlineFacts) ([]HeadlineLine, *statement) {
 			}
 			finding = finding.with(limit)
 			said := abnormal(topic, finding, finding, echoRank(finding.EN, topic.EN))
-			said.function = ofFunction
+			said.function, said.graded = ofFunction, ofFunction
 			findings = append(findings, said)
 		}
 		number, hasNumber := facts.number(model + ".lvef")
@@ -1204,7 +1258,7 @@ func readEcho(model string) func(headlineFacts) ([]HeadlineLine, *statement) {
 			if word, reduced := reducedFunction[class]; reduced {
 				text := Text{FR: "Fonction systolique VG " + word.FR, EN: capitalized(word.EN) + " LV systolic function"}
 				said := abnormal(leftVentricleTopic, text, text, echoRank(text.EN, leftVentricleTopic.EN))
-				said.function = true
+				said.function, said.graded = true, true
 				lines = append(lines, said)
 			}
 		}

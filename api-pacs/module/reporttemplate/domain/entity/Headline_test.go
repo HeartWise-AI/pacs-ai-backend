@@ -2,10 +2,14 @@ package entity
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -775,10 +779,11 @@ func TestWhichLVEFLeads(t *testing.T) {
 	}
 }
 
-// Only the LVEF that the headline would say competes with the other findings, with its own words.
+// The LVEF competes once, with the severity that its lines give it and not with that of its words.
 func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
-	const sr, pan, align = "echo-sr-measurements", "PanEcho", "EchoAlign"
+	const sr, pan, align, cath = "echo-sr-measurements", "PanEcho", "EchoAlign", "CathEF-CLIP"
 	const mildMeasured = `{"fr":"Ventricule gauche — FEVG légèrement réduite (mesuré : FEVG 45 %)","en":"Left ventricle — Mildly reduced LVEF (measured: LVEF 45 %)"}`
+	const mildEstimate = `{"fr":"Ventricule gauche — FEVG légèrement réduite (estimation IA : 45 % ± 9,7)","en":"Left ventricle — Mildly reduced LVEF (AI estimate: 45 % ± 9.7)"}`
 	const severeEstimate = `{"fr":"Ventricule gauche — FEVG sévèrement réduite (estimation IA : 28 % ± 9,7)","en":"Left ventricle — Severely reduced LVEF (AI estimate: 28 % ± 9.7)"}`
 	const severeFunction = `{"fr":"Ventricule gauche — Fonction systolique VG sévèrement réduite (estimation IA, 71 %)","en":"Left ventricle — Severely reduced LV systolic function (AI estimate, 71 %)"}`
 	mitral := func(fr, en string) string {
@@ -800,11 +805,29 @@ func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
 			"FEVG mesurée : 45 %, légèrement réduite", "Measured LVEF: 45%, mildly reduced"},
 		"severe estimate alone, severe regurgitation": {map[string]run{pan: {"28", "", severeEstimate + "," + severeMitral, ""}}, pan,
 			"FEVG ~28 %, sévèrement réduite", "LVEF ~28%, severely reduced"},
-		// Two values, which say no degree.
+		// Two values: their words have no degree, but the finding keeps the one that a model gives.
 		"two values, severe regurgitation": {map[string]run{pan: {"28", "", severeEstimate + "," + severeMitral, ""}, align: {"40", "", "", ""}}, pan,
+			"FEVG ~28 % ou ~40 % selon le modèle, réduite", "LVEF ~28% or ~40% depending on the model, reduced"},
+		"two values, severe function, severe regurgitation": {map[string]run{pan: {"34", "", "", ""}, align: {"20", "", severeFunction + "," + severeMitral, ""}}, pan,
+			"FEVG ~20 % ou ~34 % selon le modèle, réduite", "LVEF ~20% or ~34% depending on the model, reduced"},
+		"two values without a degree, severe regurgitation": {map[string]run{pan: {"34", "", severeMitral, ""}, align: {"20", "", "", ""}}, pan,
 			"Insuffisance mitrale sévère", "Severe mitral regurgitation"},
-		"two values, severe function, severe regurgitation": {map[string]run{pan: {"34", "", "", ""}, align: {"20", "", severeFunction + "," + severeMitral, ""}}, align,
-			"Insuffisance mitrale sévère", "Severe mitral regurgitation"},
+		"mild or normal estimate, moderate or severe regurgitation": {map[string]run{pan: {"45", "", mildEstimate + "," + mitral("modérée ou sévère", "Moderate or severe"), ""}, align: {"55", "", "", ""}}, pan,
+			"Insuffisance mitrale modérée ou sévère", "Moderate or severe mitral regurgitation"},
+		"mild or normal estimate, mild regurgitation": {map[string]run{pan: {"45", "", mildEstimate + "," + mitral("légère", "Mild"), ""}, align: {"55", "", "", ""}}, pan,
+			"FEVG ~45 % ou ~55 % selon le modèle", "LVEF ~45% or ~55% depending on the model"},
+		"mild measured, normal estimate, moderate stenosis": {map[string]run{sr: {lvef: "45", stenosis: "moderate"}, pan: {"58", "45", mildMeasured, ""}}, sr,
+			"Sténose aortique modérée", "Moderate AS"},
+		// The angiogram gives the measured value too.
+		"angiogram, mild regurgitation": {map[string]run{cath: {lvef: "28", beside: "25"}, pan: {"28", "25", mitral("légère", "Mild"), ""}}, pan,
+			"FEVG mesurée : 25 %, réduite", "Measured LVEF: 25%, reduced"},
+		"angiogram, normal estimate, mild regurgitation": {map[string]run{cath: {lvef: "28", beside: "25"}, pan: {"58", "25", mitral("légère", "Mild"), ""}}, pan,
+			"FEVG mesurée : 25 %, estimations IA : ~28 % ou ~58 %", "Measured LVEF: 25%, AI estimates: ~28% or ~58%"},
+		// Reduced for the angiogram only.
+		"angiogram, normal echo, mild regurgitation": {map[string]run{cath: {lvef: "28"}, pan: {"58", "", mitral("légère", "Mild"), ""}}, pan,
+			"FEVG ~28 % ou ~58 % selon le modèle", "LVEF ~28% or ~58% depending on the model"},
+		"angiogram, normal echo, moderate regurgitation": {map[string]run{cath: {lvef: "28"}, pan: {"58", "", mitral("modérée", "Moderate"), ""}}, pan,
+			"Insuffisance mitrale modérée", "Moderate mitral regurgitation"},
 		"two values, moderate stenosis": {map[string]run{sr: {lvef: "35", stenosis: "moderate"}, pan: {"58", "35", "", ""}}, sr,
 			"FEVG mesurée : 35 %, estimation IA : ~58 %", "Measured LVEF: 35%, AI estimate: ~58%"},
 	} {
@@ -827,6 +850,11 @@ func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
 			if run.beside != "" {
 				besideFR, besideEN = " (valeur mesurée à l'échographie : "+run.beside+" %)", " (measured by echo: "+run.beside+"%)"
 			}
+			if model == cath {
+				add("cathef-clip.lvef", run.lvef, "FEVG : ~"+run.lvef+" %"+besideFR+".", "LVEF: ~"+run.lvef+"%"+besideEN+".")
+				add("cathef-clip.reduced-ef", `"reduced"`, "Appel.", "Call.")
+				continue
+			}
 			add(prefix+".lvef", run.lvef, "FEVG à l'échographie, estimation par IA : ~"+run.lvef+" %"+besideFR+".", "LVEF from the echo, AI estimate: ~"+run.lvef+"%"+besideEN+".")
 			add(prefix+".lv-systolic-function", normal, "Fonction.", "Function.")
 			add(prefix+".conclusion", "["+run.conclusion+"]", "Conclusion.", "Conclusion.")
@@ -835,6 +863,242 @@ func TestTheLeadingLVEFHidesNoWorseFinding(t *testing.T) {
 		fr, en := written(headline)
 		assert.Equal(t, []string{LevelAbnormal, expected.model, expected.fr, expected.en}, []string{headline.Level, headline.ModelName, fr, en}, name)
 	}
+}
+
+// Every combination of what the models can say of an LVEF, with a valve and a coronary finding:
+// an oracle that knows only what was put in the exam tells which finding is the headline.
+func TestNoLVEFHidesAWorseFinding(t *testing.T) {
+	const sr, pan, align, cath = "echo-sr-measurements", "PanEcho", "EchoAlign", "CathEF-CLIP"
+	const mild, moderate, severe = 1, 2, 3 // a finding without a degree counts as moderate
+	add := func(facts []Fact, model, id, value, fr, en string) []Fact {
+		return append(facts, Fact{ID: id, State: ElementAssessed, Source: &FactSource{ModelName: model, JobID: "job-" + model}, Value: json.RawMessage(value), Sentence: &Text{FR: fr, EN: en}})
+	}
+	// The degree of the reports: under 50, 40 and 30.
+	degree := func(lvef int) int {
+		switch {
+		case lvef >= 50:
+			return 0
+		case lvef >= 40:
+			return mild
+		case lvef >= 30:
+			return moderate
+		}
+		return severe
+	}
+	words := map[int][2]string{mild: {"légèrement", "Mildly"}, moderate: {"modérément", "Moderately"}, severe: {"sévèrement", "Severely"}}
+	valves := map[int][2]string{mild: {"légère", "Mild"}, moderate: {"modérée", "Moderate"}, severe: {"sévère", "Severe"}}
+	stenoses := map[int]string{0: "none", mild: "mild", moderate: "moderate", severe: "severe"}
+	percents := func(value int) (fr, en string) { number := strconv.Itoa(value); return number + " %", number + "%" }
+
+	// What one model of the echo says: nothing (0), or an estimate, with the line of its report
+	// (graded) or a severe function without a number.
+	type echo struct {
+		estimate         int
+		graded, function bool
+	}
+	estimates := []int{20, 28, 34, 45, 55, 58}
+	panechos, echoaligns := []echo{{}}, []echo{{}}
+	for _, estimate := range estimates {
+		panechos = append(panechos, echo{estimate: estimate}, echo{estimate: estimate, graded: true}, echo{estimate: estimate, function: true})
+		echoaligns = append(echoaligns, echo{estimate: estimate}, echo{estimate: estimate, graded: true})
+	}
+	// Where the measured value is.
+	type measure struct {
+		value                  int
+		record, beside, report bool
+	}
+	measures := []measure{{}}
+	for _, value := range []int{25, 45, 58, 150} {
+		measures = append(measures, measure{value: value, record: true}, measure{value: value, beside: true}, measure{value: value, record: true, beside: true})
+		if degree(value) > 0 {
+			measures = append(measures, measure{value: value, report: true}, measure{value: value, record: true, beside: true, report: true})
+		}
+	}
+	coronaryModels, coronaryFacts, sides := readHeadlineExams(t).exam(t, "severe")
+	lesion, _ := written(HeadlineOf(coronaryModels, coronaryFacts, sides, true))
+	require.NotEmpty(t, lesion)
+	number, degreeWord := regexp.MustCompile(`~?\d+ %`), regexp.MustCompile(`(légère|modéré|sévère)ment`)
+
+	var ran atomic.Int64
+	check := func(t *testing.T, measured measure, first, second echo, angiogram, valve int, coronary bool) {
+		var models []string
+		var facts []Fact
+		besideFR, besideEN := "", ""
+		fr, en := percents(measured.value)
+		if measured.beside {
+			besideFR, besideEN = " (valeur mesurée à l'échographie : "+fr+")", " (measured by echo: "+en+")"
+		}
+		valveLeft := valve
+		allowed := []string{} // the values of the exam
+		if measured.record {
+			models = append(models, sr)
+			facts = add(facts, sr, measuredLVEF, strconv.Itoa(measured.value), "FEVG mesurée à l'échographie : "+fr+".", "LVEF measured by echo: "+en+".")
+			if first.estimate == 0 && second.estimate == 0 {
+				facts = add(facts, sr, "echo-sr.as-grade", `"`+stenoses[valve]+`"`, "Sténose aortique "+valves[valve][0]+" (mesurée).", valves[valve][1]+" AS (measured).")
+				valveLeft = 0
+			} else {
+				facts = add(facts, sr, "echo-sr.as-grade", `"none"`, "Pas de sténose aortique au Doppler (mesurée).", "No AS by Doppler (measured).")
+			}
+		}
+		if measured.value > 0 && measured.value <= 100 {
+			allowed = append(allowed, fr)
+		}
+		reportLeft, reported := measured.report, false
+		worstEstimate, wordOf := 0, map[string]string{}
+		for index, model := range []string{pan, align} {
+			said := []echo{first, second}[index]
+			if said.estimate == 0 {
+				continue
+			}
+			models = append(models, model)
+			prefix, normal := []string{"panecho", "echoalign"}[index], []string{`"2"`, `"normal"`}[index]
+			estimateFR, estimateEN := percents(said.estimate)
+			allowed = append(allowed, "~"+estimateFR)
+			lines := []Text{}
+			ofThis := degree(said.estimate)
+			if ofThis > 0 && !said.graded {
+				ofThis = moderate
+			}
+			switch {
+			case reportLeft:
+				reportLeft, reported = false, true
+				word := words[degree(measured.value)]
+				wordOf[fr] = word[0]
+				lines = append(lines, Text{"Ventricule gauche — FEVG " + word[0] + " réduite (mesuré : FEVG " + fr + ")", "Left ventricle — " + word[1] + " reduced LVEF (measured: LVEF " + fr + ")"})
+			case said.graded && ofThis > 0:
+				word := words[ofThis]
+				wordOf["~"+estimateFR] = word[0]
+				lines = append(lines, Text{"Ventricule gauche — FEVG " + word[0] + " réduite (estimation IA : " + estimateFR + " ± 9,7)", "Left ventricle — " + word[1] + " reduced LVEF (AI estimate: " + estimateFR + " ± 9.7)"})
+			case said.function:
+				ofThis = severe
+				lines = append(lines, Text{"Ventricule gauche — Fonction systolique VG sévèrement réduite (estimation IA, 71 %)", "Left ventricle — Severely reduced LV systolic function (AI estimate, 71 %)"})
+			}
+			worstEstimate = max(worstEstimate, ofThis)
+			if valveLeft > 0 {
+				lines = append(lines, Text{"Valve mitrale — Insuffisance mitrale " + valves[valve][0] + " (estimation IA, 90 %)", "Mitral valve — " + valves[valve][1] + " mitral regurgitation (AI estimate, 90 %)"})
+				valveLeft = 0
+			}
+			conclusion, err := json.Marshal(lines)
+			require.NoError(t, err)
+			facts = add(facts, model, prefix+".lvef", strconv.Itoa(said.estimate), "FEVG à l'échographie, estimation par IA : ~"+estimateFR+besideFR+".", "LVEF from the echo, AI estimate: ~"+estimateEN+besideEN+".")
+			facts = add(facts, model, prefix+".lv-systolic-function", normal, "Fonction.", "Function.")
+			facts = add(facts, model, prefix+".conclusion", string(conclusion), "Conclusion.", "Conclusion.")
+		}
+		hasEcho := len(models) > 0
+		if angiogram > 0 {
+			models = append(models, cath)
+			estimateFR, estimateEN := percents(angiogram)
+			allowed = append(allowed, "~"+estimateFR)
+			call := map[bool]string{true: `"reduced"`, false: `"preserved"`}[angiogram < 40]
+			facts = add(facts, cath, "cathef-clip.lvef", strconv.Itoa(angiogram), "FEVG : ~"+estimateFR+besideFR+".", "LVEF: ~"+estimateEN+besideEN+".")
+			facts = add(facts, cath, "cathef-clip.reduced-ef", call, "Appel.", "Call.")
+		}
+		if len(models) == 0 || valveLeft > 0 || reportLeft || measured.beside && !measured.record && len(facts) == 0 {
+			return // the exam has no place for one of them
+		}
+		if coronary {
+			models, facts = append(models, coronaryModels...), append(facts, coronaryFacts...)
+		}
+
+		// The oracle. A severity of 0 is no finding.
+		known := measured.value > 0 && measured.value <= 100
+		reducedMeasured := known && measured.value < 50
+		lvef := worstEstimate
+		switch {
+		case reducedMeasured && reported:
+			lvef = degree(measured.value)
+		case reducedMeasured:
+			lvef = moderate
+		case known:
+			lvef = min(lvef, moderate)
+		}
+		places := map[string]float64{"lvef": float64(lvef), "valve": float64(valve) - 0.1} // the LVEF before a valve of the same severity
+		if coronary {
+			places["coronary"] = 1.5 // the rule of the angiogram: after a moderate finding of the echo
+		}
+		if onlyAngiogram := lvef == 0 && angiogram > 0 && angiogram < 40; onlyAngiogram && hasEcho {
+			places["lvef"] = mild
+		} else if onlyAngiogram || lvef > 0 && !hasEcho {
+			places["lvef"] = 0.5 // an angiogram alone: after a lesion
+		}
+		expected, place := "", 0.0
+		for finding, of := range places {
+			if of > place {
+				expected, place = finding, of
+			}
+		}
+
+		ran.Add(1)
+		headline := HeadlineOf(models, facts, sides, true)
+		text, _ := written(headline)
+		shown := ""
+		switch {
+		case text == lesion:
+			shown = "coronary"
+		case strings.Contains(text, "FEVG") || strings.Contains(text, "Fonction systolique"):
+			shown = "lvef"
+		case text != "":
+			shown = "valve"
+		}
+		fails := func(rule string) {
+			t.Errorf("%s: %q, expected %q; measured %+v, PanEcho %+v, EchoAlign %+v, CathEF %d, valve %d, coronary %t", rule, text, expected, measured, first, second, angiogram, valve, coronary)
+		}
+		if expected != "" && (shown != expected || headline.Level != LevelAbnormal) {
+			fails("the most severe finding")
+		}
+		if expected == "" && shown != "lvef" && shown != "" || headline.Level == LevelNormal {
+			fails("no finding")
+		}
+		if reducedMeasured && shown == "valve" && valve == mild {
+			fails("a reduced measured LVEF behind a mild finding")
+		}
+		if shown != "lvef" {
+			return
+		}
+		numbers := number.FindAllString(text, -1)
+		for _, value := range numbers {
+			if !slices.Contains(allowed, value) {
+				fails("a value that the exam does not have")
+			}
+		}
+		if reducedMeasured && !slices.Contains(numbers, fr) {
+			fails("the measured value is not said")
+		}
+		said := degreeWord.FindAllString(text, -1)
+		if len(said) > 1 || len(said) == 1 && len(numbers) > 0 && (len(numbers) != 1 || wordOf[numbers[0]] != said[0]) {
+			fails("a word that is not the one of the value")
+		}
+	}
+	t.Run("exams", func(t *testing.T) {
+		for _, measured := range measures {
+			t.Run(fmt.Sprintf("%+v", measured), func(t *testing.T) {
+				t.Parallel()
+				exam := 0
+				check := func(first, second echo, angiogram, valve int, coronary bool) {
+					if exam++; exam%headlineExamStep == 0 {
+						check(t, measured, first, second, angiogram, valve, coronary)
+					}
+				}
+				for _, first := range panechos {
+					for _, second := range echoaligns {
+						for _, angiogram := range []int{0, 28, 45, 58} {
+							for valve := range severe + 1 {
+								check(first, second, angiogram, valve, false)
+								if angiogram < 45 {
+									check(first, second, angiogram, valve, true)
+								}
+							}
+							if t.Failed() {
+								return
+							}
+						}
+					}
+				}
+			})
+		}
+	})
+	t.Logf("%d combinations", ran.Load())
+	require.Greater(t, ran.Load(), int64(100000/headlineExamStep))
 }
 
 // The cut-off of an LVEF is the one of the reports of the models.
