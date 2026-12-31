@@ -233,7 +233,7 @@ type AIFieldResult struct {
 	TemplateVersion int    `json:"templateVersion"`
 	// Missing are the results the field reads that this exam does not have.
 	Missing []entity.Omitted `json:"missing"`
-	// NotIncluded are the results the model read and left out of the text.
+	// NotIncluded are the results the model read whose value is not in the text.
 	NotIncluded []entity.Omitted `json:"notIncluded"`
 	// Sources are the runs and rules of the facts in the text.
 	Sources []entity.Source `json:"sources"`
@@ -590,7 +590,7 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 				answer.Reason = "written_by_rule"
 				log.Printf("[report templates] AI field: written by rule, refused plans: %v", answer.Checks)
 			}
-			seen, inText := map[entity.Text]bool{}, map[string]bool{}
+			seen, inText, used := map[entity.Text]bool{}, map[string]bool{}, []entity.AIFact{}
 			caution := func(text entity.Text) {
 				if !seen[text] {
 					seen[text] = true
@@ -603,7 +603,7 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 			diagnostic, provisional := false, false
 			for _, number := range answer.Facts {
 				fact := sent[number]
-				inText[number] = true
+				inText[number], used = true, append(used, fact)
 				result.Sources = append(result.Sources, fact.Source)
 				result.Predicted = result.Predicted || fact.Predicted
 				for _, text := range fact.Cautions {
@@ -622,7 +622,7 @@ func (service *ReportTemplateService) generateAIField(ctx context.Context, actor
 				}
 			}
 			for _, fact := range request.Facts {
-				if !inText[fact.ID] {
+				if !inText[fact.ID] && !entity.AISaid(result.Text, sent[fact.ID], used, language) {
 					result.NotIncluded = append(result.NotIncluded, entity.Omitted{Element: sent[fact.ID].Element, Label: sent[fact.ID].Label,
 						Reason: entity.Text{FR: "lu par le modèle, absent du texte", EN: "read by the model, not in the text"}})
 				}
