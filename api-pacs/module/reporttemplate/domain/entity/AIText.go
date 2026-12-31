@@ -295,12 +295,17 @@ const (
 	aiSyntaxTotal = "deepcoro-syntax.score"
 )
 
-// The line of the total, and the sentence that gives it after the one of the class: the words of the model, and "Score estimé de
-// 29,3" and "Estimated score 29.3" as the chat backend writes them. Any other word makes it another value.
+// The line of the total, which ends with the screening call of its run when that is positive; the sentence of the class that says
+// the same call; and the sentence that gives the total after it: the words of the model, and "Score estimé de 29,3" and "Estimated
+// score 29.3" as the chat backend writes them. Any other word makes it another value.
 var (
 	aiTotalLine = map[string]*regexp.Regexp{
-		"fr": regexp.MustCompile(`^Score SYNTAX estimé : ~?(\d+(?:,\d+)?) points$`),
-		"en": regexp.MustCompile(`^Estimated SYNTAX score: ~?(\d+(?:\.\d+)?) points$`),
+		"fr": regexp.MustCompile(`^Score SYNTAX estimé : ~?(\d+(?:,\d+)?) points(?: ; dépistage : (23|33) ou plus)?$`),
+		"en": regexp.MustCompile(`^Estimated SYNTAX score: ~?(\d+(?:\.\d+)?) points(?:; screening: (23|33) or more)?$`),
+	}
+	aiClassSentence = map[string]map[string]string{
+		"fr": {"": "Score SYNTAX inférieur à 23", "23": "Score SYNTAX de 23 ou plus", "33": "Score SYNTAX de 33 ou plus"},
+		"en": {"": "SYNTAX score under 23", "23": "SYNTAX score 23 or more", "33": "SYNTAX score 33 or more"},
 	}
 	aiTotalSentence = map[string]*regexp.Regexp{
 		"fr": regexp.MustCompile(`^Score estimé(?: :| de) ~?(\d+(?:,\d+)?)(?: points)?(?: \(gauche \d+(?:,\d+)? \+ droite \d+(?:,\d+)?\))?$`),
@@ -308,12 +313,19 @@ var (
 	}
 )
 
+// aiValue is the value of a number that the patterns above found: 0 is 0,0, and 29 is 29,0 but not 29,3.
+func aiValue(number string) float64 {
+	value, _ := strconv.ParseFloat(strings.ReplaceAll(number, ",", "."), 64)
+	return value
+}
+
 func aiSentences(text string) []string {
 	return strings.Split(strings.TrimSuffix(strings.Join(strings.Fields(aiPlain(text)), " "), "."), ". ")
 }
 
 // AISaid reports whether the text gives the value of a result that it is not written from. Only the total SYNTAX score can be:
-// the text is written from the class of the same run, and the sentence right after the one of the class gives the same number.
+// the text is written from the class of the same run, and the sentence right after the one of the class gives the same value.
+// Both lines and the text say the same class.
 func AISaid(text string, fact AIFact, used []AIFact, language string) bool {
 	line, sentence := aiTotalLine[language], aiTotalSentence[language]
 	if line == nil || fact.Source.Element != aiSyntaxTotal || fact.Source.JobID == "" {
@@ -323,14 +335,16 @@ func AISaid(text string, fact AIFact, used []AIFact, language string) bool {
 	if total == nil {
 		return false
 	}
-	said := aiSentences(text)
+	said, words := aiSentences(text), aiClassSentence[language][total[2]]
 	return slices.ContainsFunc(used, func(class AIFact) bool {
 		if class.Source.Element != aiSyntaxClass || class.Source.JobID != fact.Source.JobID || class.Source.ModelName != fact.Source.ModelName {
 			return false
 		}
-		words := aiSentences(inLanguage(class.Phrase.Filled(), language))[0]
+		if aiSentences(inLanguage(class.Phrase.Filled(), language))[0] != words {
+			return false
+		}
 		for at := 1; at < len(said); at++ {
-			if given := sentence.FindStringSubmatch(said[at]); said[at-1] == words && given != nil && given[1] == total[1] {
+			if given := sentence.FindStringSubmatch(said[at]); said[at-1] == words && given != nil && aiValue(given[1]) == aiValue(total[1]) {
 				return true
 			}
 		}

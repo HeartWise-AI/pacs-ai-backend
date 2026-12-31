@@ -1398,7 +1398,7 @@ func TestAScoreThatTheTextGivesIsNotSaidToBeLeftOut(t *testing.T) {
 			 "sentence":{"fr":"Score SYNTAX de 23 ou plus. Score estimé : 29,3 (gauche 19,7 + droite 9,6).","en":"SYNTAX score 23 or more. Estimated score: 29.3 (left 19.7 + right 9.6)."},
 			 "source":{"modelName":"DeepCORO-SYNTAX","modelVersion":"6.2.0","jobId":"invented-job"}},
 			{"id":"lvef","resolvedFrom":"deepcoro-syntax.score","label":{"fr":"Score SYNTAX estimé","en":"Estimated SYNTAX score"},"state":"assessed","origin":"model",
-			 "sentence":{"fr":"Score SYNTAX estimé : ~` + strings.ReplaceAll(score, ".", ",") + ` points.","en":"Estimated SYNTAX score: ~` + score + ` points."},
+			 "sentence":{"fr":"Score SYNTAX estimé : ~` + strings.ReplaceAll(score, ".", ",") + ` points ; dépistage : 23 ou plus.","en":"Estimated SYNTAX score: ~` + score + ` points; screening: 23 or more."},
 			 "source":{"modelName":"DeepCORO-SYNTAX","modelVersion":"6.2.0","jobId":"invented-job"}}]}`
 	}
 	for language, text := range map[string]string{
