@@ -1,3 +1,10 @@
+> **Deprecated since 2026-12-30: use [DeepCORO-JEPA](../../DeepCORO-JEPA/README.md).**
+> DeepCoro_CLIP_generic (this folder, `DeepCoro_CLIP/generic`) is kept so that results already stored stay readable. Do not deploy it on a new
+> site, do not link it to an ingestion job and do not publish a new image. `scripts/release-model.py` and
+> `scripts/deploy-model.sh` refuse it unless `--allow-deprecated` is given, `--all` skips it, and the "Publish inference
+> model image" workflow refuses it. DeepCORO-JEPA is another model: its percentages and flags are not those of DeepCoro_CLIP_generic.
+> `data/model_info.json` carries the `deprecated` entry. A site that still runs it stops offering it with `RETIRED_MODELS`.
+
 # DeepCoro-CLIP generic
 
 DeepCoro-CLIP model for vessel-level coronary angiogram findings, including
@@ -107,6 +114,7 @@ request of another shape is answered 422 `INVALID_REQUEST`, an exception anywher
 
 ## Changelog
 
+- Deprecated 2026-12-30 in favour of DeepCORO-JEPA (`deprecated` in `data/model_info.json`); the version stays 1.2.4 and no image of it is published.
 - 1.2.4: words of the report only (owner's decision, 2026-12-28): final reading rules fr9, those of DeepCORO-JEPA 2.2.14. Same model, weights,
   thresholds, probabilities, flags, shown percentages, states, severities and colours; the JSON result is that of 1.2.3 except `final_reading.rules`.
   - A flagged lesion with a % reads like any other, "mid LAD mild to moderate ~45%" · "IVA moyenne légère à modérée ~45 %", without "(flagged by the
