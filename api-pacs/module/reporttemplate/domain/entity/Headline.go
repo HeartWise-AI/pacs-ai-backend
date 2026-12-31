@@ -301,30 +301,45 @@ func HeadlineOf(models []string, facts []Fact, sides CoronarySides, complete boo
 			nothing, nothingModel = says, source.ModelName
 		}
 	}
-	var worst *HeadlineLine
-	for index := range headline.Lines {
-		line := &headline.Lines[index]
-		if line.Level == LevelAbnormal && (worst == nil || line.lead && !worst.lead || line.lead == worst.lead && line.rank > worst.rank) {
-			worst = line
-		}
-	}
 	lvef := headline.leadingLVEF()
 	apart, disagree := known.lvefsApart()
 	if lvef != nil && lvef.measured != (Text{}) && !apart.measured {
 		disagree = false // measured, by the report of a model only: it goes before the estimates
 	}
+	// One line speaks of a reduced LVEF, and it competes with the other findings by its own words:
+	// the two values that disagree, or else the leading line.
+	bothValues := disagree && apart.reduced
+	leadModel := lvef != nil && lvef.lead
+	var worst *HeadlineLine
+	compete := func(line *HeadlineLine) {
+		if worst == nil || line.lead && !worst.lead || line.lead == worst.lead && line.rank > worst.rank {
+			worst = line
+		}
+	}
+	for index := range headline.Lines {
+		line := &headline.Lines[index]
+		if line.Level != LevelAbnormal || line.lvef && (bothValues || line != lvef) || line.function && bothValues {
+			leadModel = leadModel || line.lead && line.function
+			continue
+		}
+		compete(line)
+	}
+	if bothValues {
+		both := abnormal(leftVentricleTopic, apart.text, apart.text, -1) // no model calls it reduced: after any finding
+		if lvef != nil {
+			both.rank = lvef.rank
+		}
+		if both.lead = leadModel; leadModel {
+			both.rank = echoRank(apart.text.EN, leftVentricleTopic.EN)
+		}
+		both.Source.ModelName = apart.model
+		compete(&both)
+	}
 	switch {
-	case disagree && apart.reduced && (worst == nil || worst.lvef || worst.function),
-		disagree && worst == nil && nothing != nil && nothing.lvef && !undecided:
-		headline.Text, headline.Level, headline.ModelName = &apart.text, LevelNone, apart.model
-		if apart.reduced {
-			headline.Level = LevelAbnormal
-		}
 	case worst != nil:
-		if worst.lvef {
-			worst = lvef
-		}
 		headline.Text, headline.Level, headline.ModelName = &worst.alone, LevelAbnormal, worst.Source.ModelName
+	case disagree && nothing != nil && nothing.lvef && !undecided:
+		headline.Text, headline.Level, headline.ModelName = &apart.text, LevelNone, apart.model
 	case nothing != nil && !undecided:
 		headline.Text, headline.Level, headline.ModelName = &nothing.text, nothing.level, nothingModel
 	}
