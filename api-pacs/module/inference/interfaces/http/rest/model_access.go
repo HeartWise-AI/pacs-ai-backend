@@ -120,6 +120,15 @@ func filterLatestResults(access accessEntity.Access, results types.StudyLatestMo
 		kept = append(kept, result)
 	}
 	results.Results = kept
+	// The same models, and no research-only one by its name either: an entry
+	// has no model version, so its registration is less often known.
+	var notShown []types.StudyNotShownModel
+	for _, model := range results.NotShown {
+		if allowed(model.ArtifactModelID) && access.AllowsModelName(model.ModelName) {
+			notShown = append(notShown, model)
+		}
+	}
+	results.NotShown = notShown
 	return results
 }
 

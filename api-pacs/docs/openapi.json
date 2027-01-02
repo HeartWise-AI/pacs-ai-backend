@@ -7591,6 +7591,28 @@
           }
         }
       },
+      "StudyNotShownModel": {
+        "type": "object",
+        "required": ["modelName", "modality", "runPhase", "jobId", "kind", "reasonCode", "reason", "createdAt", "modelId", "artifactModelId", "containerId"],
+        "properties": {
+          "modelName": { "type": "string" },
+          "modality": { "type": "string", "description": "study-service value, for example angiogram" },
+          "runPhase": { "type": "string", "description": "Procedure phase, for example diagnostic or post_pci" },
+          "jobId": { "type": "string", "description": "study-service job the reason is about" },
+          "kind": { "type": "string", "enum": ["withheld", "skipped"], "description": "withheld: the run completed and its result is not shown; skipped: the run did not take place" },
+          "reasonCode": { "type": "string", "description": "For example PREREQUISITE_NOT_MET; may be empty" },
+          "reason": {
+            "type": "object",
+            "required": ["fr", "en"],
+            "description": "The sentence to show, as study-service wrote it",
+            "properties": { "fr": { "type": "string" }, "en": { "type": "string" } }
+          },
+          "createdAt": { "type": "string", "format": "date-time", "nullable": true },
+          "modelId": { "type": "string", "nullable": true },
+          "artifactModelId": { "type": "string", "nullable": true },
+          "containerId": { "type": "string", "nullable": true }
+        }
+      },
       "StudyLatestModelResultsResponse": {
         "type": "object",
         "required": ["success", "message", "data"],
@@ -7603,6 +7625,7 @@
             "properties": {
               "studyInstanceUID": { "type": "string" },
               "results": { "type": "array", "items": { "$ref": "#/components/schemas/StudyLatestModelResult" } },
+              "notShown": { "type": "array", "items": { "$ref": "#/components/schemas/StudyNotShownModel" }, "description": "Models without an entry in results for their procedure phase, and why; at most one per model, modality and phase. Omitted when there is none, with ?label=, and when study-service does not report it. Without ?phases=all, the diagnostic phase only. Same model access as results." },
               "label": { "type": "string", "description": "The label filter, as asked; omitted without one." }
             }
           }

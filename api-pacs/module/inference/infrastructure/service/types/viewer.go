@@ -102,8 +102,20 @@ type StudyLatestModelResult struct {
 type StudyLatestModelResults struct {
 	StudyInstanceUID string                   `json:"studyInstanceUID"`
 	Results          []StudyLatestModelResult `json:"results"`
+	// NotShown lists the models without a result to show, and why. Omitted
+	// when there is none, and with a label filter.
+	NotShown []StudyNotShownModel `json:"notShown,omitempty"`
 	// Label is the label the results were restricted to; omitted without one.
 	Label *string `json:"label,omitempty"`
+}
+
+// StudyNotShownModel is a StudyServiceNotShown with the tenant's registration
+// of its model, named as on a result.
+type StudyNotShownModel struct {
+	StudyServiceNotShown
+	ModelID         *string `json:"modelId"`
+	ArtifactModelID *string `json:"artifactModelId"`
+	ContainerID     *string `json:"containerId"`
 }
 
 // GetProcessingRunExecutionReport scopes a report render to one tenant execution.
