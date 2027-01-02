@@ -1,5 +1,5 @@
 python-dotenv==1.2.2
-transformers==5.10.1
+transformers==5.25.0
 uvicorn==0.34.2
 fastapi==0.115.12
 langgraph==1.0.10rc1
