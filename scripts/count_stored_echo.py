@@ -127,7 +127,7 @@ def page_lines(page):
 
 def stored_lines(report):
     items = report.get("conclusion") or []
-    texts = [item["line"] for item in items] or [report["noAbnormalityText"]]
+    texts = [item.get("detail") or item["line"] for item in items] or [report["noAbnormalityText"]]
     return [text["en"] for text in texts] + [text["fr"] for text in texts]
 
 
@@ -232,7 +232,7 @@ class Reader:
         if not isinstance(stored, dict) or not stored.get("hasMeasured"):
             return None
         er, helper = self.er, self.stored
-        if stored.get("thresholdsVersion") in (helper.BEFORE_POINTER, self.cfg["version"]):
+        if stored.get("thresholdsVersion") in (helper.BEFORE_POINTER, helper.BEFORE_NAMES, self.cfg["version"]):
             measured, self.left_out = helper._measured(stored, helper.config_of(stored["thresholdsVersion"], self.cfg))
             return measured, er.measured_findings(measured, sex, self.cfg), er._measured_rows(measured, self.cfg)
         cfg = er.earlier_config(self.cfg)
@@ -379,7 +379,7 @@ class Reader:
 
     def routes(self, model, result, stored):
         """The categories of what /inference/render-report does with this result, and with its outputs without a report."""
-        readable = (self.stored.BEFORE_POINTER, self.cfg["version"])
+        readable = (self.stored.BEFORE_POINTER, self.stored.BEFORE_NAMES, self.cfg["version"])
         if model == "PanEcho" and (stored or {}).get("thresholdsVersion") not in readable:
             return
         if model == "PanEcho":
@@ -388,7 +388,7 @@ class Reader:
             yield "without a report: " + self.guarded(lambda: self.without_a_report(model, result))
 
     def named_values(self, model, result, stored):
-        readable = (stored or {}).get("thresholdsVersion") in (self.stored.BEFORE_POINTER, self.cfg["version"])
+        readable = (stored or {}).get("thresholdsVersion") in (self.stored.BEFORE_POINTER, self.stored.BEFORE_NAMES, self.cfg["version"])
         ways = {"rebuilt": lambda: self.rebuilt(model, result)}
         if model == "EchoAlign":
             ways["drawn"] = lambda: self.echoalign_page(result)[1]

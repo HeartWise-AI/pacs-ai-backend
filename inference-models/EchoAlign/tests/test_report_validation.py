@@ -1145,7 +1145,7 @@ def test_the_rules_of_the_sign_are_told_apart():
 
 
 def test_the_thresholds_version():
-    assert CFG["version"] == "2026-12-25.13"
+    assert CFG["version"] == "2026-12-26.1"
 
 
 @pytest.mark.parametrize("version,name,value,unit", [

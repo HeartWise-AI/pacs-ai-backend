@@ -34,7 +34,7 @@ def test_the_conclusion_ends_with_the_sentence_when_a_highlighted_grade_has_no_l
     assert report["conclusion"][-1]["line"] == report["conclusion"][-1]["text"] == NOT_LISTED
     assert report["noAbnormality"] is False and report["noAbnormalityText"] is None
     page = CustomPredictionService.render_html(predictions_of(every_head(True, **MS, **grade)))
-    assert all(text in page for text in NOT_LISTED.values())
+    assert all(__import__("html").escape(text) in page for text in report["conclusion"][-1]["detail"].values())
     alone = report_of(**grade)
     assert alone["conclusion"] == [] and alone["noAbnormalityText"] == NOT_LISTED
 

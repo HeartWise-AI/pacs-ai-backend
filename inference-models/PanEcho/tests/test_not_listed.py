@@ -46,7 +46,7 @@ def test_the_conclusion_ends_with_the_sentence_when_a_highlighted_row_has_no_lin
     assert last_line(report) == report["conclusion"][-1]["text"] == NOT_LISTED
     assert report["noAbnormality"] is False and report["noAbnormalityText"] is None
     page = HTMLParser.generate_detection_results({"report": report, "modelLabel": "PanEcho"})
-    assert all(text in page for text in NOT_LISTED.values())
+    assert all(html.escape(text) in page for text in report["conclusion"][-1]["detail"].values())
 
 
 def test_a_note_without_a_line_gives_the_sentence_too():

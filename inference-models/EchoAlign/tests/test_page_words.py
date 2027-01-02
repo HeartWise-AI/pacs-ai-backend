@@ -115,7 +115,7 @@ def test_the_note_is_under_the_list_in_each_language_and_is_no_finding():
     report, page = drawn(mitral_stenosis=classification("mitral_stenosis", True), **grade)
     assert [item["concept"] for item in report["conclusion"]] == ["ms", er.NOT_LISTED]
     part = page[page.index('id="conclusion"'):]
-    expected = [f"<ul{lang}><li>{html.escape(report['conclusion'][0]['line'][key])}</li></ul><p{lang}><em>{html.escape(NOTE[key])}</em></p>"
+    expected = [f"<ul{lang}><li>{html.escape(report['conclusion'][0]['line'][key])}</li></ul><p{lang}><em>{html.escape(report['conclusion'][-1]['detail'][key])}</em></p>"
                 for key, lang in (("en", ""), ("fr", ' lang="fr"'))]
     assert "\n".join(expected) in part and part.count("<li>") == 2
     alone, page = drawn(**grade)

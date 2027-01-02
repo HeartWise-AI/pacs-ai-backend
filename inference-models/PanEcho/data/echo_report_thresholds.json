@@ -1,6 +1,6 @@
 {
   "schema": "echo-report-thresholds/1",
-  "version": "2026-12-25.13",
+  "version": "2026-12-26.1",
   "description": "Structured echo report: section order, SR routing by Finding Site, guideline cut-offs for measured values, and the AI findings that count as positive. Same file in PanEcho, EchoAlign, the PACS-AI viewer and CardioAgent; bump the version on every change.",
   "references": {
     "ase2015": "Lang RM et al. Recommendations for cardiac chamber quantification by echocardiography in adults: an update from the ASE and the EACVI. J Am Soc Echocardiogr 2015;28:1-39.",
@@ -3020,6 +3020,14 @@
       }
     }
   },
+  "openDecisions": {
+    "comment": "OPEN CLINICAL DECISION, not read by the code. These EchoAlign results are shown in their section and are no finding: they are not highlighted, have no line, and the conclusion does not point to them, so an exam with only these reads 'No significant abnormality detected (AI only)'. To make one a finding, add its rule to aiRules.EchoAlign and its grade to conclusionGrades, and take it away here.",
+    "EchoAlign": {
+      "ivc_dilation": ["called"],
+      "pacemaker": ["called"],
+      "pulmonary_hypertension_grade": ["mild"]
+    }
+  },
   "conclusionGrades": {
     "comment": "Which line of the conclusion represents a highlighted row of the AI (since 2026-12-25.13): one of the same abnormality, of the AI or measured, whose grade is not lower. Without one, or when the measured value of the same quantity is normal, the conclusion ends with strings.abnormalNotRetained. Grades: 1 abnormal or mild, 2 moderate, 3 severe; [2, 3] is \"moderate or severe\": as a row it is compared by the first, as a line by the last. abnormality: of an output or a measured rule, where it is not its concept (a high E/e' is not a diastolic dysfunction). measured: by rule, for each level. ai: by output, for its class; an output that is not there is 1, and one with a cut-off has the grade of its measured rule. numbers: of a highlighted number of PanEcho that is no finding, by its value as displayed (digits): 1, and one more for each cut that it reaches; one that is not there is 1. The cuts are the classes of numberTexts without their gaps. anotherAbove: beyond this value the number is another abnormality, which no line names. A mild or normal class whose text names moderate or severe too (alsoNamed) is 2 as a row; its own line is mild and represents, besides that row itself, mild rows only.",
     "abnormality": {
@@ -3431,6 +3439,40 @@
     "abnormalNotRetained": {
       "en": "Abnormal AI estimate(s) shown in the sections but not listed here: see the highlighted lines and any section notes",
       "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : voir les lignes surlignées et les éventuelles notes des sections"
+    },
+    "notListedRows": {
+      "comment": "What the item abnormalNotRetained of a conclusion says of the rows that it points to (since 2026-12-26.1): its field rows gives them as {structure, key, reason}, its field detail in words, the first names of them and how many more. Its text and line stay the sentence above. reasons: worseThanLine, the line of the same abnormality has a lower grade (conclusionGrades); notListed, no line represents the row; sectionNote, the note of a section speaks of it, because the measured value is normal. screening: the aortic stenosis screening, by the grade of EchoAlign; other is a high probability without a label.",
+      "names": 5,
+      "en": "Abnormal AI estimate(s) shown in the sections but not listed here: {rows}",
+      "fr": "Estimation(s) IA anormale(s) présentée(s) dans les sections mais non reprise(s) ici : {rows}",
+      "reasons": {
+        "worseThanLine": {
+          "en": "graded worse than its line in the conclusion",
+          "fr": "grade pire que celui de sa ligne dans la conclusion"
+        },
+        "notListed": {
+          "en": "no line in the conclusion",
+          "fr": "sans ligne dans la conclusion"
+        },
+        "sectionNote": {
+          "en": "see the note in its section",
+          "fr": "voir la note dans sa section"
+        }
+      },
+      "screening": {
+        "moderate": {
+          "en": "Moderate aortic stenosis grade",
+          "fr": "Grade de sténose aortique modérée"
+        },
+        "severe": {
+          "en": "Severe aortic stenosis grade",
+          "fr": "Grade de sténose aortique sévère"
+        },
+        "other": {
+          "en": "Aortic stenosis probability",
+          "fr": "Probabilité de sténose aortique"
+        }
+      }
     },
     "reassuring": [
       "no significant abnormal",

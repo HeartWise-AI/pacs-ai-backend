@@ -10,6 +10,7 @@ fraction or LAVI without a site was graded and had no row. When that is all that
 numbers give, it is drawn without that value and says so (``_without_row``); it is never drawn as normal. Every other report
 that rests on a value that it does not show is not drawn.
 
+A report of 0.1.14 or of PanEcho 1.3.4 (``BEFORE_NAMES``) is drawn as it is, without the names of the rows that its conclusion points to.
 A report of 0.1.13 or of PanEcho 1.3.3 (``BEFORE_POINTER``) is compared with what the rules of its time give, and drawn as it is.
 A report up to that version can show a value that no patient can have: a number of the model above ``plausibleRanges.aiMax``, or a
 measurement that is only shown (``plausibleRanges.sign``). It is compared with its numbers in the same way, and then drawn with the
@@ -30,6 +31,8 @@ from utils import echo_report as er
 EARLIER = ("2026-12-24.1", "2026-12-25.1")
 # Thresholds version of 0.1.13 and of PanEcho 1.3.3: a conclusion with findings did not point to the highlighted rows it leaves out.
 BEFORE_POINTER = "2026-12-25.12"
+# Thresholds version of 0.1.14 and of PanEcho 1.3.4: that sentence did not name the rows. Every other rule is the one of today.
+BEFORE_NAMES = "2026-12-25.13"
 # The parts of a stored result that the report was made of.
 OUTPUTS = {er.MODEL_ECHOALIGN: ("predictions", "diagnosis"),
            er.MODEL_PANECHO: ("predictions", "diagnosis", "binaryProbabilities", "asScreening", "viewSelection")}
@@ -301,6 +304,8 @@ def _not_verifiable(names: List[Mapping[str, str]], strings: Mapping[str, Any]) 
 
 def config_of(version: str, cfg: Mapping[str, Any]) -> Mapping[str, Any]:
     """The thresholds file that a report of this version is compared with."""
+    if version == BEFORE_NAMES:
+        return er.pointer_config(cfg)
     if version == BEFORE_POINTER:
         return er.before_config(cfg)
     if version in EARLIER:
@@ -313,13 +318,13 @@ def rebuilt(result: Mapping[str, Any], report: Mapping[str, Any], family: str = 
     that had no row, the one without it."""
     cfg = er.load_config()
     version, sex = report.get("thresholdsVersion"), report.get("sex")
-    known = (BEFORE_POINTER, cfg["version"]) + (EARLIER if family == er.MODEL_ECHOALIGN else ())
+    known = (BEFORE_POINTER, BEFORE_NAMES, cfg["version"]) + (EARLIER if family == er.MODEL_ECHOALIGN else ())
     if version not in known or sex not in (None, "male", "female"):
         raise ValueError("its version or the sex is unknown")
     _bounded(report)
     impossible: List[Dict[str, Any]] = []
     outputs = {key: result[key] for key in OUTPUTS[family] if key in result}
-    before, today = version != cfg["version"], cfg
+    before, today = version not in (BEFORE_NAMES, cfg["version"]), cfg
     if er.foreign_outputs(family, outputs, today):
         raise ValueError("an output that is not of the model")
     cfg = config_of(version, cfg)
@@ -383,7 +388,7 @@ def without_impossible(rows: Mapping[str, List[Dict[str, Any]]], cfg: Mapping[st
                        ) -> Tuple[Dict[str, List[Dict[str, Any]]], List[Dict[str, Any]]]:
     """(the measured rows of an earlier report without the values that no patient can have, these values). ``version``:
     the thresholds version of the report; before that of 0.1.13 the rows have no code, flow, method or mode (``sourceNotStored``)."""
-    if version not in (BEFORE_POINTER, cfg["version"]):
+    if version not in (BEFORE_POINTER, BEFORE_NAMES, cfg["version"]):
         rows = {section: [{**row, "sourceNotStored": True} for row in some] for section, some in rows.items()}
     wrong = [row for section in rows.values() for row in section if not row.get("derived") and er.shown_impossible(row, cfg)]
     kept = {section: [row for row in some if not any(row is other for other in wrong)] for section, some in rows.items()}

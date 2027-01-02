@@ -141,9 +141,9 @@ def test_the_note_is_under_the_list_in_each_language_and_is_no_finding():
     assert report["conclusion"][-1]["concept"] == er.NOT_LISTED and len(report["conclusion"]) > 1
     part = conclusion(page)
     lists = [(f"<ul{lang}>" + "".join(f"<li>{html.escape(item['line'][key])}</li>" for item in report["conclusion"][:-1]) + "</ul>"
-              f"<p{lang}><em>{html.escape(NOTE[key])}</em></p>") for key, lang in (("en", ""), ("fr", ' lang="fr"'))]
+              f"<p{lang}><em>{html.escape(report['conclusion'][-1]['detail'][key])}</em></p>") for key, lang in (("en", ""), ("fr", ' lang="fr"'))]
     assert "\n".join(lists) in part
-    assert all(part.count(html.escape(text)) == 1 for text in NOTE.values())
+    assert all(part.count(html.escape(text)) == 1 for text in report["conclusion"][-1]["detail"].values())
 
 
 def test_the_note_alone_is_no_list_item_either():
