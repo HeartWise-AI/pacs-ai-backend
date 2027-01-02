@@ -116,7 +116,7 @@ var headlineModels = []headlineModel{
 		{id: "cathef-clip.reduced-ef", known: oneOf("reduced preserved"), nothingToRead: noLeftRun}}},
 	{name: "DeepRV-CLIP", read: readRightVentricle, elements: []headlineElement{
 		{id: "deeprv-clip.rv-function", known: oneOf("abnormal normal"), nothingToRead: noCoronaryRun}}},
-	{name: "DeepCORO-MACE", read: readMACE, elements: []headlineElement{{id: "deepcoro-mace.composite-mace", known: knownScore}}},
+	{name: "DeepCORO-MACE", read: readMACE, elements: []headlineElement{{id: maceRiskElement, known: knownRiskGroup}}},
 	{name: "echo-sr-measurements", lead: true, echo: true, read: readMeasuredEcho, elements: []headlineElement{
 		{id: measuredLVEF, known: knownNumber, nothingToRead: noMeasure},
 		{id: "echo-sr.as-grade", known: oneOf("none none_or_mild mild moderate severe"), nothingToRead: noDoppler}}},
@@ -139,6 +139,7 @@ const notImagedCode = "not_imaged"
 const (
 	measuredLVEF      = "echo-sr.lvef"
 	physiologyElement = "deepcoro-jepa.lad.physiology"
+	maceRiskElement   = "deepcoro-mace.risk-group"
 )
 
 // HeadlineElements are the elements to resolve for the models that have a result.
@@ -232,9 +233,8 @@ func knownNumber(facts headlineFacts, id string) bool {
 	return found && !unreadable && facts.value(id, &number) && number > 0 && number <= 100
 }
 
-func knownScore(facts headlineFacts, id string) bool {
-	var score float64
-	return facts.value(id, &score) && score >= 0 && score <= 1 && len(readScore(facts)) > 0
+func knownRiskGroup(facts headlineFacts, id string) bool {
+	return oneOf("low intermediate high")(facts, id) && len(readRiskGroup(facts)) > 0
 }
 
 func knownLines(facts headlineFacts, id string) bool {
@@ -802,6 +802,7 @@ var (
 	syntaxTopic         = Text{FR: "Score SYNTAX", EN: "SYNTAX score"}
 	leftVentricleTopic  = Text{FR: "Ventricule gauche", EN: "Left ventricle"}
 	rightVentricleTopic = Text{FR: "Ventricule droit", EN: "Right ventricle"}
+	maceTopic           = Text{FR: "MACE à 1 an", EN: "MACE at 1 year"}
 	aorticValveTopic    = Text{FR: "Valve aortique", EN: "Aortic valve"}
 
 	// The brackets that only say how a value was found. Any other one stays: it may limit the
@@ -1104,18 +1105,41 @@ func readRightVentricle(facts headlineFacts) ([]HeadlineLine, *statement) {
 	return nil, nil
 }
 
-func readMACE(facts headlineFacts) ([]HeadlineLine, *statement) { return readScore(facts), nil }
+func readMACE(facts headlineFacts) ([]HeadlineLine, *statement) { return readRiskGroup(facts), nil }
 
-func readScore(facts headlineFacts) []HeadlineLine {
-	fact := facts["deepcoro-mace.composite-mace"]
+// readRiskGroup gives the group and its score: "Risque élevé (score combiné 0,71)". Both are
+// written from the score that study-service computes from the three probabilities of the result:
+// a group or a sentence that disagrees with it is not shown. It is a research score of what may
+// happen within a year: whatever the group, it is not a finding of the exam.
+func readRiskGroup(facts headlineFacts) []HeadlineLine {
+	fact := facts[maceRiskElement]
 	if !fact.assessed() || fact.Source == nil {
 		return nil
 	}
-	topic, text := splitLabel(fact.Sentence.Filled())
-	if topic == nil {
+	var details struct {
+		Score *float64 `json:"score"`
+	}
+	if json.Unmarshal(fact.Details, &details) != nil || details.Score == nil || *details.Score < 0 || *details.Score > 1 {
 		return nil
 	}
-	return []HeadlineLine{{Topic: *topic, Text: capital(text), Level: LevelNone}}
+	score := *details.Score
+	group, shown := riskGroup(score), strconv.FormatFloat(score, 'f', 2, 64)
+	if rounded, _ := strconv.ParseFloat(shown, 64); riskGroup(rounded) != group {
+		shown = strconv.FormatFloat(score, 'f', 3, 64) // 0.519 is never 0.52, which is of the next group
+	}
+	return []HeadlineLine{{Topic: maceTopic, Level: LevelNone, Text: Text{
+		FR: group.FR + " (score combiné " + strings.Replace(shown, ".", ",", 1) + ")",
+		EN: group.EN + " (combined score " + shown + ")"}}}
+}
+
+func riskGroup(score float64) Text {
+	switch {
+	case score < 0.22:
+		return Text{FR: "Risque faible", EN: "Low risk"}
+	case score < 0.52:
+		return Text{FR: "Risque intermédiaire", EN: "Intermediate risk"}
+	}
+	return Text{FR: "Risque élevé", EN: "High risk"}
 }
 
 // Echocardiography.

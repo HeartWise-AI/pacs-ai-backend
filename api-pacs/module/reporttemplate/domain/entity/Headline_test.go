@@ -189,7 +189,7 @@ func TestLinesOfAnExam(t *testing.T) {
 			"none|Score SYNTAX|Inférieur à 23, score estimé : 0,0|SYNTAX score|Under 23, estimated score: 0.0",
 			"none|Ventricule gauche|FEVG ~55 %|Left ventricle|LVEF ~55%",
 			"none|Ventricule droit|Fonction systolique : pas d'anomalie détectée|Right ventricle|Systolic function: no abnormality detected",
-			"none|MACE composite à 1 an|Score du modèle 43 %|Composite MACE at 1 year|Model score 43%",
+			"none|MACE à 1 an|Risque élevé (score combiné 0,71)|MACE at 1 year|High risk (combined score 0.71)",
 		},
 		"right_not_imaged": {
 			"none|Coronaires|Coronaire droite non évaluée, pas de sténose significative à gauche|Coronary arteries|Right coronary not assessed, no significant stenosis on the left",
@@ -1251,4 +1251,29 @@ func TestAWarningInBracketsStays(t *testing.T) {
 		FR: "Score SYNTAX de 23 ou plus. Score estimé : au moins 23 (somme gauche + droite 19,0 ; seuil du modèle 16,98).",
 		EN: "SYNTAX score 23 or more. Estimated score: at least 23 (sum left + right 19.0; model cut-off 16.98)."}}}
 	require.Equal(t, "23 ou plus, score estimé : au moins 23 (somme gauche + droite 19,0 ; seuil du modèle 16,98)", HeadlineOf([]string{"DeepCORO-SYNTAX"}, facts, CoronarySides{}, true).Lines[0].Text.FR)
+}
+
+// The group follows the score, whatever the group and the sentence say; without a score there is no line.
+func TestTheRiskGroupFollowsTheScore(t *testing.T) {
+	read := func(value, details string) []HeadlineLine {
+		return HeadlineOf([]string{"DeepCORO-MACE"}, []Fact{{ID: maceRiskElement, State: ElementAssessed, Value: json.RawMessage(value), Details: json.RawMessage(details),
+			Sentence: &Text{FR: "Risque élevé (score combiné 0,90) : suite.", EN: "High risk (combined score 0.90): more."},
+			Source:   &FactSource{ModelName: "DeepCORO-MACE", JobID: "job"}}}, CoronarySides{}, true).Lines
+	}
+	for score, expected := range map[string]Text{
+		"0.219": {FR: "Risque faible (score combiné 0,219)", EN: "Low risk (combined score 0.219)"},
+		"0.22":  {FR: "Risque intermédiaire (score combiné 0,22)", EN: "Intermediate risk (combined score 0.22)"},
+		"0.519": {FR: "Risque intermédiaire (score combiné 0,519)", EN: "Intermediate risk (combined score 0.519)"},
+		"0.52":  {FR: "Risque élevé (score combiné 0,52)", EN: "High risk (combined score 0.52)"},
+	} {
+		for _, value := range []string{`"high"`, `"low"`, `["high"]`, `null`} {
+			lines := read(value, `{"score":`+score+`}`)
+			require.Len(t, lines, 1, "%s %s", score, value)
+			require.Equal(t, expected, lines[0].Text)
+			require.Equal(t, LevelNone, lines[0].Level)
+		}
+	}
+	for _, details := range []string{``, `null`, `{}`, `{"score":null}`, `{"score":"0.5"}`, `{"score":1.2}`, `{"score":-0.1}`, `[0.5]`} {
+		require.Empty(t, read(`"high"`, details), details)
+	}
 }
