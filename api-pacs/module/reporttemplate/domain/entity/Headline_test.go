@@ -189,7 +189,7 @@ func TestLinesOfAnExam(t *testing.T) {
 			"none|Score SYNTAX|Inférieur à 23, score estimé : 0,0|SYNTAX score|Under 23, estimated score: 0.0",
 			"none|Ventricule gauche|FEVG ~55 %|Left ventricle|LVEF ~55%",
 			"none|Ventricule droit|Fonction systolique : pas d'anomalie détectée|Right ventricle|Systolic function: no abnormality detected",
-			"none|MACE composite à 1 an|Score du modèle 43 %|Composite MACE at 1 year|Model score 43%",
+			"none|MACE à 1 an|Risque élevé (score combiné 0,71)|MACE at 1 year|High risk (combined score 0.71)",
 		},
 		"right_not_imaged": {
 			"none|Coronaires|Coronaire droite non évaluée, pas de sténose significative à gauche|Coronary arteries|Right coronary not assessed, no significant stenosis on the left",
