@@ -31,7 +31,7 @@ files that also exist in `inference-model-template/` stay available under the GP
   publications, please also cite the PACS-AI paper.
 - **Non-commercial use only**, such as research. Commercial use requires written permission from HeartWise-AI:
   <hello@heartwise.ai>.
-- **Earlier versions:** everything published before this change (tag `v1.2.2` and earlier, and the commits up to this
+- **Earlier versions:** everything published before this change (tag `v1.3.3` and earlier, and the commits up to this
   change) remains available under the GNU GPL v3.
 
 ## Models of other authors
