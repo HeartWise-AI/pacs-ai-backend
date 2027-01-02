@@ -1,0 +1,506 @@
+[
+ {
+  "outputs": {
+   "complete_occlusion_coronary_disease_binary": 0.06,
+   "mace_cv_death_binary": 0.15,
+   "mace_non_fatal_mi_binary": 0.24,
+   "mace_non_fatal_stroke_binary": 0.33,
+   "mace_urgent_revascularization_binary": 0.42,
+   "mace_heart_failure_hosp_binary": 0.51,
+   "mace_life_threatening_arrhythmia_binary": 0.6,
+   "mace_cardiogenic_shock_binary": 0.69,
+   "mace_binary": 0.78
+  },
+  "result": {
+   "predictions": {
+    "timeHorizon": "1 year",
+    "primary": {
+     "completeCoronaryOcclusion": {
+      "name": "Complete coronary occlusion",
+      "probability": 0.06,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "nonFatalMyocardialInfarction": {
+      "name": "Non-fatal myocardial infarction",
+      "probability": 0.24,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "urgentRevascularization": {
+      "name": "Urgent revascularization",
+      "probability": 0.42,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "compositeMace": {
+      "name": "Composite MACE",
+      "probability": 0.78,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     }
+    },
+    "exploratory": {
+     "cardiovascularDeath": {
+      "name": "Cardiovascular death",
+      "probability": 0.15,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false,
+      "warning": "Only four cardiovascular deaths were available in the held-out cohort; this component is not reliable as a standalone estimate."
+     },
+     "nonFatalStroke": {
+      "name": "Non-fatal stroke",
+      "probability": 0.33,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "heartFailureHospitalization": {
+      "name": "Heart-failure hospitalization",
+      "probability": 0.51,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "lifeThreateningArrhythmia": {
+      "name": "Life-threatening arrhythmia",
+      "probability": 0.6,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "cardiogenicShock": {
+      "name": "Cardiogenic shock",
+      "probability": 0.69,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     }
+    },
+    "thresholdNote": "The 0.5 cutoffs are uncalibrated research thresholds. Probabilities and threshold flags are not validated clinical risk estimates or diagnoses."
+   },
+   "diagnosis": "DeepCORO-MACE: one-year composite MACE research score = 0.780 | not a clinical diagnosis",
+   "modelRecommendations": {
+    "en": "<strong>Composite one-year MACE research score: 0.780.</strong> Use for research demonstration only. This sigmoid output is not a calibrated clinical probability. It is derived from coronary angiography alone and must not change monitoring, treatment, or discharge decisions. Assess the patient with validated clinical tools and clinician review.",
+    "fr": "<strong>Score de recherche du MACE composite à un an : 0.780.</strong> Utiliser uniquement à des fins de démonstration en recherche. Cette sortie sigmoïde n'est pas une probabilité clinique étalonnée. Elle est dérivée de la coronarographie seule et ne doit pas modifier la surveillance, le traitement ou le congé. Évaluer le patient avec des outils cliniques validés et une révision médicale.",
+    "presentable": true
+   }
+  }
+ },
+ {
+  "outputs": {
+   "complete_occlusion_coronary_disease_binary": 0.405894548,
+   "mace_cv_death_binary": 0.617317796,
+   "mace_non_fatal_mi_binary": 0.967506588,
+   "mace_non_fatal_stroke_binary": 0.431729257,
+   "mace_urgent_revascularization_binary": 0.515677392,
+   "mace_heart_failure_hosp_binary": 0.667983413,
+   "mace_life_threatening_arrhythmia_binary": 0.074280888,
+   "mace_cardiogenic_shock_binary": 0.5237993,
+   "mace_binary": 0.738668919
+  },
+  "result": {
+   "predictions": {
+    "timeHorizon": "1 year",
+    "primary": {
+     "completeCoronaryOcclusion": {
+      "name": "Complete coronary occlusion",
+      "probability": 0.406,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "nonFatalMyocardialInfarction": {
+      "name": "Non-fatal myocardial infarction",
+      "probability": 0.968,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "urgentRevascularization": {
+      "name": "Urgent revascularization",
+      "probability": 0.516,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "compositeMace": {
+      "name": "Composite MACE",
+      "probability": 0.739,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     }
+    },
+    "exploratory": {
+     "cardiovascularDeath": {
+      "name": "Cardiovascular death",
+      "probability": 0.617,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true,
+      "warning": "Only four cardiovascular deaths were available in the held-out cohort; this component is not reliable as a standalone estimate."
+     },
+     "nonFatalStroke": {
+      "name": "Non-fatal stroke",
+      "probability": 0.432,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "heartFailureHospitalization": {
+      "name": "Heart-failure hospitalization",
+      "probability": 0.668,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "lifeThreateningArrhythmia": {
+      "name": "Life-threatening arrhythmia",
+      "probability": 0.074,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "cardiogenicShock": {
+      "name": "Cardiogenic shock",
+      "probability": 0.524,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     }
+    },
+    "thresholdNote": "The 0.5 cutoffs are uncalibrated research thresholds. Probabilities and threshold flags are not validated clinical risk estimates or diagnoses."
+   },
+   "diagnosis": "DeepCORO-MACE: one-year composite MACE research score = 0.739 | not a clinical diagnosis",
+   "modelRecommendations": {
+    "en": "<strong>Composite one-year MACE research score: 0.739.</strong> Use for research demonstration only. This sigmoid output is not a calibrated clinical probability. It is derived from coronary angiography alone and must not change monitoring, treatment, or discharge decisions. Assess the patient with validated clinical tools and clinician review.",
+    "fr": "<strong>Score de recherche du MACE composite à un an : 0.739.</strong> Utiliser uniquement à des fins de démonstration en recherche. Cette sortie sigmoïde n'est pas une probabilité clinique étalonnée. Elle est dérivée de la coronarographie seule et ne doit pas modifier la surveillance, le traitement ou le congé. Évaluer le patient avec des outils cliniques validés et une révision médicale.",
+    "presentable": true
+   }
+  }
+ },
+ {
+  "outputs": {
+   "complete_occlusion_coronary_disease_binary": 0.912441373,
+   "mace_cv_death_binary": 0.037434392,
+   "mace_non_fatal_mi_binary": 0.171819031,
+   "mace_non_fatal_stroke_binary": 0.036451656,
+   "mace_urgent_revascularization_binary": 0.92252475,
+   "mace_heart_failure_hosp_binary": 0.82455349,
+   "mace_life_threatening_arrhythmia_binary": 0.024966005,
+   "mace_cardiogenic_shock_binary": 0.979317129,
+   "mace_binary": 0.976294577
+  },
+  "result": {
+   "predictions": {
+    "timeHorizon": "1 year",
+    "primary": {
+     "completeCoronaryOcclusion": {
+      "name": "Complete coronary occlusion",
+      "probability": 0.912,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "nonFatalMyocardialInfarction": {
+      "name": "Non-fatal myocardial infarction",
+      "probability": 0.172,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "urgentRevascularization": {
+      "name": "Urgent revascularization",
+      "probability": 0.923,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "compositeMace": {
+      "name": "Composite MACE",
+      "probability": 0.976,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     }
+    },
+    "exploratory": {
+     "cardiovascularDeath": {
+      "name": "Cardiovascular death",
+      "probability": 0.037,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false,
+      "warning": "Only four cardiovascular deaths were available in the held-out cohort; this component is not reliable as a standalone estimate."
+     },
+     "nonFatalStroke": {
+      "name": "Non-fatal stroke",
+      "probability": 0.036,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "heartFailureHospitalization": {
+      "name": "Heart-failure hospitalization",
+      "probability": 0.825,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "lifeThreateningArrhythmia": {
+      "name": "Life-threatening arrhythmia",
+      "probability": 0.025,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "cardiogenicShock": {
+      "name": "Cardiogenic shock",
+      "probability": 0.979,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     }
+    },
+    "thresholdNote": "The 0.5 cutoffs are uncalibrated research thresholds. Probabilities and threshold flags are not validated clinical risk estimates or diagnoses."
+   },
+   "diagnosis": "DeepCORO-MACE: one-year composite MACE research score = 0.976 | not a clinical diagnosis",
+   "modelRecommendations": {
+    "en": "<strong>Composite one-year MACE research score: 0.976.</strong> Use for research demonstration only. This sigmoid output is not a calibrated clinical probability. It is derived from coronary angiography alone and must not change monitoring, treatment, or discharge decisions. Assess the patient with validated clinical tools and clinician review.",
+    "fr": "<strong>Score de recherche du MACE composite à un an : 0.976.</strong> Utiliser uniquement à des fins de démonstration en recherche. Cette sortie sigmoïde n'est pas une probabilité clinique étalonnée. Elle est dérivée de la coronarographie seule et ne doit pas modifier la surveillance, le traitement ou le congé. Évaluer le patient avec des outils cliniques validés et une révision médicale.",
+    "presentable": true
+   }
+  }
+ },
+ {
+  "outputs": {
+   "complete_occlusion_coronary_disease_binary": 0.774060071,
+   "mace_cv_death_binary": 0.715958416,
+   "mace_non_fatal_mi_binary": 0.060651213,
+   "mace_non_fatal_stroke_binary": 0.020233113,
+   "mace_urgent_revascularization_binary": 0.556519926,
+   "mace_heart_failure_hosp_binary": 0.028648397,
+   "mace_life_threatening_arrhythmia_binary": 0.077391081,
+   "mace_cardiogenic_shock_binary": 0.112599805,
+   "mace_binary": 0.022768639
+  },
+  "result": {
+   "predictions": {
+    "timeHorizon": "1 year",
+    "primary": {
+     "completeCoronaryOcclusion": {
+      "name": "Complete coronary occlusion",
+      "probability": 0.774,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "nonFatalMyocardialInfarction": {
+      "name": "Non-fatal myocardial infarction",
+      "probability": 0.061,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "urgentRevascularization": {
+      "name": "Urgent revascularization",
+      "probability": 0.557,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "compositeMace": {
+      "name": "Composite MACE",
+      "probability": 0.023,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     }
+    },
+    "exploratory": {
+     "cardiovascularDeath": {
+      "name": "Cardiovascular death",
+      "probability": 0.716,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true,
+      "warning": "Only four cardiovascular deaths were available in the held-out cohort; this component is not reliable as a standalone estimate."
+     },
+     "nonFatalStroke": {
+      "name": "Non-fatal stroke",
+      "probability": 0.02,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "heartFailureHospitalization": {
+      "name": "Heart-failure hospitalization",
+      "probability": 0.029,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "lifeThreateningArrhythmia": {
+      "name": "Life-threatening arrhythmia",
+      "probability": 0.077,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "cardiogenicShock": {
+      "name": "Cardiogenic shock",
+      "probability": 0.113,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     }
+    },
+    "thresholdNote": "The 0.5 cutoffs are uncalibrated research thresholds. Probabilities and threshold flags are not validated clinical risk estimates or diagnoses."
+   },
+   "diagnosis": "DeepCORO-MACE: one-year composite MACE research score = 0.023 | not a clinical diagnosis",
+   "modelRecommendations": {
+    "en": "<strong>Composite one-year MACE research score: 0.023.</strong> Use for research demonstration only. This sigmoid output is not a calibrated clinical probability. It is derived from coronary angiography alone and must not change monitoring, treatment, or discharge decisions. Assess the patient with validated clinical tools and clinician review.",
+    "fr": "<strong>Score de recherche du MACE composite à un an : 0.023.</strong> Utiliser uniquement à des fins de démonstration en recherche. Cette sortie sigmoïde n'est pas une probabilité clinique étalonnée. Elle est dérivée de la coronarographie seule et ne doit pas modifier la surveillance, le traitement ou le congé. Évaluer le patient avec des outils cliniques validés et une révision médicale.",
+    "presentable": true
+   }
+  }
+ },
+ {
+  "outputs": {
+   "complete_occlusion_coronary_disease_binary": 0.428365141,
+   "mace_cv_death_binary": 0.383255959,
+   "mace_non_fatal_mi_binary": 0.939312875,
+   "mace_non_fatal_stroke_binary": 0.538173795,
+   "mace_urgent_revascularization_binary": 0.754421294,
+   "mace_heart_failure_hosp_binary": 0.499546349,
+   "mace_life_threatening_arrhythmia_binary": 0.785767019,
+   "mace_cardiogenic_shock_binary": 0.415478945,
+   "mace_binary": 0.144959196
+  },
+  "result": {
+   "predictions": {
+    "timeHorizon": "1 year",
+    "primary": {
+     "completeCoronaryOcclusion": {
+      "name": "Complete coronary occlusion",
+      "probability": 0.428,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "nonFatalMyocardialInfarction": {
+      "name": "Non-fatal myocardial infarction",
+      "probability": 0.939,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "urgentRevascularization": {
+      "name": "Urgent revascularization",
+      "probability": 0.754,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "compositeMace": {
+      "name": "Composite MACE",
+      "probability": 0.145,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     }
+    },
+    "exploratory": {
+     "cardiovascularDeath": {
+      "name": "Cardiovascular death",
+      "probability": 0.383,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false,
+      "warning": "Only four cardiovascular deaths were available in the held-out cohort; this component is not reliable as a standalone estimate."
+     },
+     "nonFatalStroke": {
+      "name": "Non-fatal stroke",
+      "probability": 0.538,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "heartFailureHospitalization": {
+      "name": "Heart-failure hospitalization",
+      "probability": 0.5,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "lifeThreateningArrhythmia": {
+      "name": "Life-threatening arrhythmia",
+      "probability": 0.786,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "cardiogenicShock": {
+      "name": "Cardiogenic shock",
+      "probability": 0.415,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     }
+    },
+    "thresholdNote": "The 0.5 cutoffs are uncalibrated research thresholds. Probabilities and threshold flags are not validated clinical risk estimates or diagnoses."
+   },
+   "diagnosis": "DeepCORO-MACE: one-year composite MACE research score = 0.145 | not a clinical diagnosis",
+   "modelRecommendations": {
+    "en": "<strong>Composite one-year MACE research score: 0.145.</strong> Use for research demonstration only. This sigmoid output is not a calibrated clinical probability. It is derived from coronary angiography alone and must not change monitoring, treatment, or discharge decisions. Assess the patient with validated clinical tools and clinician review.",
+    "fr": "<strong>Score de recherche du MACE composite à un an : 0.145.</strong> Utiliser uniquement à des fins de démonstration en recherche. Cette sortie sigmoïde n'est pas une probabilité clinique étalonnée. Elle est dérivée de la coronarographie seule et ne doit pas modifier la surveillance, le traitement ou le congé. Évaluer le patient avec des outils cliniques validés et une révision médicale.",
+    "presentable": true
+   }
+  }
+ },
+ {
+  "outputs": {
+   "complete_occlusion_coronary_disease_binary": 0.981679559,
+   "mace_cv_death_binary": 0.981394768,
+   "mace_non_fatal_mi_binary": 0.938296497,
+   "mace_non_fatal_stroke_binary": 0.840570271,
+   "mace_urgent_revascularization_binary": 0.185762629,
+   "mace_heart_failure_hosp_binary": 0.103152923,
+   "mace_life_threatening_arrhythmia_binary": 0.15608114,
+   "mace_cardiogenic_shock_binary": 0.031122359,
+   "mace_binary": 0.893813789
+  },
+  "result": {
+   "predictions": {
+    "timeHorizon": "1 year",
+    "primary": {
+     "completeCoronaryOcclusion": {
+      "name": "Complete coronary occlusion",
+      "probability": 0.982,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "nonFatalMyocardialInfarction": {
+      "name": "Non-fatal myocardial infarction",
+      "probability": 0.938,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "urgentRevascularization": {
+      "name": "Urgent revascularization",
+      "probability": 0.186,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "compositeMace": {
+      "name": "Composite MACE",
+      "probability": 0.894,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     }
+    },
+    "exploratory": {
+     "cardiovascularDeath": {
+      "name": "Cardiovascular death",
+      "probability": 0.981,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true,
+      "warning": "Only four cardiovascular deaths were available in the held-out cohort; this component is not reliable as a standalone estimate."
+     },
+     "nonFatalStroke": {
+      "name": "Non-fatal stroke",
+      "probability": 0.841,
+      "threshold": 0.5,
+      "aboveResearchThreshold": true
+     },
+     "heartFailureHospitalization": {
+      "name": "Heart-failure hospitalization",
+      "probability": 0.103,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "lifeThreateningArrhythmia": {
+      "name": "Life-threatening arrhythmia",
+      "probability": 0.156,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     },
+     "cardiogenicShock": {
+      "name": "Cardiogenic shock",
+      "probability": 0.031,
+      "threshold": 0.5,
+      "aboveResearchThreshold": false
+     }
+    },
+    "thresholdNote": "The 0.5 cutoffs are uncalibrated research thresholds. Probabilities and threshold flags are not validated clinical risk estimates or diagnoses."
+   },
+   "diagnosis": "DeepCORO-MACE: one-year composite MACE research score = 0.894 | not a clinical diagnosis",
+   "modelRecommendations": {
+    "en": "<strong>Composite one-year MACE research score: 0.894.</strong> Use for research demonstration only. This sigmoid output is not a calibrated clinical probability. It is derived from coronary angiography alone and must not change monitoring, treatment, or discharge decisions. Assess the patient with validated clinical tools and clinician review.",
+    "fr": "<strong>Score de recherche du MACE composite à un an : 0.894.</strong> Utiliser uniquement à des fins de démonstration en recherche. Cette sortie sigmoïde n'est pas une probabilité clinique étalonnée. Elle est dérivée de la coronarographie seule et ne doit pas modifier la surveillance, le traitement ou le congé. Évaluer le patient avec des outils cliniques validés et une révision médicale.",
+    "presentable": true
+   }
+  }
+ }
+]

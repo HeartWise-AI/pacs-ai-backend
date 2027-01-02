@@ -60,22 +60,15 @@ def test_all_nine_heads_are_postprocessed_and_grouped_in_report(service):
     assert formatted["exploratory"]["cardiovascularDeath"]["warning"]
     assert "uncalibrated" in formatted["thresholdNote"]
 
-    recommendations = service._recommendations(preds)
-    assert "not a calibrated clinical probability" in recommendations["en"]
-    assert "pas une probabilité clinique étalonnée" in recommendations["fr"]
+    assert formatted["riskScore"]["group"] == "high"
 
-    html = service._render_html(preds, recommendations)
-    assert "DeepCORO-MACE" in html
-    assert "Composite MACE research score" in html
-    assert "Score de recherche du MACE composite" in html
-    assert "Exploratory low-event outputs" in html
-    assert "Sorties exploratoires à faible nombre d'événements" in html
-    assert "Urgent revascularization" in html
-    assert "Revascularisation urgente" in html
-    assert "Research use only" in html
-    assert "Usage en recherche seulement" in html
-    assert "not calibrated clinical risks" in html
-    assert "non des risques cliniques étalonnés" in html
+    html = service._render_html(preds)
+    assert "DeepCORO-MACE" in html and "Experimental subscores" in html
+    for name in ("Urgent revascularization", "Non-fatal myocardial infarction", "Complete coronary occlusion",
+                 "Composite MACE"):
+        assert f"<td>{name}</td>" in html
+    for spec in service._class_mapping.values():
+        assert spec["category"] == "primary" or spec["name"] not in html
 
 
 @pytest.mark.parametrize("handler", ["_handle_json_output", "_handle_html_output"])
