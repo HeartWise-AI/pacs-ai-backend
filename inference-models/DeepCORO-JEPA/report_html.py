@@ -199,6 +199,41 @@ site.</p></div>""",
         "sources": """<p class="muted small">Sources: DeepCORO-JEPA model documentation (container README, model card, the DeepCORO
 model and experiment pages and the v19 release dossier, v6 to v19).</p>""",
     },
+    "v26": {
+        "pressure_auroc": "0.68",
+        "readout": (" A study-level reader over all pass-1 tokens adds to the lesion probabilities and gives one "
+                    "probability per finding for the whole study; one more head estimates the coronary dominance, "
+                    "another the probability that each segment is 100% occluded, and a procedure head the probability "
+                    "that a stent is visible in the segment. Two mask decoders share the encoder: one weights the full "
+                    "views, the other places and weights the crops."),
+        "not_in_report": """<div><h3>Not in this report</h3><p>The masks, crops and attention computed for this study are used internally but
+not returned by this version, so they cannot be shown on the angiogram yet. The posterior LV branch had no training
+target: its outputs are not meaningful and it is not shown. The schema is drawn from the dominance of a separate
+angiogram classifier; the model's own dominance estimate is printed as text. When the runs read include only one
+coronary side, the segments of the other side are listed as not assessed: the model always outputs every segment,
+but a vessel that is not on screen cannot be read. Model v26 is the average of three trained models (v16, v17 and
+v19) in one set of weights; it met its pre-registered release rule.</p></div>""",
+        "performance": """<div><h3>Held-out performance (MHI test set, 2,148 studies, read once)</h3><dl>
+<dt>Stenosis, macro AUROC (17 segments)</dt><dd>0.911 (v19 0.900 on the same studies)</dd>
+<dt>Stenosis %, mean Pearson r (17 segments)</dt><dd>0.56 (v19 0.55)</dd>
+<dt>Segment flags: sensitivity / specificity</dt><dd>0.83 / 0.84</dd>
+<dt>Shown severe: sensitivity / specificity</dt><dd>0.60 / 0.96</dd>
+<dt>LAD FFR/iFR (proximal / mid LAD), AUROC</dt><dd>0.68 (v19 0.67)</dd>
+</dl><h3>At the thresholds in use (MHI validation set, 4,647 studies)</h3><dl>
+<dt>Segment flags: PPV / NPV</dt><dd>0.27 / 0.98</dd>
+<dt>100% (occluded) shown, main vessels: sensitivity / specificity</dt><dd>0.31 / 0.995</dd>
+<dt>Same: PPV</dt><dd>0.50</dd>
+<dt>Calcification / CTO flags: sensitivity</dt><dd>0.23 / 0.37</dd>
+<dt>Same flags: PPV</dt><dd>0.30 / 0.20</dd>
+<dt>Thrombus flag (above 0.25): sensitivity / PPV</dt><dd>0.26 / 0.24</dd>
+<dt>Possible stent (post-PCI validation): sensitivity / PPV</dt><dd>0.45 / 0.49</dd>
+</dl><p class="muted small">Distal and branch segments agree less with the report. Of the segments shown 100% (occluded)
+on validation, 50% were reported 100%, 9% 90-98% and 34% below 70%. The CTO / acute tag has no separately validated
+threshold and is weak. Thresholds were chosen on the same validation split and have not been validated at another
+site.</p></div>""",
+        "sources": """<p class="muted small">Sources: DeepCORO-JEPA model documentation (container README, model card, the DeepCORO
+model and experiment pages and the v26 release dossier).</p>""",
+    },
 }
 
 
@@ -209,7 +244,7 @@ def pressure_auroc_text(model_version: str) -> str:
 
 # The CTO threshold the printed CTO figures were measured at, per model version, and what is known at other thresholds
 # a result may carry (2.1.0 served v15 with a fixed CTO threshold of 0.70, evaluated on the validation split only).
-CTO_MEASURED_THRESHOLD = {"v15": 0.2134, "v19": 0.1343}
+CTO_MEASURED_THRESHOLD = {"v15": 0.2134, "v19": 0.1343, "v26": 0.1588}
 CTO_OTHER_THRESHOLD_FIGURES = {("v15", 0.7): "validation set only (not evaluated on the test set): sensitivity 0.10, PPV 0.33"}
 
 
@@ -241,13 +276,24 @@ ANCHOR_LEGEND = ("≥70% is shown only when the model's probability is above a p
                  "ramus ne sont jamais affichés ≥70 %.")
 
 
+# Validation figures quoted next to the chance >= 70%, per model version
+CHANCE_FIGURES = {
+    "v19": {"ppv": "0.26", "all": ("0.002", "0.015"), "possible": ("0.006", "0.060")},
+    "v26": {"ppv": "0.27", "all": ("0.003", "0.011"), "possible": ("0.005", "0.075")},
+}
 POSSIBLE_NOTE = (" Possible significant lesion: the significant flag (P(significant) above its segment threshold, PPV "
-                 "about 0.26 on validation) on a segment shown below 70% (left main 50%); its % is not raised. Chance "
+                 "about @@PPV@@ on validation) on a segment shown below 70% (left main 50%); its % is not raised. Chance "
                  "≥70% is the probability that the reported stenosis is ≥70% (left main ≥50%) at this P(significant), "
-                 "calibrated per segment on the v19 validation set (centred isotonic regression, @@VERSION@@; "
-                 "patient-split cross-fitted calibration error 0.002 to 0.015 by segment, 0.006 to 0.060 among the "
+                 "calibrated per segment on the @@MODEL@@ validation set (centred isotonic regression, @@VERSION@@; "
+                 "patient-split cross-fitted calibration error @@ALL@@ by segment, @@POSSIBLE@@ among the "
                  "segments shown possible). D2, OM1, distal LCx and "
                  "ramus are never shown ≥70%: a flag there is always a possible lesion with its chance.")
+
+
+def possible_note(model_version: str, chance_version: str) -> str:
+    f = CHANCE_FIGURES[model_version]
+    return (POSSIBLE_NOTE.replace("@@VERSION@@", chance_version).replace("@@PPV@@", f["ppv"]).replace("@@MODEL@@", model_version)
+            .replace("@@ALL@@", " to ".join(f["all"])).replace("@@POSSIBLE@@", " to ".join(f["possible"])))
 
 
 def calibration_note(model_version: str = LEGACY_MODEL_VERSION, display_version: str | None = None,
@@ -268,7 +314,7 @@ def calibration_note(model_version: str = LEGACY_MODEL_VERSION, display_version:
                       "display threshold (main vessels only) is shown as 100% (occluded), tagged CTO when the CTO flag "
                       "is set, else acute/other. The model estimate, the probabilities and the flags are unchanged. "
                       f"Mapping fitted on {t['provenance']['dataset_short']}."
-                      + (POSSIBLE_NOTE.replace("@@VERSION@@", chance_version) if chance_version else ""))
+                      + (possible_note(model_version, chance_version) if chance_version else ""))
     return escape(f"Shown %: the model estimate is pulled toward the mean, so it is rescaled for display "
                   f"({display_version or t['version']}). Estimates below {t['zero_below_pct']:g}% are shown as 0% (normal); above, the "
                   f"estimate is mapped through {knots} so the shown values follow the angiographic categories "

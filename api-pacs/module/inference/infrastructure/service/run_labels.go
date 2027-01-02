@@ -10,6 +10,8 @@ import (
 
 	apiError "api-pacs/internal/errors"
 	"api-pacs/module/access/accessctx"
+	"api-pacs/module/inference/application"
+	"api-pacs/module/inference/domain/entity"
 	"api-pacs/module/inference/infrastructure/service/types"
 )
 
@@ -41,6 +43,8 @@ func runLabelError(tenantID, jobID string, err error) error {
 		return errors.New(apiError.MissingRecord)
 	case errors.Is(err, errStudyServiceRunLabelInvalid):
 		return errors.New(apiError.InvalidPayload)
+	case errors.Is(err, errStudyServiceRunNotSelectable):
+		return errors.New(apiError.RunCannotBeChosen)
 	}
 	log.Printf("[Run labels] study-service call failed tenant_id=%s job_id=%s err=%v", tenantID, jobID, err)
 	return errors.New(apiError.InferenceResultServiceUnavailable)
@@ -65,7 +69,8 @@ func (service *InferenceQueryService) runLabelsOf(ctx context.Context, data type
 	if err != nil {
 		return types.StudyServiceJobLabels{}, runLabelError(tenantID, jobID, err)
 	}
-	if !found || strings.TrimSpace(labels.JobID) != jobID || strings.TrimSpace(labels.StudyInstanceUID) != studyInstanceUID {
+	if !found || strings.TrimSpace(labels.JobID) != jobID || strings.TrimSpace(labels.StudyInstanceUID) != studyInstanceUID ||
+		entity.ModelIsHidden(labels.ModelName) {
 		return types.StudyServiceJobLabels{}, errors.New(apiError.MissingRecord)
 	}
 	if err := service.authorizeResultModel(ctx, tenantID, labels.ModelName, trimmedPointerValue(labels.ModelVersion), data.AllowModel); err != nil {
@@ -132,6 +137,64 @@ func (service *InferenceQueryService) RemoveStudyRunLabel(ctx context.Context, d
 	}
 	log.Printf("[Run labels] removed tenant_id=%s job_id=%s user_id=%s", tenantID, jobID, data.UserID)
 	return viewerRunLabels(labels), nil
+}
+
+// ReplaceStudyRunLabel puts one label in the place of another on one run of a
+// study, in one step: MissingRecord, and nothing changed, when the run does
+// not carry the first.
+func (service *InferenceQueryService) ReplaceStudyRunLabel(ctx context.Context, data types.ChangeRunLabel) (types.RunLabels, error) {
+	label, err := NormalizeRunLabel(data.Label)
+	if err != nil {
+		return types.RunLabels{}, errors.New(apiError.InvalidPayload)
+	}
+	replaceWith, err := NormalizeRunLabel(data.ReplaceWith)
+	if err != nil {
+		return types.RunLabels{}, errors.New(apiError.InvalidPayload)
+	}
+	if _, err := service.runLabelsOf(ctx, data.GetRunLabels); err != nil {
+		return types.RunLabels{}, err
+	}
+	tenantID, jobID := strings.TrimSpace(data.TenantID), strings.TrimSpace(data.StudyServiceJobID)
+	labels, err := service.RunLabelProvider.ReplaceJobLabel(ctx, tenantID, jobID, label, replaceWith, data.UserID, service.runLabelAudit(ctx, tenantID, jobID))
+	if err != nil {
+		return types.RunLabels{}, runLabelError(tenantID, jobID, err)
+	}
+	log.Printf("[Run labels] replaced tenant_id=%s job_id=%s user_id=%s", tenantID, jobID, data.UserID)
+	return viewerRunLabels(labels), nil
+}
+
+// ChooseStudyBestRun makes one completed run the best result of its exam,
+// model and phase, before the automatic rule and until it is undone.
+func (service *InferenceQueryService) ChooseStudyBestRun(ctx context.Context, data types.ChooseBestRun) (types.BestRun, error) {
+	return service.changeBestRun(ctx, data, "chosen", application.RunLabelProviderInterface.ChooseBestRun)
+}
+
+// UndoStudyBestRun gives the result back to the automatic rule: MissingRecord
+// when the run is not the chosen one.
+func (service *InferenceQueryService) UndoStudyBestRun(ctx context.Context, data types.ChooseBestRun) (types.BestRun, error) {
+	return service.changeBestRun(ctx, data, "undone", application.RunLabelProviderInterface.UndoBestRun)
+}
+
+func (service *InferenceQueryService) changeBestRun(
+	ctx context.Context,
+	data types.ChooseBestRun,
+	done string,
+	change func(application.RunLabelProviderInterface, context.Context, string, string, string, types.RunLabelAudit) (types.StudyServiceBestRun, error),
+) (types.BestRun, error) {
+	// The checks of a label: the study, the run and its model.
+	if _, err := service.runLabelsOf(ctx, data.GetRunLabels); err != nil {
+		return types.BestRun{}, err
+	}
+	tenantID, jobID := strings.TrimSpace(data.TenantID), strings.TrimSpace(data.StudyServiceJobID)
+	run, err := change(service.RunLabelProvider, ctx, tenantID, jobID, data.UserID, service.runLabelAudit(ctx, tenantID, jobID))
+	if err != nil {
+		return types.BestRun{}, runLabelError(tenantID, jobID, err)
+	}
+	log.Printf("[Best run] %s tenant_id=%s job_id=%s user_id=%s", done, tenantID, jobID, data.UserID)
+	return types.BestRun{
+		StudyInstanceUID: run.StudyInstanceUID, StudyServiceJobID: run.JobID, ModelName: run.ModelName, Modality: run.Modality,
+		RunPhase: run.RunPhase, ChosenBy: run.ChosenBy, ChosenAt: run.ChosenAt,
+	}, nil
 }
 
 // StudyServiceJobExecutionResolver finds the api-pacs execution that

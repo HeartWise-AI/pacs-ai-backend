@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
+os.environ["OPENCV_FFMPEG_LOGLEVEL"] = "-8"  # quiet: FFmpeg, like OpenCV (setLogLevel below), prints the path of a file it cannot open
 import cv2
 from typing import Sequence
 import numpy as np
 import torch
 from torch.utils.data import Dataset
+
+cv2.setLogLevel(0)  # OpenCV prints the path of a file it cannot open, and the paths of a study hold its UID
 
 ARCADE_ROOT = Path("/media/data1/datasets/DeepCoro_CLIP/arcade/syntax")
 
@@ -46,7 +50,7 @@ def read_arcade(record: dict, res: int = 224):
     from pycocotools import mask as coco_mask
     image = cv2.imread(record["image_path"], cv2.IMREAD_GRAYSCALE)
     if image is None:
-        raise FileNotFoundError(record["image_path"])
+        raise FileNotFoundError("Image of a record not found")  # its path holds study identifiers
     target = np.zeros(image.shape, np.uint8)
     for a in sorted(record["annotations"], key=lambda a: -a["area"]):
         seg = a["segmentation"]
@@ -123,7 +127,7 @@ def load_video_clip(path: str | Path, return_metadata: bool = False, sampling: s
     finally:
         cap.release()
     if not frames:
-        raise ValueError(f"Unreadable video {path}")
+        raise ValueError("Unreadable video")  # its path holds study identifiers
     idx = clip_indices(frames, sampling)
     clip = torch.from_numpy(np.stack(frames)[idx]).float() / 255
     if return_metadata:

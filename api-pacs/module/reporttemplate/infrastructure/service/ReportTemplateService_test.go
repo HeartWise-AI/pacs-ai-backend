@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,12 +30,15 @@ const (
 
 // studyService is study-service as the two routes of cardio-agent #1180 answer.
 type studyService struct {
+	mu       sync.Mutex
 	resolved []map[string]any
 	headers  []http.Header
 	status   int
 	study    string
 	newerRun string
 	answer   string // in place of the whole answer
+	// noModality: the elements of one modality cannot be read.
+	noModality bool
 }
 
 func (stub *studyService) start(t *testing.T) *StudyServiceElements {
@@ -42,14 +46,26 @@ func (stub *studyService) start(t *testing.T) *StudyServiceElements {
 	facts, err := os.ReadFile("../../domain/entity/testdata/three-vessels-left-main.json")
 	require.NoError(t, err)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
 		stub.headers = append(stub.headers, r.Header.Clone())
 		if stub.status != 0 {
 			w.WriteHeader(stub.status)
 			return
 		}
+		if r.URL.Path == "/models/report-elements" && r.URL.Query().Get("modality") == "angiogram" {
+			if stub.noModality {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = io.WriteString(w, `{"schema":"pacs-ai-report-elements/1","models":[
+				{"modelName":"DeepCORO-JEPA","modalities":["angiogram"],"configuredVersion":"2.2.9","origin":"model","elements":[{"id":"deepcoro-jepa.vessel.lad"},{"id":"deepcoro-jepa.dominance"}]}],
+				"concepts":[{"id":"lvef"},{"id":"syntax_band"}],"rules":[{"id":"diseased_vessel_count"}]}`)
+			return
+		}
 		if r.URL.Path == "/models/report-elements" {
 			_, _ = io.WriteString(w, `{"schema":"pacs-ai-report-elements/1","models":[
-				{"modelName":"DeepCORO-JEPA","configuredVersion":"2.2.9","origin":"model","elements":[{"id":"deepcoro-jepa.vessel.lad"},{"id":"deepcoro-jepa.dominance"}]},
+				{"modelName":"DeepCORO-JEPA","modalities":["angiogram"],"configuredVersion":"2.2.9","origin":"model","elements":[{"id":"deepcoro-jepa.vessel.lad"},{"id":"deepcoro-jepa.dominance"}]},
 				{"modelName":"PanEcho","configuredVersion":"1.3.0","origin":"model","elements":[{"id":"panecho.lvef"}]},
 				{"modelName":"echo-sr-measurements","configuredVersion":"1.0.0","origin":"measured","elements":[{"id":"echo-sr.lvef"}]}],
 				"concepts":[{"id":"lvef"},{"id":"syntax_band"}],"rules":[{"id":"diseased_vessel_count"}]}`)
@@ -76,19 +92,40 @@ func (stub *studyService) start(t *testing.T) *StudyServiceElements {
 }
 
 type results struct {
+	// The workspaces the exam and the models were checked for.
+	askedFor  *[]string
 	hidden    bool
 	accessErr error
 	check     func(name, version string) error
+	// The runs that read a part of the exam, and what was asked about.
+	provisional    map[string]bool
+	provisionalErr error
+	provisionalOf  *[]string
+	// The exam is known to have a PCI.
+	pci bool
 }
 
-func (stub results) RequireStudyVisible(context.Context, string, string) error {
+func (stub results) ProvisionalResults(_ context.Context, tenantID, studyInstanceUID string, jobIDs []string) (map[string]bool, bool, error) {
+	if stub.provisionalOf != nil {
+		*stub.provisionalOf = append(append(*stub.provisionalOf, tenantID, studyInstanceUID), jobIDs...)
+	}
+	return stub.provisional, stub.pci, stub.provisionalErr
+}
+
+func (stub results) RequireStudyVisible(_ context.Context, tenantID, _ string) error {
+	if stub.askedFor != nil {
+		*stub.askedFor = append(*stub.askedFor, tenantID)
+	}
 	if stub.hidden {
 		return errors.New(apiError.MissingRecord)
 	}
 	return nil
 }
 
-func (stub results) RecordedModelAccess(_ context.Context, _ string, allow func(string) bool) (func(string, string) error, error) {
+func (stub results) RecordedModelAccess(_ context.Context, tenantID string, allow func(string) bool) (func(string, string) error, error) {
+	if stub.askedFor != nil {
+		*stub.askedFor = append(*stub.askedFor, tenantID)
+	}
 	if stub.check != nil || stub.accessErr != nil {
 		return stub.check, stub.accessErr
 	}
@@ -102,13 +139,20 @@ func (stub results) RecordedModelAccess(_ context.Context, _ string, allow func(
 
 // memory keeps rows; the SQL is tested against PostgreSQL in the repository.
 type memory struct {
+	mu sync.Mutex
+	// The workspace of each read: the SQL of the real repository filters on it.
+	readFor []string
+	// The workspace of each row: a row is read in its own workspace only, as in SQL.
+	tenants  map[string]string
 	rows     map[string]repository.Row
 	expected int
 	audits   int
 }
 
 func (store *memory) audited(ctx context.Context, audit repository.Audit, id string, version int) error {
+	store.mu.Lock()
 	store.audits++
+	store.mu.Unlock()
 	return audit(ctx, nil, id, version)
 }
 func (store *memory) List(_ context.Context, _, userID string) ([]repository.Row, error) {
@@ -120,33 +164,52 @@ func (store *memory) List(_ context.Context, _, userID string) ([]repository.Row
 	}
 	return rows, nil
 }
-func (store *memory) Get(_ context.Context, _, userID, id string) (repository.Row, error) {
+func (store *memory) Get(_ context.Context, tenantID, userID, id string) (repository.Row, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.readFor = append(store.readFor, tenantID)
 	row, ok := store.rows[id]
-	if !ok || (row.OwnerID != userID && !row.Shared) {
+	tenant := store.tenants[id]
+	if tenant == "" {
+		tenant = "t1" // a row a test put in place
+	}
+	if !ok || tenant != tenantID || (row.OwnerID != userID && !row.Shared) {
 		return repository.Row{}, errors.New(apiError.MissingRecord)
 	}
 	return row, nil
 }
-func (store *memory) Create(ctx context.Context, _ string, row repository.Row, audit repository.Audit) (repository.Row, error) {
+func (store *memory) Create(ctx context.Context, tenantID string, row repository.Row, audit repository.Audit) (repository.Row, error) {
 	row.ID, row.Version = storedID, 1
 	if err := store.audited(ctx, audit, row.ID, 1); err != nil {
 		return repository.Row{}, err
 	}
+	store.tenants[row.ID] = tenantID
 	store.rows[row.ID] = row
 	return row, nil
 }
 func (store *memory) Update(ctx context.Context, _ string, row repository.Row, expected int, audit repository.Audit) (repository.Row, error) {
+	store.mu.Lock()
 	store.expected = expected
 	row.Version = expected + 1
+	// A new version does not change who the template is shared with, as in SQL.
+	shared := store.rows[row.ID].Shared
+	store.mu.Unlock()
+	if row.Shared != shared {
+		return repository.Row{}, errors.New(apiError.ReportTemplateChanged)
+	}
 	if err := store.audited(ctx, audit, row.ID, row.Version); err != nil {
 		return repository.Row{}, err
 	}
+	store.mu.Lock()
 	store.rows[row.ID] = row
+	store.mu.Unlock()
 	return row, nil
 }
 func (store *memory) SetShared(ctx context.Context, _ string, row repository.Row, shared bool, audit repository.Audit) (repository.Row, error) {
 	row.Shared = shared
+	store.mu.Lock()
 	store.rows[row.ID] = row
+	store.mu.Unlock()
 	return row, store.audited(ctx, audit, row.ID, row.Version)
 }
 func (store *memory) Delete(ctx context.Context, _, _, id string, audit repository.Audit) error {
@@ -157,13 +220,25 @@ func (store *memory) Versions(context.Context, string, string, string) ([]reposi
 	return nil, nil
 }
 
-type auditLog struct {
-	events []medlog.ReportTemplateEvent
-	err    error
+func (store *memory) LogUse(ctx context.Context, id string, version int, audit repository.Audit) error {
+	return store.audited(ctx, audit, id, version)
 }
 
-func (log *auditLog) LogReportTemplateIn(_ context.Context, _ sqlx.ExecerContext, _ string, event medlog.ReportTemplateEvent, _ time.Time) error {
-	log.events = append(log.events, event)
+type auditLog struct {
+	mu      sync.Mutex
+	events  []medlog.ReportTemplateEvent
+	tenants []string
+	err     error
+}
+
+// A write with a context that has ended fails, as the database's does.
+func (log *auditLog) LogReportTemplateIn(ctx context.Context, _ sqlx.ExecerContext, tenantID string, event medlog.ReportTemplateEvent, _ time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	log.events, log.tenants = append(log.events, event), append(log.tenants, tenantID)
 	return log.err
 }
 
@@ -175,12 +250,19 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) fixture {
-	stub, store, log := &studyService{}, &memory{rows: map[string]repository.Row{}}, &auditLog{}
+	stub, store, log := &studyService{}, &memory{rows: map[string]repository.Row{}, tenants: map[string]string{}}, &auditLog{}
 	return fixture{&ReportTemplateService{Repository: store, Elements: stub.start(t), Results: results{}, Audit: log}, stub, store, log}
 }
 
 func member(user string) Actor {
 	return Actor{TenantID: "t1", UserID: user, CanUse: true, CanShare: true}
+}
+
+// managing is a member who also holds report_templates.manage.
+func managing(user string) Actor {
+	actor := member(user)
+	actor.CanManage = true
+	return actor
 }
 
 func limited(models ...string) Actor {
@@ -247,7 +329,7 @@ func TestModelAccessFailsClosed(t *testing.T) {
 func TestLibraryLeavesOutTheModelsOfOtherRoles(t *testing.T) {
 	fixture := newFixture(t)
 	names := func(actor Actor) (string, map[string]any) {
-		raw, err := fixture.Library(context.Background(), actor, "angiogram")
+		raw, err := fixture.Library(context.Background(), actor, "")
 		require.NoError(t, err)
 		var body map[string]any
 		require.NoError(t, json.Unmarshal(raw, &body))
@@ -334,6 +416,70 @@ func TestElementsMustExistWhenTheyAreAdded(t *testing.T) {
 	require.Equal(t, "non évalué", report.Sections[0].Sentences[0].Text.FR)
 }
 
+// A report open in a viewer while the server was updated holds an answer that .coro no longer offers.
+func TestAReportBegunWithARemovedOptionKeepsItsWords(t *testing.T) {
+	fixture := newFixture(t)
+	for option, want := range map[string]entity.Text{
+		"asa-clopidogrel": {FR: "AAS et clopidogrel", EN: "ASA and clopidogrel"},
+		"asa-ticagrelor":  {FR: "AAS et ticagrélor", EN: "ASA and ticagrelor"},
+	} {
+		report, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, map[string]entity.Answer{
+			"access": {Option: "right-radial"}, "complication": {Option: "none"}, "treatment": {Option: "pci"}, "antiplatelet": {Option: option}})
+		require.NoError(t, err)
+		require.Empty(t, report.Pending, "it is not asked again")
+		require.Equal(t, 1, report.Template.Version)
+		recommendation := report.Sections[len(report.Sections)-1]
+		require.Equal(t, want, recommendation.Sentences[1].Text)
+	}
+	// A new report is not offered it.
+	report, err := fixture.Render(context.Background(), member("u1"), "builtin-coro", study, nil)
+	require.NoError(t, err)
+	require.Equal(t, 2, report.Template.Version)
+	_, err = fixture.Render(context.Background(), member("u1"), "builtin-coro", study, map[string]entity.Answer{"antithrombotic": {Option: "asa-clopidogrel"}})
+	require.Error(t, err)
+}
+
+// The questions of the first .coro were on the screen when the server was updated, and are answered after.
+func TestAReportAskedBeforeTheUpdateIsAnsweredAfter(t *testing.T) {
+	fixture := newFixture(t)
+	render := func(more map[string]entity.Answer) (entity.Report, error) {
+		answers := map[string]entity.Answer{"access": {Option: "right-radial"}, "complication": {Option: "none"}, "treatment": {Option: "cabg"}}
+		for id, answer := range more {
+			answers[id] = answer
+		}
+		return fixture.Render(context.Background(), member("u1"), "builtin-coro", study, answers)
+	}
+	for name, tc := range map[string]struct {
+		answer entity.Answer
+		want   entity.Text
+		state  string
+	}{
+		"an option still offered": {entity.Answer{Option: "asa"}, entity.Text{FR: "AAS seul en attendant", EN: "ASA alone for now"}, entity.SentenceWritten},
+		"unchanged":               {entity.Answer{Option: "unchanged"}, entity.Text{FR: "Traitement antiplaquettaire inchangé", EN: "Antiplatelet treatment unchanged"}, entity.SentenceWritten},
+		"a removed option":        {entity.Answer{Option: "asa-clopidogrel"}, entity.Text{FR: "AAS et clopidogrel", EN: "ASA and clopidogrel"}, entity.SentenceWritten},
+		"own words":               {entity.Answer{Text: "AAS 6 semaines"}, entity.Text{FR: "AAS 6 semaines", EN: "AAS 6 semaines"}, entity.SentenceWritten},
+		"skipped":                 {entity.Answer{Skipped: true}, entity.Text{FR: "non précisé", EN: "not specified"}, entity.SentenceNotSpecified},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report, err := render(map[string]entity.Answer{"antiplatelet": tc.answer})
+			require.NoError(t, err)
+			require.Empty(t, report.Pending)
+			line := report.Sections[len(report.Sections)-1].Sentences[1]
+			require.Equal(t, tc.want, line.Text)
+			require.Equal(t, tc.state, line.State)
+		})
+	}
+	// Left without an answer: the report goes on with the present version and asks its question.
+	report, err := render(nil)
+	require.NoError(t, err)
+	require.Len(t, report.Pending, 1)
+	require.Equal(t, "antithrombotic", report.Pending[0].ID)
+	// Two treatments for one line: neither is chosen for the user.
+	_, err = render(map[string]entity.Answer{"antiplatelet": {Option: "asa"}, "antithrombotic": {Option: "asa-prasugrel-12m"}})
+	var refused *entity.InvalidError
+	require.True(t, errors.As(err, &refused))
+}
+
 func TestABuiltInDotPhraseIsTaken(t *testing.T) {
 	fixture := newFixture(t)
 	_, err := fixture.Create(context.Background(), member("u1"), draft("CORO", "lvef"))
@@ -344,7 +490,7 @@ func TestABuiltInDotPhraseIsTaken(t *testing.T) {
 	require.True(t, errors.As(err, &taken))
 	copied, err := fixture.Duplicate(context.Background(), member("u1"), "builtin-coro", entity.Text{FR: "Ma coro"}, ".macoro")
 	require.NoError(t, err)
-	require.Len(t, copied.Content.Sections, 4)
+	require.Len(t, copied.Content.Sections, 5)
 	require.Equal(t, entity.OriginMine, copied.Origin)
 	require.False(t, copied.Shared)
 }

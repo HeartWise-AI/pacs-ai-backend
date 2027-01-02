@@ -1,6 +1,8 @@
 package http
 
 import (
+	"encoding/json"
+
 	"github.com/go-playground/validator/v10"
 
 	"api-pacs/module/orchestrator/domain/entity"
@@ -22,6 +24,9 @@ type CreateMessageRequest struct {
 	Metadata   map[string]interface{} `json:"metadata,omitempty"`
 	ImageData  string                 `json:"image_data,omitempty"`
 	ImageType  string                 `json:"image_type,omitempty"`
+	// TurnID starts the question as a streamed turn. Read only while chat
+	// streaming is on, and checked then: see docs/chat-streaming.md.
+	TurnID json.RawMessage `json:"turn_id,omitempty"`
 }
 
 // StudyData represents a DICOM study data structure

@@ -159,7 +159,7 @@
             "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it. REPORT_TEMPLATE_LIMIT: data.limit is the most templates a user can have"
           },
           "422": {
-            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason, and word when the reason is name) or REPORT_ELEMENT_UNKNOWN (data: element)"
           },
           "503": {
             "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"
@@ -278,7 +278,7 @@
             "$ref": "#/components/responses/WorklistUnauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/WorklistForbidden"
+            "description": "FORBIDDEN_ACCESS, or REPORT_TEMPLATE_AI_SHARE: only report_templates.manage shares a template that holds an AI field, or changes the AI field of a shared one"
           },
           "404": {
             "description": "Not found, or not readable by the user"
@@ -287,7 +287,7 @@
             "description": "REPORT_DOT_PHRASE_TAKEN, or REPORT_TEMPLATE_CHANGED when another version was saved since"
           },
           "422": {
-            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason, and word when the reason is name) or REPORT_ELEMENT_UNKNOWN (data: element)"
           },
           "503": {
             "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"
@@ -356,7 +356,7 @@
           "report templates"
         ],
         "summary": "Share or unshare a report template",
-        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. The owner shares with report_templates.share and unshares; report_templates.manage unshares anybody's.",
+        "description": "Off unless REPORT_TEMPLATES_ENABLED is true (404). Requires report_templates.use (every account). The tenant and user come from the session. The owner shares with report_templates.share and unshares; report_templates.manage unshares anybody's, and is needed to share a template that holds an AI field.",
         "security": [
           {
             "bearerAuth": []
@@ -415,13 +415,13 @@
             "$ref": "#/components/responses/WorklistUnauthorized"
           },
           "403": {
-            "$ref": "#/components/responses/WorklistForbidden"
+            "description": "FORBIDDEN_ACCESS, or REPORT_TEMPLATE_AI_SHARE: only report_templates.manage shares a template that holds an AI field, or changes the AI field of a shared one"
           },
           "404": {
             "description": "Not found, or not readable by the user"
           },
           "409": {
-            "description": "REPORT_DOT_PHRASE_TAKEN"
+            "description": "REPORT_DOT_PHRASE_TAKEN, or REPORT_TEMPLATE_CHANGED: saved or shared meanwhile"
           },
           "500": {
             "$ref": "#/components/responses/WorklistServerError"
@@ -507,7 +507,7 @@
             "description": "REPORT_DOT_PHRASE_TAKEN: data.usedBy names the template that has the dot phrase when the user may read it. REPORT_TEMPLATE_LIMIT: data.limit is the most templates a user can have"
           },
           "422": {
-            "description": "REPORT_TEMPLATE_INVALID (data: field, reason) or REPORT_ELEMENT_UNKNOWN (data: element)"
+            "description": "REPORT_TEMPLATE_INVALID (data: field, reason, and word when the reason is name) or REPORT_ELEMENT_UNKNOWN (data: element)"
           },
           "503": {
             "description": "REPORT_ELEMENTS_UNAVAILABLE or REPORT_TEMPLATE_AUDIT_UNAVAILABLE; nothing was changed"
@@ -575,6 +575,190 @@
         }
       }
     },
+    "/report-templates/{templateId}/ai-fields/{fieldId}/generate": {
+      "post": {
+        "tags": [
+          "report templates"
+        ],
+        "summary": "Write one AI field of a report template from the results of an exam",
+        "description": "Exists only when REPORT_TEMPLATES_ENABLED and REPORT_TEMPLATE_AI_FIELDS_ENABLED are on. Requires report_templates.use. The request and the inputs come from the stored template; the chat model returns a plan (which statements, about which results, in which order) and code writes every word of the text. writtenBy is rule when no plan of the model could be used. See docs/report-templates.md.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "templateId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fieldId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "studyInstanceUID",
+                  "language",
+                  "basis"
+                ],
+                "properties": {
+                  "studyInstanceUID": {
+                    "type": "string"
+                  },
+                  "language": {
+                    "type": "string",
+                    "enum": [
+                      "fr",
+                      "en"
+                    ]
+                  },
+                  "basis": {
+                    "type": "string",
+                    "description": "aiBasis of the sentence in the rendered report"
+                  },
+                  "answers": {
+                    "type": "object",
+                    "description": "The answers the report was rendered with"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The state of the field",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "field": {
+                          "type": "string"
+                        },
+                        "language": {
+                          "type": "string",
+                          "enum": [
+                            "fr",
+                            "en"
+                          ]
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "written",
+                            "refused",
+                            "missing_inputs",
+                            "out_of_date",
+                            "unavailable",
+                            "limited"
+                          ]
+                        },
+                        "text": {
+                          "type": "string"
+                        },
+                        "writtenBy": {
+                          "type": "string",
+                          "enum": [
+                            "ai",
+                            "rule"
+                          ],
+                          "description": "Set when state is written. rule: code wrote the text from the results"
+                        },
+                        "basis": {
+                          "type": "string"
+                        },
+                        "templateVersion": {
+                          "type": "integer"
+                        },
+                        "notIncluded": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "reason": {
+                          "type": "object",
+                          "properties": {
+                            "fr": {
+                              "type": "string"
+                            },
+                            "en": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "missing": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "sources": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "cautions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "predicted": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body"
+          },
+          "401": {
+            "description": "No session"
+          },
+          "403": {
+            "description": "No report_templates.use"
+          },
+          "404": {
+            "description": "Template, field or exam not visible, or the feature is off"
+          },
+          "422": {
+            "description": "REPORT_TEMPLATE_INVALID: an answer that is not to a question of the template"
+          },
+          "500": {
+            "$ref": "#/components/responses/WorklistServerError"
+          },
+          "503": {
+            "description": "Report elements unavailable"
+          }
+        }
+      }
+    },
     "/report-templates/{templateId}/render": {
       "post": {
         "tags": [
@@ -615,12 +799,21 @@
                   },
                   "answers": {
                     "type": "object",
-                    "description": "By question id. Exactly one of option, text and skipped.",
+                    "description": "By question id. Exactly one of option, options, text and skipped; options is for a question with multiple, and may have a text beside it.",
                     "additionalProperties": {
                       "type": "object",
                       "properties": {
                         "option": {
                           "type": "string"
+                        },
+                        "options": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 12,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string"
+                          }
                         },
                         "text": {
                           "type": "string",
@@ -3974,6 +4167,47 @@
         }
       }
     },
+    "/inference/worklist/headlines": {
+      "post": {
+        "tags": ["inference"],
+        "summary": "Get the main AI result of the studies of one page",
+        "description": "Off unless WORKLIST_HEADLINES_ENABLED is true (404). Read only; POST keeps the study UIDs out of the address. Callable by any authenticated tenant user. Same runs, study visibility and model access as latest-results (diagnostic phase). The sentences are written from the stored results by fixed rules, without a language model. A study the user may not read, or without a completed result, is absent from studies. notRead is empty when everything was read; when something was not (time limit, no free slot, a failed read), it names every study asked for that is not in studies, whatever the reason.",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["studyInstanceUIDs"],
+                "properties": {
+                  "studyInstanceUIDs": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": { "type": "string", "maxLength": 64, "pattern": "^[0-9]+(\\.[0-9]+)*$" }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Main result per study UID",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/WorklistHeadlinesResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
+          "403": { "$ref": "#/components/responses/WorklistForbidden" },
+          "404": { "description": "WORKLIST_HEADLINES_ENABLED is off" },
+          "503": { "$ref": "#/components/responses/WorklistUnavailable" }
+        }
+      }
+    },
     "/inference/worklist/events": {
       "get": {
         "tags": ["inference"],
@@ -5462,7 +5696,7 @@
           "400": { "$ref": "#/components/responses/WorklistBadRequest" },
           "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
           "403": { "$ref": "#/components/responses/WorklistForbidden" },
-          "404": { "description": "MISSING_RECORD (unknown run, execution or job) or REPORT_NOT_AVAILABLE (the model cannot render reports)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "404": { "description": "MISSING_RECORD (unknown run, execution or job) or REPORT_NOT_AVAILABLE (the model cannot render reports, or the execution is of another procedure phase than the diagnostic one: its report is read by its study-service job)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "409": { "$ref": "#/components/responses/ProcessingExecutionResultNotAvailable" },
           "422": { "description": "INFERENCE_EXECUTION_RESULT_INVALID or REPORT_RENDER_REJECTED (the model refused the stored result)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "500": { "$ref": "#/components/responses/WorklistServerError" },
@@ -5563,6 +5797,29 @@
           "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
         }
       },
+      "put": {
+        "tags": ["inference"],
+        "summary": "Replace a label of a model run by another",
+        "description": "Takes label (matched without case) off the run and puts replaceWith on, in one step; who and when are kept for both. Same access as adding a label. A person's label that names a procedure phase (DIAGNOSTIC, PRE-PCI, POST-PCI and their spellings) decides which phase the run's result counts as; the phase recorded at the dispatch is never rewritten.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
+          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "type": "object", "required": ["label", "replaceWith"], "properties": { "label": { "type": "string", "maxLength": 40 }, "replaceWith": { "type": "string", "maxLength": 40 } }, "additionalProperties": false } } }
+        },
+        "responses": {
+          "200": { "description": "The run's labels", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RunLabelsResponse" } } } },
+          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
+          "403": { "$ref": "#/components/responses/WorklistForbidden" },
+          "404": { "description": "MISSING_RECORD: the job is not a run of this study in the tenant, or the run does not carry label; nothing is changed", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "500": { "$ref": "#/components/responses/WorklistServerError" },
+          "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
+        }
+      },
       "delete": {
         "tags": ["inference"],
         "summary": "Remove a label from a model run (PACS-447)",
@@ -5584,6 +5841,47 @@
         }
       }
     },
+    "/inference/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/best-run": {
+      "put": {
+        "tags": ["inference"],
+        "summary": "Choose a model run as the best result",
+        "description": "Makes one completed run the result of its exam, model and procedure phase, before the automatic rule (most eligible videos) and until it is undone; the run chosen before is replaced. A newer run does not take its place: latest-results says it in choice.newerRun. A provisional run stays marked provisional. Needs models.use and access to the run's model, as a label. No body.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
+          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "The chosen run", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BestRunResponse" } } } },
+          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
+          "403": { "$ref": "#/components/responses/WorklistForbidden" },
+          "404": { "description": "MISSING_RECORD: the job is not a run of this study in the tenant", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "409": { "description": "RUN_CANNOT_BE_CHOSEN: the run is not completed, or another run was chosen at the same moment", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "500": { "$ref": "#/components/responses/WorklistServerError" },
+          "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
+        }
+      },
+      "delete": {
+        "tags": ["inference"],
+        "summary": "Undo the choice of a model run",
+        "description": "The automatic rule decides the result again. Who chose, who undid and when are kept. Same access as choosing.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
+          { "name": "studyServiceJobId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "The run, no longer chosen (chosenBy and chosenAt null)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BestRunResponse" } } } },
+          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
+          "403": { "$ref": "#/components/responses/WorklistForbidden" },
+          "404": { "description": "MISSING_RECORD: the job is not a run of this study in the tenant, or it is not the chosen run", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "500": { "$ref": "#/components/responses/WorklistServerError" },
+          "503": { "$ref": "#/components/responses/ProcessingExecutionResultServiceUnavailable" }
+        }
+      }
+    },
     "/inference/worklist/run-labels": {
       "get": {
         "tags": ["inference"],
@@ -5599,11 +5897,36 @@
         }
       }
     },
+    "/inference/worklist/studies/{studyInstanceUID}/models/{modelId}/phase-advice": {
+      "post": {
+        "tags": ["inference"],
+        "summary": "Procedure phases a run on picked series can be declared with",
+        "description": "For the series picker of the viewer. Lists the procedure phases of the model (from study-service POST /jobs/by-study/{uid}/phase-advice) and the phase the stored classification of the exam suggests for the picked series. Read only. The study must be one of the workspace's (or an upload of the caller) and the model running. phases is empty only when study-service says the model has no phases. When study-service cannot answer for this exam, the list it last gave for the model in this workspace is returned without a suggestion; with none known the answer is 503, never an empty list. modelId is the Firestore registration ID; the container ID or the model-info modelId are also accepted when they name one registration.",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
+          { "name": "modelId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ViewerRunPhaseAdviceRequest" } } }
+        },
+        "responses": {
+          "200": { "description": "Phases and suggestion", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ViewerRunPhaseAdviceResponse" } } } },
+          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
+          "403": { "$ref": "#/components/responses/WorklistForbidden" },
+          "404": { "description": "MISSING_RECORD: unknown model, or a study that is not one of the workspace's", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "500": { "$ref": "#/components/responses/WorklistServerError" },
+          "503": { "description": "INFERENCE_MODEL_UNAVAILABLE: the model is not running, or its phases could not be confirmed (study-service failed, does not know the study yet, or predates the route) and no list is known", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } }
+        }
+      }
+    },
     "/inference/worklist/studies/{studyInstanceUID}/models/{modelId}/run": {
       "post": {
         "tags": ["inference"],
         "summary": "Run one model on a study from the viewer",
-        "description": "Creates one VIEWER_REQUEST processing run with a single execution for one model and dispatches it through study-service like a manual reprocess, so it appears in run history and worklist events. Callable by any authenticated tenant user who accepted the current policies (same as interactive predict); reserves one unit of the user's inference quota, refunded if dispatch never starts. Works for studies never ingested by a job: the candidate (and, if the tenant has no ingestion job for the model version, a STOPPED viewer-owned ingestion job) is created. The study must be stored in the local Orthanc. modelId is the Firestore registration ID; the container ID or the model-info modelId are also accepted. seriesInstanceUIDs is accepted but study-service currently selects the series itself.",
+        "description": "Creates one VIEWER_REQUEST processing run with a single execution for one model and dispatches it through study-service like a manual reprocess, so it appears in run history, and in the worklist events when it is a diagnostic run. Callable by any authenticated tenant user who accepted the current policies (same as interactive predict); reserves one unit of the user's inference quota, refunded if dispatch never starts. Works for studies never ingested by a job: the candidate (and, if the tenant has no ingestion job for the model version, a STOPPED viewer-owned ingestion job) is created. The study must be stored in the local Orthanc. modelId is the Firestore registration ID; the container ID or the model-info modelId are also accepted. With seriesInstanceUIDs the run is made on those series. For a model that has procedure phases such a run must name its phase in runPhase: without it the request is refused with 400 PHASE_REQUIRED, whose data.phases lists the phases to choose from (two or more); the client asks the user and sends the request again. Whether a model has phases is study-service's to say; when it cannot, the models of PACS_AI_RUN_PHASE_MODELS (default DeepCORO-JEPA) are refused with 503 PHASES_UNAVAILABLE (nothing to choose from: run without series, or try again) and any other model runs. The rule is off unless PACS_AI_RUN_PHASE_REQUIRED=true: turn it on together with the viewer's phases.enabled. A client must word both refusals itself from the errorCode. runPhase \"all\" is not a phase and is refused. Without seriesInstanceUIDs study-service selects the series and plans the phases itself.",
         "security": [{ "bearerAuth": [] }],
         "parameters": [
           { "name": "studyInstanceUID", "in": "path", "required": true, "schema": { "type": "string", "maxLength": 255 } },
@@ -5615,14 +5938,14 @@
         },
         "responses": {
           "201": { "description": "Viewer run created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ViewerModelRunResponse" } } } },
-          "400": { "$ref": "#/components/responses/WorklistBadRequest" },
+          "400": { "description": "INVALID_PAYLOAD; PHASE_REQUIRED: series were given without runPhase for a model with procedure phases, data.phases lists the two or more phases to choose from", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "401": { "$ref": "#/components/responses/WorklistUnauthorized" },
           "403": { "$ref": "#/components/responses/WorklistForbidden" },
           "404": { "description": "MISSING_RECORD: unknown model for this tenant", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
-          "409": { "description": "RUN_ALREADY_ACTIVE: this model already has a pending, queued or running execution for the study; STUDY_NOT_AVAILABLE_LOCALLY: the study is not stored in the local Orthanc", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
+          "409": { "description": "RUN_ALREADY_ACTIVE: this model already has a pending, queued or running execution of the same procedure phase for the study; STUDY_NOT_AVAILABLE_LOCALLY: the study is not stored in the local Orthanc", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } },
           "429": { "description": "Per-user inference allowance or concurrency limit exceeded", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InferenceQuotaLimitResponse" } } } },
           "500": { "$ref": "#/components/responses/WorklistServerError" },
-          "503": { "description": "INFERENCE_MODEL_UNAVAILABLE or INFERENCE_QUOTA_UNAVAILABLE", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } }
+          "503": { "description": "INFERENCE_MODEL_UNAVAILABLE or INFERENCE_QUOTA_UNAVAILABLE; PHASES_UNAVAILABLE: the model is listed as having procedure phases and they cannot be read (run without series, or try again)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/WorklistErrorResponse" } } } }
         }
       }
     },
@@ -5799,6 +6122,399 @@
         }
       }
     },
+    "/orchestrator/threads/{threadID}/chat": {
+      "post": {
+        "tags": [
+          "orchestrator"
+        ],
+        "summary": "Send a question to a chat thread",
+        "description": "Without turn_id the response is the answer, once it is written. With turn_id, and while CHAT_STREAMING_ENABLED is true, the question becomes a turn: the response comes at once and the answer is followed on GET /orchestrator/threads/{threadID}/stream. Sending the same turn_id again returns the state of the same turn and never asks twice. An older chat service ignores turn_id: the response is then 200 with the answer and no turn_id in data.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "threadID",
+            "in": "path",
+            "required": true,
+            "description": "Thread ID returned by POST /orchestrator/threads.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "message"
+                ],
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "image_data": {
+                    "type": "string"
+                  },
+                  "image_type": {
+                    "type": "string"
+                  },
+                  "turn_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{8,64}$",
+                    "description": "Id made by the client, a new one for each question. A UUID fits. Letter case counts."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The answer (no turn_id), or the state of a turn that was already started"
+          },
+          "202": {
+            "description": "The turn was started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or turn_id"
+          },
+          "401": {
+            "description": "Authentication is required"
+          },
+          "403": {
+            "description": "With turn_id: refused by the chat service; errorCode chat_turn_forbidden"
+          },
+          "404": {
+            "description": "With turn_id: no such conversation for this user and workspace; errorCode chat_turn_not_found"
+          },
+          "409": {
+            "description": "The previous answer in this chat is not finished; errorCode chat_turn_in_progress. With turn_id, data is the chat service's explanation, unchanged: code, message and, for code turn_running, the turn_id that runs (null when that question had none)."
+          },
+          "413": {
+            "description": "Request body too large"
+          },
+          "422": {
+            "description": "With turn_id: refused by the chat service; errorCode chat_turn_invalid"
+          },
+          "428": {
+            "description": "The policies must be accepted first"
+          },
+          "429": {
+            "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
+          },
+          "502": {
+            "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          },
+          "503": {
+            "description": "The session, the policies or the access cannot be verified now, or the client left"
+          }
+        }
+      }
+    },
+    "/orchestrator/threads/{threadID}/turns/{turnID}": {
+      "get": {
+        "tags": [
+          "orchestrator"
+        ],
+        "summary": "Get the state of a chat turn",
+        "description": "Only while CHAT_STREAMING_ENABLED is true; otherwise 404. For a client that lost the event socket.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "threadID",
+            "in": "path",
+            "required": true,
+            "description": "Thread ID returned by POST /orchestrator/threads.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          },
+          {
+            "name": "turnID",
+            "in": "path",
+            "required": true,
+            "description": "The turn_id the client made for the question.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{8,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State of the turn: the chat service's JSON, unchanged, in data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "As 200: the status is the chat service's own",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The thread ID or turn ID is invalid"
+          },
+          "401": {
+            "description": "Authentication is required"
+          },
+          "403": {
+            "description": "Refused by the chat service; errorCode chat_turn_forbidden"
+          },
+          "404": {
+            "description": "No such conversation for this user and workspace (errorCode chat_turn_not_found), or chat streaming is off"
+          },
+          "409": {
+            "description": "Refused in the present state of the conversation; errorCode chat_turn_in_progress; data is the chat service's explanation, unchanged: code, message and, for code turn_running, the turn_id that runs (null when that question had none)"
+          },
+          "422": {
+            "description": "Refused by the chat service; errorCode chat_turn_invalid"
+          },
+          "428": {
+            "description": "The policies must be accepted first"
+          },
+          "429": {
+            "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
+          },
+          "502": {
+            "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          },
+          "503": {
+            "description": "The session, the policies or the access cannot be verified now, or the client left"
+          }
+        }
+      }
+    },
+    "/orchestrator/threads/{threadID}/turns/{turnID}/cancel": {
+      "post": {
+        "tags": [
+          "orchestrator"
+        ],
+        "summary": "Stop a chat turn",
+        "description": "Only while CHAT_STREAMING_ENABLED is true; otherwise 404. Closing the event socket does not stop a turn; this does.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "threadID",
+            "in": "path",
+            "required": true,
+            "description": "Thread ID returned by POST /orchestrator/threads.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          },
+          {
+            "name": "turnID",
+            "in": "path",
+            "required": true,
+            "description": "The turn_id the client made for the question.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{8,64}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State of the turn: the chat service's JSON, unchanged, in data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "As 200: the status is the chat service's own (it answers a stop with 202)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ChatTurnState"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The thread ID or turn ID is invalid"
+          },
+          "401": {
+            "description": "Authentication is required"
+          },
+          "403": {
+            "description": "Refused by the chat service; errorCode chat_turn_forbidden"
+          },
+          "404": {
+            "description": "No such conversation for this user and workspace (errorCode chat_turn_not_found), or chat streaming is off"
+          },
+          "409": {
+            "description": "Refused in the present state of the conversation; errorCode chat_turn_in_progress; data is the chat service's explanation, unchanged: code, message and, for code turn_running, the turn_id that runs (null when that question had none)"
+          },
+          "422": {
+            "description": "Refused by the chat service; errorCode chat_turn_invalid"
+          },
+          "428": {
+            "description": "The policies must be accepted first"
+          },
+          "429": {
+            "description": "Rate limit of the chat service; errorCode chat_rate_limited, with Retry-After when known"
+          },
+          "502": {
+            "description": "The chat service failed or could not be reached; errorCode chat_upstream_error"
+          },
+          "503": {
+            "description": "The session, the policies or the access cannot be verified now, or the client left"
+          }
+        }
+      }
+    },
+    "/orchestrator/threads/{threadID}/stream": {
+      "get": {
+        "tags": [
+          "orchestrator"
+        ],
+        "summary": "Event socket of a chat thread (WebSocket)",
+        "description": "Only while CHAT_STREAMING_ENABLED is true; otherwise 404. First frame from a browser, within 5 s: {\"type\":\"auth\",\"token\":\"<session token>\"}; a client that can send the Authorization header uses that instead. Then {\"type\":\"resume\",\"turn_id\":\"…\",\"after\":<last seq received, 0 for all>}: only then is it checked that the conversation is this user's, and refused with a close code. No other field is accepted, and letter case counts. One socket follows one turn: the chat service answers the first resume and closes with 1000 when the turn has ended. Client frames are at most 4 KiB, server frames at most 2 MiB. Close codes: 1000 the turn has ended, 4400 bad message, 4401 not signed in or the session ended or was revoked, 4403 not allowed or policies to accept, 4404 no such conversation or turn, 4409 the case session has ended, 4429 too many connections or rate limit, 1009 server frame too large, 1012 reconnect and resume. HTTP refusals below come before the upgrade; those about the session need the header.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ],
+        "parameters": [
+          {
+            "name": "threadID",
+            "in": "path",
+            "required": true,
+            "description": "Thread ID returned by POST /orchestrator/threads.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,128}$"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Upgraded to a WebSocket"
+          },
+          "400": {
+            "description": "The thread ID is invalid"
+          },
+          "401": {
+            "description": "The session in the header is not valid"
+          },
+          "403": {
+            "description": "The Origin is missing or not allowed"
+          },
+          "404": {
+            "description": "Chat streaming is off. A conversation of someone else is refused after the upgrade, with close code 4404"
+          },
+          "426": {
+            "description": "Not a WebSocket request"
+          },
+          "428": {
+            "description": "The policies must be accepted first"
+          },
+          "429": {
+            "description": "Too many open sockets of this user"
+          },
+          "503": {
+            "description": "The server is restarting, has too many sockets waiting for sign-in (in all or from this address), or cannot verify the session now"
+          }
+        }
+      }
+    },
     "/orchestrator/threads/{threadID}/chat/progress": {
       "get": {
         "tags": ["orchestrator"],
@@ -5967,9 +6683,26 @@
                       },
                       "label": {
                         "$ref": "#/components/schemas/ReportText"
+                      },
+                      "exclusive": {
+                        "type": "boolean",
+                        "description": "Chosen alone; only for a question with multiple."
+                      },
+                      "sentence": {
+                        "$ref": "#/components/schemas/ReportText"
                       }
                     }
                   }
+                },
+                "multiple": {
+                  "type": "boolean",
+                  "description": "Several options may be chosen."
+                },
+                "before": {
+                  "$ref": "#/components/schemas/ReportText"
+                },
+                "ifSkipped": {
+                  "$ref": "#/components/schemas/ReportText"
                 },
                 "onlyIf": {
                   "$ref": "#/components/schemas/ReportCondition"
@@ -6329,6 +7062,29 @@
           }
         }
       },
+      "ChatTurnState": {
+        "type": "object",
+        "description": "Fields of the chat service, passed through; status is running, done, error or unknown.",
+        "properties": {
+          "turn_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$"
+          },
+          "status": {
+            "type": "string"
+          },
+          "last_seq": {
+            "type": "integer"
+          },
+          "user_message_id": {
+            "type": "string"
+          },
+          "message_id": {
+            "type": "string",
+            "description": "Id of the stored answer, known from the start."
+          }
+        }
+      },
       "ChatActivityStep": {
         "type": "object",
         "required": ["id", "key", "kind", "label", "status", "started_at"],
@@ -6562,6 +7318,7 @@
           "modelName": { "type": "string" },
           "modelVersion": { "type": "string", "nullable": true },
           "modality": { "type": "string", "nullable": true },
+          "runPhase": { "type": "string", "description": "Procedure phase of an execution of another phase than the diagnostic one (a viewer run whose phase the user declared, e.g. post_pci). Absent for a diagnostic execution. Such runs are left out of the run history, AI Predictions, the returned-report count and the exports." },
           "status": {
             "type": "string",
             "enum": ["pending", "queued", "running", "completed", "failed", "skipped", "cancelled"]
@@ -6713,6 +7470,42 @@
             "type": "boolean",
             "description": "Set on listed runs only: true for the run reported as the result."
           },
+          "selectedBy": {
+            "type": "string",
+            "enum": ["person", "rule"],
+            "description": "Optional. What made the run the model's result: a person's choice or the automatic rule. Omitted on listed runs that are not the result."
+          },
+          "choice": {
+            "type": "object",
+            "description": "Optional. The person's choice, when selectedBy is person.",
+            "properties": {
+              "chosenBy": { "type": "string", "nullable": true },
+              "chosenAt": { "type": "string", "nullable": true },
+              "newerRun": {
+                "type": "object",
+                "nullable": true,
+                "description": "A completed run made after the chosen one; the choice stays.",
+                "properties": { "jobId": { "type": "string" }, "completedAt": { "type": "string", "nullable": true } }
+              }
+            }
+          },
+          "labelConflict": {
+            "type": "boolean",
+            "description": "Optional. true when people's labels on the run name both phases: the phase recorded at the dispatch then counts."
+          },
+          "runPhase": {
+            "type": "string",
+            "description": "With ?phases=all, and on every run of another phase answered to ?label= naming that phase (POST-PCI); absent otherwise, the run then counts as diagnostic. The procedure phase the result counts as: a person's label wins over the recorded one."
+          },
+          "storedRunPhase": {
+            "type": "string",
+            "description": "Sent with runPhase. The phase recorded at the dispatch."
+          },
+          "phaseSource": {
+            "type": "string",
+            "enum": ["run", "label"],
+            "description": "Sent with runPhase. What decided it."
+          },
           "labels": {
             "type": "array",
             "items": { "type": "string" },
@@ -6746,6 +7539,27 @@
               "modelName": { "type": "string" },
               "modality": { "type": "string" },
               "labels": { "type": "array", "items": { "$ref": "#/components/schemas/RunLabel" } }
+            }
+          }
+        }
+      },
+      "BestRunResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "message": { "type": "string" },
+          "data": {
+            "type": "object",
+            "required": ["studyInstanceUID", "studyServiceJobId", "modelName", "modality", "runPhase", "chosenBy", "chosenAt"],
+            "properties": {
+              "studyInstanceUID": { "type": "string" },
+              "studyServiceJobId": { "type": "string" },
+              "modelName": { "type": "string" },
+              "modality": { "type": "string" },
+              "runPhase": { "type": "string" },
+              "chosenBy": { "type": "string", "nullable": true },
+              "chosenAt": { "type": "string", "nullable": true }
             }
           }
         }
@@ -6837,7 +7651,45 @@
         "additionalProperties": false,
         "properties": {
           "seriesInstanceUIDs": { "type": "array", "maxItems": 1000, "items": { "type": "string", "maxLength": 64 } },
+          "modality": { "type": "string", "description": "DICOM modality, required only for models supporting several modalities" },
+          "runPhase": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "Procedure phase the user declared for the picked series (for example post_pci). Only with seriesInstanceUIDs; absent, study-service decides as before. Whether the model has that phase is checked by study-service." }
+        }
+      },
+      "ViewerRunPhaseAdviceRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["seriesInstanceUIDs"],
+        "properties": {
+          "seriesInstanceUIDs": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "type": "string", "maxLength": 64 } },
           "modality": { "type": "string", "description": "DICOM modality, required only for models supporting several modalities" }
+        }
+      },
+      "ViewerRunPhaseAdviceResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "message": { "type": "string" },
+          "data": {
+            "type": "object",
+            "required": ["phases", "suggestedPhase"],
+            "properties": {
+              "phases": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["phase"],
+                  "properties": {
+                    "phase": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+                    "label": { "type": "object", "properties": { "fr": { "type": "string" }, "en": { "type": "string" } } },
+                    "warning": { "type": "string", "description": "study-service's warning code for a run of this phase, e.g. model_not_validated_after_stenting; absent without one" }
+                  }
+                }
+              },
+              "suggestedPhase": { "type": "string", "nullable": true, "description": "One of phases, or null when the exam gives no suggestion" },
+              "reason": { "type": "string", "description": "Why: after_pci_on_treated_side, before_and_after_pci, before_pci, untreated_side_only, no_pci_seen, unknown_order, no_classification, no_phase_registry, video_selection_off (an empty list that is not remembered)" }
+            }
+          }
         }
       },
       "ViewerModelRunResponse": {
@@ -6939,6 +7791,7 @@
           "runId": { "type": "string" },
           "executionId": { "type": "string" },
           "studyInstanceUID": { "type": "string" },
+          "runPhase": { "type": "string", "description": "Procedure phase of a result of another phase than the diagnostic one (stored at dispatch, else the one study-service says for a run reclassified later; unknown when the job contradicts itself). Absent for a diagnostic result. Such a report is never stored back to the PACS." },
           "modelName": { "type": "string" },
           "modelVersion": { "type": "string", "nullable": true },
           "status": { "type": "string", "enum": ["completed"] },
@@ -6980,6 +7833,71 @@
             }
           }
         ]
+      },
+      "WorklistHeadlineText": {
+        "type": "object",
+        "required": ["fr", "en"],
+        "properties": { "fr": { "type": "string" }, "en": { "type": "string" } }
+      },
+      "WorklistHeadline": {
+        "type": "object",
+        "required": ["headline", "level", "provisional", "modelName", "lines"],
+        "properties": {
+          "headline": {
+            "allOf": [{ "$ref": "#/components/schemas/WorklistHeadlineText" }],
+            "nullable": true,
+            "description": "Null when nothing certain can be said; never a normal result then. The headline of an echocardiogram without a finding is its LVEF alone, of level none, the measured one before the estimate. Two LVEF values 10 points or more apart, or on two sides of 50 %, are both in the headline."
+          },
+          "level": { "type": "string", "enum": ["abnormal", "normal", "none"] },
+          "provisional": {
+            "type": "boolean",
+            "description": "A result of the study was made on a part of the exam. Such a result has no sentence."
+          },
+          "modelName": { "type": "string", "description": "The model of the headline; empty without one. When the headline gives several LVEF values, the one a report takes: measured, PanEcho, EchoAlign, CathEF-CLIP." },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["topic", "text", "level", "modelName", "modelVersion", "runId", "executionId"],
+              "properties": {
+                "topic": { "$ref": "#/components/schemas/WorklistHeadlineText" },
+                "text": { "$ref": "#/components/schemas/WorklistHeadlineText" },
+                "level": {
+                  "type": "string",
+                  "enum": ["abnormal", "normal", "none"],
+                  "description": "none: nothing flagged, which does not exclude it, or a value without a call."
+                },
+                "modelName": { "type": "string" },
+                "modelVersion": { "type": "string" },
+                "runId": { "type": "string", "description": "Empty for a run api-pacs did not start." },
+                "executionId": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "WorklistHeadlinesResponse": {
+        "type": "object",
+        "required": ["success", "message", "data"],
+        "properties": {
+          "success": { "type": "boolean", "enum": [true] },
+          "message": { "type": "string" },
+          "data": {
+            "type": "object",
+            "required": ["studies", "notRead"],
+            "properties": {
+              "studies": {
+                "type": "object",
+                "additionalProperties": { "$ref": "#/components/schemas/WorklistHeadline" }
+              },
+              "notRead": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Empty when everything was read. Otherwise every study asked for that is not in studies, in the order asked: not read this time, without a result, unknown or not readable by the user, without telling which."
+              }
+            }
+          }
+        }
       },
       "WorklistStudyStatusResponse": {
         "type": "object",

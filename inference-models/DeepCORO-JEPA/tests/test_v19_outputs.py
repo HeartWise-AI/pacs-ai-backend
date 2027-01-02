@@ -67,10 +67,10 @@ def test_load_thresholds_reads_the_occluded_display_point_and_the_stent_annotati
                                                 weights_sha256=SHA, occluded=True, procedure=False)
 
 
-def test_the_shipped_configuration_uses_the_v19_2_display_point_and_the_v19_stent_threshold():
+def test_the_shipped_configuration_uses_the_v26_display_point_and_the_v26_stent_threshold():
     config = json.loads((ROOT / "models/config.json").read_text(encoding="utf-8"))["Thresholds"]
-    assert config["occluded_operating_point"] == "display_pi_050_epicardial" and config["occluded_segments"] == EPICARDIAL
-    assert config["stent_annotation_threshold"] == 0.0891 and config["lesion_threshold_overrides"] == {"thrombus": 0.4}
+    assert config["occluded_operating_point"] == "display_pi_045_epicardial" and config["occluded_segments"] == EPICARDIAL
+    assert config["stent_annotation_threshold"] == 0.0753 and config["lesion_threshold_overrides"] == {"thrombus": 0.25}
 
 
 def test_occluded_is_shown_100_on_epicardial_segments_only_and_tagged_by_the_cto_flag():

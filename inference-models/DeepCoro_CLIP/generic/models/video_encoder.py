@@ -339,7 +339,7 @@ class VideoEncoder(nn.Module):
                     except Exception as e:
                         # Skip RoPE for this block if error
                         if not hasattr(self_attn, '_rope_error_logged'):
-                            print(f"[RoPE] Error in block: {e}")
+                            print(f"[RoPE] Error in block: {type(e).__name__}")
                             self_attn._rope_error_logged = True
             
             # Compute attention
@@ -432,7 +432,7 @@ class VideoEncoder(nn.Module):
                 print(f"[VideoEncoder] Unexpected keys: {unexpected_keys[:5]}..." if len(unexpected_keys) > 5 else f"Unexpected keys: {unexpected_keys}")
             print(f"[VideoEncoder] ========================================")
         except Exception as e:
-            print(f"[VideoEncoder] Error loading checkpoint: {e}")
+            print(f"[VideoEncoder] Error loading checkpoint: {type(e).__name__}")
             print(f"[VideoEncoder] Continuing with randomly initialized weights")
             print(f"[VideoEncoder] ========================================")
 

@@ -24,12 +24,16 @@ type viewerStudyResultsProvider struct {
 	tenantID string
 	modality string
 	label    string
+	phase    string
+	calls    int
 }
 
-func (provider *viewerStudyResultsProvider) GetLatestStudyResults(_ context.Context, tenantID, _ string, modality, label string) (serviceTypes.StudyServiceLatestResults, bool, error) {
+func (provider *viewerStudyResultsProvider) GetLatestStudyResults(_ context.Context, tenantID, _ string, modality, label, phase string) (serviceTypes.StudyServiceLatestResults, bool, error) {
 	provider.tenantID = tenantID
 	provider.modality = modality
 	provider.label = label
+	provider.phase = phase
+	provider.calls++
 	return provider.results, provider.found, provider.err
 }
 

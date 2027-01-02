@@ -122,7 +122,8 @@ func TestWorklistStatusQueryDoesNotSelectDetailedInferenceResults(t *testing.T) 
 	handler := &processingRunTestHandler{}
 	handler.query = func(query string, _ interface{}, _ interface{}) error {
 		require.NotContains(t, strings.ToLower(query), "result_json")
-		require.NotContains(t, strings.ToLower(query), "study_service_job_id")
+		// Whether an execution was sent is asked (provisionalExecutionSQL); its job is not selected.
+		require.NotContains(t, strings.ReplaceAll(strings.ToLower(query), "part.study_service_job_id is null", ""), "study_service_job_id")
 		return nil
 	}
 

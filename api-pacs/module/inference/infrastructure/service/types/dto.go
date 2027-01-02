@@ -1,12 +1,14 @@
 package types
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"time"
 
 	dockerInferenceTypes "api-pacs/infrastructures/providers/api/dockerinference/types"
 	dockerTypes "api-pacs/infrastructures/providers/sdk/docker/types"
+	apiError "api-pacs/internal/errors"
 	"api-pacs/module/inference/domain/entity"
 )
 
@@ -88,6 +90,25 @@ type CreateStudyProcessingRun struct {
 	RunOrigin string
 }
 
+// NotEnoughSeriesStoredError refuses a run on an exam that is not complete
+// for a model that may run on a partial exam: it says how many wholly
+// stored series the model needs and how many there are.
+type NotEnoughSeriesStoredError struct {
+	Needed int `json:"needed"`
+	Stored int `json:"stored"`
+}
+
+func (*NotEnoughSeriesStoredError) Error() string { return apiError.NotEnoughSeriesStored }
+
+// PartialExamDispatch is the part of POST /ingest/study for a run on an
+// exam that is not complete: the wholly stored series the model may read,
+// and how many of them must show one of the views it takes.
+type PartialExamDispatch struct {
+	SeriesInstanceUIDs   []string `json:"series_instance_uids"`
+	MinimumEligibleViews int      `json:"minimum_eligible_views"`
+	EligibleViews        []string `json:"eligible_views,omitempty"`
+}
+
 type CreateStudyProcessingRunResult struct {
 	Run        entity.InferenceIngestionProcessingRun
 	Executions []entity.InferenceIngestionProcessingJob
@@ -126,6 +147,14 @@ type BuildStudyServiceDispatchRequestInput struct {
 	// SeriesInstanceUIDs is the caller-selected series of a viewer run; empty
 	// lets study-service use every series of the modality.
 	SeriesInstanceUIDs []string
+	// RunPhase is the procedure phase the user declared for those series;
+	// empty lets study-service decide.
+	RunPhase string
+	// PartialExam: the run is on an exam that is not complete.
+	PartialExam *PartialExamDispatch
+	// ExamCoverage is what the execution was given before it is sent; nil
+	// while runs on a partial exam are off.
+	ExamCoverage *entity.ExamCoverage
 }
 
 type DispatchStudyRequest struct {
@@ -146,6 +175,14 @@ type DispatchStudyRequest struct {
 	// SeriesInstanceUIDs restricts the job to these series. It is omitted for
 	// automatic and study-wide manual dispatches.
 	SeriesInstanceUIDs []string `json:"series_instance_uids,omitempty"`
+	// The phase the user declared for the picked series; not sent when empty.
+	DeclaredRunPhase
+	// PartialExam is sent for a run on an exam that is not complete.
+	PartialExam *PartialExamDispatch `json:"partial_exam,omitempty"`
+	// ExamCoverage says what the run is sent of its exam; study-service
+	// keeps it on the job and in the stored result. Sent with every run
+	// while runs on a partial exam are enabled, never otherwise.
+	ExamCoverage *entity.ExamCoverageWire `json:"exam_coverage,omitempty"`
 }
 
 type DispatchStudyResponse struct {
@@ -154,7 +191,10 @@ type DispatchStudyResponse struct {
 	ProcessingRunID       *string `json:"processing_run_id"`
 	ProcessingExecutionID *string `json:"processing_execution_id"`
 	RerunOf               *string `json:"rerun_of"`
-	StatusCode            int     `json:"-"`
+	// ExamCoverage is the coverage of the job that answers; absent from a
+	// study-service that does not know it.
+	ExamCoverage *entity.ExamCoverageWire `json:"exam_coverage"`
+	StatusCode   int                      `json:"-"`
 }
 
 type StudyServiceJob struct {
@@ -179,6 +219,72 @@ type StudyServiceJob struct {
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback; null on other jobs
 	// and from a study-service that does not send it.
 	RetryOfJobID *string `json:"retry_of_job_id"`
+
+	// ExamCoverage is the coverage study-service keeps on the job, as it
+	// was sent with the dispatch; absent when the job has none.
+	ExamCoverage *entity.ExamCoverageWire `json:"exam_coverage"`
+
+	// RunPhase is the job's procedure phase and PhasePlan the plan it ran
+	// with (GET /jobs/{id} run_phase, phase_plan); absent from a
+	// study-service that predates phases. RunPhase is the phase recorded at
+	// the dispatch: what matches or records an execution reads it.
+	RunPhase  string          `json:"run_phase,omitempty"`
+	PhasePlan json.RawMessage `json:"phase_plan,omitempty"`
+	// EffectiveRunPhase is the phase the result counts as, and PhaseSource
+	// what decided it: "run" (RunPhase) or "label" (a person's label, which
+	// wins). What shows or judges a result reads them with Phase.
+	EffectiveRunPhase string `json:"effective_run_phase,omitempty"`
+	PhaseSource       string `json:"phase_source,omitempty"`
+}
+
+// Phase is the procedure phase the job's result counts as: the one a person
+// labelled it with, else its own (RunPhaseOf).
+func (job StudyServiceJob) Phase() (phase string, consistent bool) {
+	if phase := labelledPhase(job.PhaseSource, job.EffectiveRunPhase); phase != "" {
+		return phase, true
+	}
+	return RunPhaseOf(job.RunPhase, job.PhasePlan)
+}
+
+// labelledPhase is the phase a person's label gives a run, "" when none does.
+func labelledPhase(phaseSource, phase string) string {
+	if strings.TrimSpace(phaseSource) != PhaseSourceLabel {
+		return ""
+	}
+	return strings.TrimSpace(phase)
+}
+
+// Diagnostic reports whether the job is a diagnostic run for certain: its
+// phase is the diagnostic one and its plan names no other.
+func (job StudyServiceJob) Diagnostic() bool {
+	phase, consistent := job.Phase()
+	return consistent && phase == DefaultRunPhase
+}
+
+// RunPhaseOf is the procedure phase of a study-service run: its run phase,
+// else the phase its plan names, else the diagnostic one (a study-service that
+// predates procedure phases). consistent is false when the run and its plan
+// name different phases.
+func RunPhaseOf(runPhase string, phasePlan json.RawMessage) (phase string, consistent bool) {
+	phase, planned := strings.TrimSpace(runPhase), PhasePlanPhase(phasePlan)
+	switch {
+	case phase == "" && planned == "":
+		return DefaultRunPhase, true
+	case phase == "":
+		return planned, true
+	}
+	return phase, planned == "" || planned == phase
+}
+
+// PhasePlanPhase is the "phase" a phase plan object names, "" when none.
+func PhasePlanPhase(raw json.RawMessage) string {
+	var plan struct {
+		Phase *string `json:"phase"`
+	}
+	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '{' || json.Unmarshal(trimmed, &plan) != nil || plan.Phase == nil {
+		return ""
+	}
+	return strings.TrimSpace(*plan.Phase)
 }
 
 // StudyServiceJobResult is used only by the user-triggered result lookup so
@@ -192,7 +298,8 @@ type StudyServiceJobResult struct {
 }
 
 // StudyServiceLatestResult is one latest completed study-service job per
-// (model, modality) from GET /jobs/by-study/{uid}/latest-results. Modality uses
+// (model, modality), and per phase when every phase is asked for, from
+// GET /jobs/by-study/{uid}/latest-results. Modality uses
 // study-service values (for example "angiogram"), as dispatch does.
 type StudyServiceLatestResult struct {
 	JobID                 string          `json:"jobId"`
@@ -223,9 +330,47 @@ type StudyServiceLatestResult struct {
 	Best bool `json:"best,omitempty"`
 	// Labels of the run (PACS-447); absent from an older study-service.
 	Labels []string `json:"labels,omitempty"`
+	// RunPhase is the run's procedure phase and PhasePlan the plan it ran
+	// with; both absent from a study-service that predates procedure phases.
+	// RunPhase is the one the run counts as: a person's label wins
+	// (PhaseSource "label") over StoredRunPhase, the one of its dispatch.
+	RunPhase       string          `json:"runPhase,omitempty"`
+	StoredRunPhase string          `json:"storedRunPhase,omitempty"`
+	PhaseSource    string          `json:"phaseSource,omitempty"`
+	PhasePlan      json.RawMessage `json:"phasePlan,omitempty"`
+	// LabelConflict: people's labels on the run name both phases; its own
+	// phase then counts.
+	LabelConflict *bool `json:"labelConflict,omitempty"`
+	// SelectedBy says what made the run the model's result: "person" or
+	// "rule"; nil on the other runs. Choice is the person's choice.
+	SelectedBy *string    `json:"selectedBy,omitempty"`
+	Choice     *RunChoice `json:"choice,omitempty"`
 
 	// RetryOfJobID: see HandleStudyServiceProcessingCallback.
 	RetryOfJobID *string `json:"retryOfJobId"`
+
+	// ExamCoverage is the coverage study-service keeps on the job (under
+	// either spelling of the key); absent when the job has none.
+	ExamCoverage      *entity.ExamCoverageWire `json:"examCoverage,omitempty"`
+	ExamCoverageSnake *entity.ExamCoverageWire `json:"exam_coverage,omitempty"`
+}
+
+// LabelledPhase is the phase a person's label gives the run, "" when none does.
+func (result StudyServiceLatestResult) LabelledPhase() string {
+	return labelledPhase(result.PhaseSource, result.RunPhase)
+}
+
+// ChosenByPerson tells whether a person chose the run as the result.
+func (result StudyServiceLatestResult) ChosenByPerson() bool {
+	return result.SelectedBy != nil && *result.SelectedBy == SelectedByPerson
+}
+
+// SaidExamCoverage is the coverage study-service says of the result.
+func (result StudyServiceLatestResult) SaidExamCoverage() *entity.ExamCoverageWire {
+	if result.ExamCoverage != nil {
+		return result.ExamCoverage
+	}
+	return result.ExamCoverageSnake
 }
 
 // StudyServiceLatestResults is the study-service latest-results envelope.
@@ -290,6 +435,10 @@ type HandleStudyServiceProcessingCallback struct {
 	// JobCreatedAt is known when the job was read from study-service; an event
 	// carries it only as the time of its first one (queued).
 	JobCreatedAt *time.Time
+
+	// RunPhase is the procedure phase the callback names; empty from a
+	// study-service that does not say it.
+	RunPhase string
 }
 
 type HandleStudyServiceProcessingCallbackResult struct {
@@ -330,6 +479,9 @@ type WorklistNotification struct {
 	ExecutionID string                                       `json:"executionId,omitempty"`
 	ModelName   string                                       `json:"modelName,omitempty"`
 	Status      entity.InferenceIngestionProcessingJobStatus `json:"status,omitempty"`
+	// ExamCoverage: what the result the row shows was made on; one that
+	// does not say "whole" is provisional. Absent as on the REST status.
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
 	// Audience is server-only routing metadata. It travels between gateway
 	// instances inside the Redis envelope and is never serialised to browsers.
 	Audience WorklistNotificationAudience `json:"-"`
@@ -399,6 +551,10 @@ type GetInferenceAvailableModelResult struct {
 	State string
 	// Power is the model's power state, one of the five entity.ModelPowers.
 	Power entity.ModelPower
+	// Retired is set only when retired models are asked for: the model is there
+	// for its stored results and takes no run. ReplacedBy is the model to use.
+	Retired    bool
+	ReplacedBy string
 }
 
 type GetInferenceIngestionCandidates struct {

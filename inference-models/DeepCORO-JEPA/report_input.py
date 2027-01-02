@@ -21,7 +21,8 @@ display and the significant flag) and `p_severe_calibrated` (a probability).
 2.2.4 adds, optional: `final_reading` (rules fr1, only with the 2.2.3 states); it must equal the reading
 final_reading.py builds from the checked segments, side check and dominance.
 2.2.11 (rules fr7) adds `display_severity` to each displayed segment and `final_reading.physiology`, checked in the same way; the
-`display_state` of the left main is severe from 45% under these rules.
+`display_state` of the left main is severe from 45% under these rules. 2.2.12 (rules fr8) and 2.2.14 (fr9)
+have the same fields.
 """
 from __future__ import annotations
 
@@ -110,7 +111,7 @@ def _segments(segs, cuts: dict, model_version: str | None = None, anchor: bool =
     for g, v in segs.items():
         p = f"predictions.segments.{g}"
         if g not in SEGMENT_NAMES:
-            _fail(p, "unknown segment")
+            _fail("predictions.segments", "unknown segment")
         _dict(v, p)
         _num(v.get("stenosis_pct"), f"{p}.stenosis_pct", 0.0, 100.0)
         _prob(v.get("prob_significant"), f"{p}.prob_significant")
@@ -199,7 +200,7 @@ def _physiology(ph) -> None:
         _text(ph.get("region_label"), f"{p}.region_label", 64)
         for g, x in _dict(ph.get("region_segments", {}), f"{p}.region_segments").items():
             if g not in ("prox_lad", "mid_lad"):
-                _fail(f"{p}.region_segments.{g}", "unknown segment")
+                _fail(f"{p}.region_segments", "unknown segment")
             _dict(x, f"{p}.region_segments.{g}")
     if "assessed" in ph and _bool(ph["assessed"], f"{p}.assessed") is False:
         _text(ph.get("not_assessed_reason"), f"{p}.not_assessed_reason", 64)
@@ -211,7 +212,7 @@ def _lesion_thresholds(cuts) -> None:
     _text(cuts.get("operating_point"), f"{p}.operating_point", 64)
     for k in set(cuts) - {"operating_point"}:
         if k not in LESION_NAMES:
-            _fail(f"{p}.{k}", "unknown lesion")
+            _fail(p, "unknown lesion")
         _prob(cuts[k], f"{p}.{k}")
 
 
@@ -262,7 +263,7 @@ def _study_lesions(study) -> None:
     _dict(study, p)
     for k in study:
         if k not in {f"study_{name}_prob" for name in LESION_NAMES}:
-            _fail(f"{p}.{k}", "unknown key")
+            _fail(p, "unknown key")
         _prob(study[k], f"{p}.{k}")
 
 

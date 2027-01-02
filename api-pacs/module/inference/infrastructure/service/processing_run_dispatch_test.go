@@ -119,6 +119,8 @@ func (api *guardedDispatchDockerInferenceAPI) GetModelInfo(_ context.Context, co
 func configureReadyInferenceContainer(service *InferenceCommandService) {
 	service.DockerSDKInterface = &guardedDispatchDockerSDK{}
 	service.DockerInferenceAPIInterface = &guardedDispatchDockerInferenceAPI{}
+	// The model has no fact about partial exams (partial_exam.go).
+	service.ModelFacts = func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) { return nil, nil }
 }
 
 func TestEnsureInferenceContainerReadyStartsStoppedContainerAndWaitsForReadiness(t *testing.T) {
@@ -214,6 +216,8 @@ func (dispatcher *guardedProcessingDispatcher) BuildDispatchStudyRequest(_ conte
 		Modality:              "US",
 		ModelName:             data.IngestionJob.ModelName,
 		SeriesInstanceUIDs:    data.SeriesInstanceUIDs,
+		DeclaredRunPhase:      serviceTypes.DeclaredRunPhase{RunPhase: data.RunPhase},
+		PartialExam:           data.PartialExam,
 	}, nil
 }
 
@@ -986,6 +990,7 @@ func TestSkippedDispatchRefundsQuotaOnlyWhenNothingWasDispatched(t *testing.T) {
 				entity.InferenceIngestionCandidate{ID: "candidate-1", TenantID: "tenant-a"},
 				entity.InferenceIngestionJob{ModelName: "model-one"},
 				serviceTypes.DispatchStudyRequest{ProcessingRunID: &processingRunID, Modality: "angiogram"},
+				entity.InferenceIngestionProcessingJobSkipReasonNoUsableDICOM,
 				noSeriesForModalitySkipMessage("angiogram"),
 			)
 
@@ -1062,4 +1067,31 @@ func TestDispatchSucceedsOnceStudyServiceIsBackAfterNetworkErrors(t *testing.T) 
 	require.Equal(t, 5, dispatcher.dispatchCalls)
 	require.Len(t, runRepository.transitions, 1, "the execution is not failed while study-service restarts")
 	require.Equal(t, entity.InferenceIngestionProcessingJobStatusQueued, runRepository.transitions[0].Status)
+}
+
+// Fifth review, blocker 2 (3). An execution that was cancelled between its
+// claim and its sending is not sent; that is no error, and no sending: the
+// claim is given back, never completed as if the model had been started.
+func TestAnExecutionCancelledBeforeItIsSentIsNotCountedAsSent(t *testing.T) {
+	processingRunID := "run-1"
+	runRepository := &processingRunCallbackRunRepository{
+		selectedExecution: entity.InferenceIngestionProcessingJob{
+			ID: "execution-1", ProcessingRunID: &processingRunID, Status: entity.InferenceIngestionProcessingJobStatusCancelled,
+		},
+	}
+	dispatcher := &guardedProcessingDispatcher{}
+	service := &InferenceCommandService{
+		InferenceCommandRepositoryInterface:       &guardedDispatchCommandRepository{},
+		InferenceProcessingRunRepositoryInterface: runRepository,
+		ProcessingDispatcherInterface:             dispatcher,
+	}
+	configureReadyInferenceContainer(service)
+	job := entity.InferenceIngestionJob{ID: "ingestion-1", ContainerID: "container-1", ModelName: "model-one"}
+	candidate := entity.InferenceIngestionCandidate{ID: "candidate-1", TenantID: "tenant-a"}
+
+	sent, err := service.runStudyServiceDispatch(job, candidate, processingRunID, "request-1", "", "")
+
+	require.NoError(t, err)
+	require.False(t, sent, "nothing was sent")
+	require.Zero(t, dispatcher.dispatchCalls)
 }

@@ -4,7 +4,12 @@
   "domainName": "Cardiology",
   "stage": "ai_inference",
   "modality": "Angiogram",
-  "version": "1.2.1",
+  "version": "1.2.4",
+  "deprecated": {
+    "since": "2026-12-30",
+    "replacedBy": "DeepCORO-JEPA",
+    "reason": "Replaced by DeepCORO-JEPA; stored DeepCoro_CLIP_generic results remain readable."
+  },
   "provenance": {
     "sourceRepository": "HeartWise-AI/pacs-ai-backend",
     "sourceRevision": null,

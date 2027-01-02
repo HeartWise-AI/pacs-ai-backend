@@ -280,6 +280,10 @@ type StudyServiceProcessingCallbackRequest struct {
 	// RetryOfJobID is the skipped study-service job this one runs again; only
 	// jobs study-service started by itself carry it.
 	RetryOfJobID *string `json:"retry_of_job_id" validate:"omitempty,max=50"`
+
+	// RunPhase is the procedure phase of the job, from a study-service that
+	// says it. It is compared with the phase stored at dispatch, never stored.
+	RunPhase *string `json:"run_phase" validate:"omitempty,max=64"`
 }
 
 type GetContainerInfoResponse struct {
@@ -337,6 +341,11 @@ type GetInferenceAvailableModelResponse struct {
 	// Power: "sleeping", "waking", "running", "idle_stopping" or "unavailable";
 	// only with includeSleeping=true.
 	Power entity.ModelPower `json:"power,omitempty"`
+	// Retired: only with includeRetired=true, for a model of RETIRED_MODELS:
+	// its stored results can be read, nothing can be run. ReplacedBy names the
+	// model to use instead.
+	Retired    bool   `json:"retired,omitempty"`
+	ReplacedBy string `json:"replacedBy,omitempty"`
 }
 
 type GetInferenceIngestionJobResponse struct {

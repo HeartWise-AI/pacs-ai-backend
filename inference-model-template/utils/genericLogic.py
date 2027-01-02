@@ -1,8 +1,10 @@
-import json
 import os
+import json
+
 from typing import Any
 
 from utils.http_utils import HTTPResponse, PredictRequest
+from utils.private_log import error_kind
 
 
 class BasePredictionService:
@@ -37,7 +39,7 @@ class BasePredictionService:
                 }
 
         except Exception as e:
-            print(f"Error loading model_info.json: {str(e)}")
+            print(f"Error loading model_info.json: {error_kind(e)}")
             # Fallback to basic supported modes if loading fails
             cls.supported_output_modes = ["HTML", "JSON"]
             cls.model_info = {
@@ -70,7 +72,7 @@ class BasePredictionService:
 
         # Dynamic validation based on model_info.json
         if output_mode not in supported_modes:
-            return False, self._handle_unsupported_output(output_mode, supported_modes)
+            return False, self._handle_unsupported_output(supported_modes)
 
         if not self.__class__.is_initialized:
             return False, self._handle_uninitialized_models()
@@ -78,12 +80,9 @@ class BasePredictionService:
         # Dynamically construct handler method name and call it
         handler_method_name = f"_handle_{output_mode.lower()}_output"
 
-        try:
-            handler = getattr(self, handler_method_name)
-            result = await handler(request)
-            return True, result
-        except AttributeError:
-            # Handler method doesn't exist
+        handler = getattr(self, handler_method_name, None)
+        if handler is None:
+            print(f"No handler for {output_mode} output")
             return False, HTTPResponse(
                 status=501,
                 success=False,
@@ -96,6 +95,9 @@ class BasePredictionService:
                     "modelInfo": self.__class__.get_model_info(),
                 },
             ).to_response()
+
+        try:
+            return True, await handler(request)
         except NotImplementedError:
             return False, HTTPResponse(
                 status=501,
@@ -109,10 +111,11 @@ class BasePredictionService:
                 },
             ).to_response()
         except Exception as e:
+            print(f"Error processing {output_mode} output: {error_kind(e)}")
             return False, HTTPResponse(
                 status=500,
                 success=False,
-                message=f"Error processing {output_mode} output: {str(e)}",
+                message=f"Error processing {output_mode} output: {type(e).__name__}",
                 error_code="PROCESSING_ERROR",
                 data={"requestedMode": output_mode, "modelInfo": self.__class__.get_model_info()},
             ).to_response()
@@ -163,15 +166,16 @@ class BasePredictionService:
 
             return outputs
         except Exception as e:
-            print(f"Error during inference: {str(e)}")
+            print(f"Error during inference: {error_kind(e)}")
             raise
 
-    def _handle_unsupported_output(self):
+    def _handle_unsupported_output(self, supported_modes: list[str]):
         return HTTPResponse(
             status=400,
             success=False,
             message="Unsupported output mode",
             error_code="UNSUPPORTED_OUTPUT_MODE",
+            data={"supportedModes": supported_modes, "modelInfo": self.__class__.get_model_info()},
         ).to_response()
 
     def _handle_uninitialized_models(self):

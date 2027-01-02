@@ -69,6 +69,10 @@ type ListPredictionExams struct {
 	// cohorts); an empty list then matches nothing.
 	RestrictToStudies bool
 	StudyInstanceUIDs []string
+	// LeaveOutProvisional leaves out the exams whose only results were made on
+	// a part of the exam (research cohorts and the JSON Lines export): they
+	// are read again once the exam is complete.
+	LeaveOutProvisional bool
 	// PrivateFrom leaves out the exams whose results the user may not read
 	// (another user's private upload). Nil leaves out none (uploads.view_all).
 	PrivateFrom *ResultsViewer
@@ -124,6 +128,8 @@ type PredictionExecutionRow struct {
 	// EarlierRuns counts the older executions of the same model on the exam;
 	// it is filled by the latest-per-model query only.
 	EarlierRuns int `db:"earlier_runs"`
+	// ExamCoverage is what the execution was sent of its exam.
+	ExamCoverage *entity.ExamCoverage `db:"exam_coverage"`
 }
 
 // ListPredictionExecutions selects executions of a set of exams.

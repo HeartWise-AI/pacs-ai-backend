@@ -22,6 +22,20 @@
       }
     },
     {
+      "key": "examCoverage",
+      "writer": "cardio-agent study-service/src/services/study_inference_pipeline.py (what the run was sent of its exam; api-pacs PARTIAL_EXAM_ENABLED)",
+      "models": ["*"],
+      "apiPacs": "removed",
+      "schemaPrefix": "pacs-ai-exam-coverage-",
+      "example": {
+        "schema": "pacs-ai-exam-coverage-v1",
+        "kind": "partial",
+        "seriesRead": 4,
+        "seriesAnnounced": 6,
+        "reason": "early"
+      }
+    },
+    {
       "key": "diagnosticSelection",
       "writer": "cardio-agent study-service/src/services/diagnostic_coronary.py",
       "models": ["DeepCORO-JEPA"],
@@ -38,6 +52,11 @@
     }
   ],
   "filterCases": [
+    {"name": "exam coverage removed", "stored": {"predictions": {}, "examCoverage": {"schema": "pacs-ai-exam-coverage-v1", "kind": "partial", "seriesRead": 4}}, "sent": {"predictions": {}}},
+    {"name": "exam coverage and summary removed", "stored": {"predictions": {}, "qc": {"schema": "pacs-ai-input-qc-v1"}, "examCoverage": {"schema": "pacs-ai-exam-coverage-v1", "kind": "whole"}}, "sent": {"predictions": {}}},
+    {"name": "the model's own examCoverage kept", "stored": {"predictions": {}, "examCoverage": {"series": 3}}, "sent": {"predictions": {}, "examCoverage": {"series": 3}}},
+    {"name": "exam coverage with the schema of the summary kept", "stored": {"predictions": {}, "examCoverage": {"schema": "pacs-ai-input-qc-v1"}}, "sent": {"predictions": {}, "examCoverage": {"schema": "pacs-ai-input-qc-v1"}}},
+    {"name": "nested exam coverage kept", "stored": {"predictions": {}, "diagnosticSelection": {"examCoverage": {"schema": "pacs-ai-exam-coverage-v1"}}}, "sent": {"predictions": {}, "diagnosticSelection": {"examCoverage": {"schema": "pacs-ai-exam-coverage-v1"}}}},
     {"name": "summary removed", "stored": {"predictions": {"n": 1.5}, "qc": {"schema": "pacs-ai-input-qc-v1"}}, "sent": {"predictions": {"n": 1.5}}},
     {"name": "later schema version removed", "stored": {"predictions": {}, "qc": {"schema": "pacs-ai-input-qc-v2"}}, "sent": {"predictions": {}}},
     {"name": "no summary", "stored": {"predictions": {}}, "sent": {"predictions": {}}},

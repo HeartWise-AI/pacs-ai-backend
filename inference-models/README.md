@@ -42,6 +42,78 @@ Labels are free text, 1–40 characters. A model image released before this key 
 `DIAGNOSTIC` for angiogram models and no label otherwise, so the key takes effect only once the image
 is rebuilt and released (`scripts/verify-model.py` checks the key).
 
+`input_requirements.partial_exam` says when the model may start on an exam that is still arriving
+(owner's decision, 2026-12-29). api-pacs reads it:
+
+```json
+"input_requirements": {
+  "partial_exam": {
+    "minimum_series": 4,
+    "eligible_views": ["Left Coronary", "Right Coronary"],
+    "timeout_seconds": 300,
+    "minimum_series_after_timeout": 1
+  }
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `minimum_series` | whole number, 1 to 50, required | The smallest number of fully stored eligible series with which the model may run before the whole exam has arrived. A series counts once all its images are stored. For an angiogram a series is one filmed run; for an echocardiogram, one clip. |
+| `eligible_views` | list of view labels, optional | The views that count towards the minimum. Absent: any series of the model's input modality counts. |
+| `timeout_seconds` | whole number, 60 to 3600, optional | How long to wait for `minimum_series` before the smaller number below is enough. Given with `minimum_series_after_timeout` or not at all. |
+| `minimum_series_after_timeout` | whole number, 1 to `minimum_series` - 1, optional | The number of eligible series that is enough after the wait. Given with `timeout_seconds` or not at all. |
+
+- **What starts it:** the rule starts a run by itself only with `PARTIAL_EXAM_AUTOMATIC_RUNS=true` in
+  api-pacs. With `PARTIAL_EXAM_ENABLED=true` alone it applies to a run a clinician asks for.
+- **Absent `partial_exam`:** the model waits for the whole exam. This is the default, and the right
+  choice for a model whose answer is only meaningful on the complete exam (an echo report) or that
+  reads a single image, an ECG, a structured report or the results of other models. A clinician may
+  still run it on the stored videos of an angiogram that is growing.
+- **View labels** are those of the two view classifiers, read from their class mappings, and all the
+  labels of one model come from one classifier. Angiogram
+  (`DeepCoro_CLIP/procedure_view_classifier/models/class_mapping.json`, `main_structure`):
+  `Left Coronary`, `Right Coronary`, `Other`, `Graft`, `Catheter`, `Femoral`, `LV`, `TAVR`, `Aorta`,
+  `Radial`, `TEE probe`, `Pigtail`. Echocardiogram (`ECHO-PRIME/view_classifier/models/class_mapping.json`):
+  `A4C`, `A2C`, `PLAX`, `PSAX` and the 16 other labels of that file. Spelling and capitals count.
+- **Who may declare it:** only a model that is safe on a subset of the exam. The block decides when
+  the platform starts the model; it does not filter what the model is sent. So the wrong series must
+  be kept away by the model's own code (CathEF classifies its runs and keeps the left coronary ones)
+  or by `qc.requiredViews` enforced by the study-service input QC (CathEF-CLIP has no filter of its
+  own and must always be started through that QC). And the model must never report a side or a
+  structure that was not filmed yet as normal. A model that scores both coronary arteries without
+  checking that both were filmed needs the whole exam.
+- **Refused by `scripts/verify-model.py`:** `0`, a negative number, `2.0`, `"2"`, `true`, a number out
+  of range, an unknown key under `input_requirements` or `partial_exam`, `null`, an unknown or
+  repeated view label, an empty `eligible_views`, `timeout_seconds` without
+  `minimum_series_after_timeout` or the reverse, a `minimum_series_after_timeout` that is not below
+  `minimum_series`, and `input_requirements` without `partial_exam`. At the top level of the facts
+  only a two-letter language code, `automaticRunLabels`, `qc` and `input_requirements` are accepted:
+  `inputRequirements`, `input_requirement`, a top-level `partial_exam` or `min_series` are errors. A
+  misspelled key would otherwise mean "the whole exam" without anyone noticing.
+- **Compared with the model:** `eligible_views` are labels of the classifier of the model's modality
+  (`supportedDicomModalities`: XA angiogram, US echocardiogram). When the facts have
+  `qc.requiredViews`, `eligible_views` is given and among them. `minimum_series` is not above
+  `dicomUploadMax` or `qc.maxSeries`, and neither it nor `minimum_series_after_timeout` is below
+  `dicomUploadMin`.
+- **What it is not:** it does not change which series the model reads, how many it reads at most
+  (`dicomUploadMax`, `qc.maxSeries`) or which views it accepts (`qc.requiredViews`). It only says when
+  the model may start.
+- **Values today:** CathEF (1.6.4) and CathEF-CLIP (1.0.8): 2 left coronary series; both read left
+  coronary views only (CathEF by its own filter, CathEF-CLIP through the input QC). DeepCORO-JEPA gets
+  4 left or right coronary series, or 1 after 300 seconds, with its 2.3.1 release; it marks a side
+  with no run "not imaged" only when the request labels every run it reads
+  (`additionalMetadata.coronaryViews`), so its early start needs those labels. Every other model has no `partial_exam` and waits for the whole exam.
+  DeepCoro_CLIP generic, DeepCORO-SYNTAX and DeepCORO-SCAD wait on purpose: none checks the coronary
+  side, so an early start on one side would report the unfilmed side as normal or give a SYNTAX
+  rule-out. They would need a per-side minimum in this contract and a model that masks the unfilmed
+  side.
+- api-pacs reads the block in its exam completeness gate, which ships separately. Until it is live
+  the block changes nothing.
+- The facts are part of the image: a value takes effect once the image is rebuilt and released under
+  a new patch version. `verify-model.py source` validates the block; the `image` and `container` modes
+  check that the container serves the block of its source (`runtime-input-requirements`), and
+  `scripts/release-model.py` refuses to publish an image that does not.
+
 **`data/model_info.json`** — `modelId/modelName/modality`, upload bounds, `supportedOutputModes`, feedback
 questionnaires, **`supportedAdditionalMetadata`**, and immutable model provenance when the artifact has
 been pinned. See the [model provenance contract](../docs/model-provenance-contract.md); omit provenance for
@@ -92,6 +164,32 @@ build time. During development, pass the token only as a BuildKit secret:
 docker build --secret id=hf_token,src=./hf_token.txt -t heartwisehub/<model>:<v> .
 ```
 Keep `hf_token.txt` gitignored. Gated repos return 401 anonymously.
+
+## Deprecated models
+
+A model that another one replaced keeps its folder, so that stored results stay readable, and says so in
+`data/model_info.json`:
+
+```json
+"deprecated": {"since": "2026-12-29", "replacedBy": "CathEF-CLIP", "reason": "..."}
+```
+
+`since` is a date (YYYY-MM-DD), `replacedBy` the `modelName` of another model of this repository that is not itself
+deprecated, `reason` one plain sentence ("Replaced by X; ..."), without a claim that the two models give the same numbers.
+Leave the key out for a current model: `null` is an error, not "current", and so is a misspelled key. One
+validation, `scripts/model_deprecation.py`, is used by every tool below, with and without `--allow-deprecated`. `scripts/verify-model.py source` validates
+the entry and reports it in the `manifest` check. `scripts/release-model.py` and `scripts/deploy-model.sh` refuse the
+model unless `--allow-deprecated` is given (for a security rebuild of a model that a site still runs; the entry is
+validated either way), `deploy-model.sh --all` skips a validly deprecated model and fails on an invalid entry, and the "Publish inference model image" workflow refuses it
+always, catalog recovery included. A container built from the folder serves the entry in `/inference/model-info`;
+api-pacs and study-service read that payload as plain JSON and ignore keys they do not know. Add a banner at the
+top of the model's README.
+
+| Deprecated | Since | Use instead |
+|---|---|---|
+| CathEF (`CATH-EF`) | 2026-12-29 | CathEF-CLIP |
+| CardioSyntax (`DeepCoro_CLIP/cardio_syntax`) | 2026-12-30 | DeepCORO-SYNTAX |
+| DeepCoro_CLIP_generic (`DeepCoro_CLIP/generic`) | 2026-12-30 | DeepCORO-JEPA |
 
 ## Before you ship a model image
 
@@ -182,6 +280,10 @@ script was killed. The older image is pulled by digest, so a local image under t
 
 An image built outside the release script (a site overlay) has no such check and must not carry the block. api-pacs and
 the model's `utils/resource_config.py` must know the key: see [Deploying a model on a site](../docs/deploying-on-a-site.md).
+
+**The text reads like a clinician wrote it.** Every sentence the model shows (final reading, report, legend, hover text) follows
+[No AI slop in model outputs](../.claude/skills/no-ai-slop-models/SKILL.md): a finding is location, severity word and value, with
+no "flagged by the model, to verify" beside it, and at most one caution per report. A wording-only change is still a release.
 
 To install the image on a site, follow [Deploying a model on a site](../docs/deploying-on-a-site.md).
 

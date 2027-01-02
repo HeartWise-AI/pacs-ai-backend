@@ -218,6 +218,11 @@ class MultiLayerStudyModel(IntegratedStudyModel):
         self._pending = None
         self._study_active = False
 
+    def enable_mask_decoder_views(self):
+        """Second mask decoder with the same structure: weights the full views; mask_decoder keeps the crops."""
+        self.mask_decoder_views = MultiLayerTokenMaskDecoder(self.enc.embed_dim, self.mask_decoder.width, self.block_indices).to(self.q.device)
+        return self.mask_decoder_views
+
     def encode_features(self, frames):
         return encoder_spatial_pyramid(self.enc, normalize_clip(frames), self.block_indices)
 
@@ -235,6 +240,8 @@ class MultiLayerStudyModel(IntegratedStudyModel):
         if pyramid is None or pyramid.final is not tokens:
             raise RuntimeError("Dense decoding must consume features from the immediately preceding shared encoder call")
         grid = (frames.shape[1]//TUBELET, frames.shape[-2]//PATCH, frames.shape[-1]//PATCH)
+        if self.mask_decoder_views is not None:  # read by forward_study through decode_views
+            self._view_logits = self.mask_decoder_views(tokens, frames, grid, intermediate=pyramid.intermediate)
         if getattr(self, "decoder_checkpointing", False) and self.training and tokens.requires_grad:
             # Same values and gradients; the decoder's activations are recomputed in the backward pass instead of
             # being held while the crop pass runs (the decoder has no dropout or batch statistics).
@@ -253,8 +260,33 @@ class MultiLayerStudyModel(IntegratedStudyModel):
             return result
         finally:
             self._capture_next = False
-            self._pending = None
+            self._pending = self._view_logits = None
             self._study_active = False
+
+
+def reduce_inference_memory(model: MultiLayerStudyModel, clips_per_block: int = 16) -> MultiLayerStudyModel:
+    """Lower peak GPU memory of a served model (inference only, never for training). Weights file and passes unchanged.
+
+    - The encoder's Linear and Conv weights are stored in bfloat16, the type autocast converts them to at every call:
+      same outputs, no second copy. Norms and embeddings stay in float32.
+    - Each encoder block runs ``clips_per_block`` clips at a time. Every clip still goes once through every block of the
+      same encoder call. Outputs were bit-identical on the GPU; splitting the mask decoders was not, so they stay whole.
+    """
+    if clips_per_block < 1:
+        raise ValueError("clips_per_block must be positive")
+    if model.training or getattr(model, "_inference_memory_reduced", False):
+        raise RuntimeError("reduce_inference_memory needs a model in eval mode and can be applied once")
+    for module in model.enc.modules():
+        if type(module) in (nn.Linear, nn.Conv2d, nn.Conv3d):
+            module.to(torch.bfloat16)
+    for block in model.enc.blocks:
+        def grouped(x, mask=None, *args, _inner=block.forward, **kwargs):
+            if mask is not None or len(x) <= clips_per_block:
+                return _inner(x, mask, *args, **kwargs)
+            return torch.cat([_inner(part, None, *args, **kwargs) for part in x.split(clips_per_block)])
+        block.forward = grouped
+    model._inference_memory_reduced = True
+    return model
 
 
 def upgrade_v1_bundle(checkpoint: str | Path, device="cpu", train_blocks=0,
@@ -287,6 +319,8 @@ def multilayer_model_from_payload(payload, device="cpu", train_blocks=0, upgrade
         model.enable_lesion_pooler()
     if any(k.startswith("dominance_head.") for k in payload["state_dict"]):
         model.enable_dominance_head()
+    if any(k.startswith("mask_decoder_views.") for k in payload["state_dict"]):  # merged model: second mask decoder
+        model.enable_mask_decoder_views()
     if "not_imaged" in payload["state_dict"]:  # v18 A: a side-gated checkpoint keeps its gating
         model.enable_side_gating()
     if any(k.startswith("cto_collateral.") for k in payload["state_dict"]):

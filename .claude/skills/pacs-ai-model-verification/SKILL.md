@@ -53,6 +53,17 @@ python3 -m unittest scripts.tests.test_report_chain
 
 It passes what predict writes through the keys study-service adds and the api-pacs filter into the model's own report code, without a language and with `?language=en` and `fr`. A failure means stored results of this model show "The report could not be rendered". Fix the model or the filter; do not remove the key from `inference-models/tests/report_chain/platform_result_keys.json`.
 
+For a PR that adds or changes `input_requirements.partial_exam`, the verifier checks the form of the block and that it agrees with `data/model_info.json` and `qc` (views of the model's modality and among `qc.requiredViews`, minimum between `dicomUploadMin` and the most series the model reads). It cannot tell whether the model is safe on a subset. The block only decides when the platform starts the model; it does not filter what the model is sent. Answer these by reading `logic.py`, the facts and the report code, and write the answers in the review:
+
+- [ ] **Who keeps the wrong series away?** One of three, and say which. (a) The model: `logic.py` classifies or filters its series itself (CathEF: it keeps left coronary runs only). (b) The platform: the model has no filter, `qc.requiredViews` is set, `eligible_views` is among it (the verifier checks this), and the study-service input QC enforces it before the model is called (CathEF-CLIP). Then the review states that the model must only be started through that input QC, on the early path too, and the README says so. (c) Neither: fail, unless the model handles any series safely by itself.
+- [ ] **What is said about what was not filmed?** Run on the minimum only, or read the code path: every side or structure with no series is left out or marked "not imaged", never normal, 0 % or a rule-out. A model that reads one territory only (CathEF, CathEF-CLIP: LVEF from left coronary runs) says nothing about the rest and passes. A model that scores several territories passes only if it masks the missing one, and the review states the condition under which it does. DeepCORO-JEPA masks a side only when `additionalMetadata.coronaryViews` labels every run it reads and no other view is among them; without the labels `side_check.available` is false and the unfilmed side is reported like a filmed one, so its block is acceptable only with those labels guaranteed on the early path.
+- [ ] Are `eligible_views` exactly the views the model uses, so that a series that counts is a series it reads?
+- [ ] For a model that masks or omits a territory, or that branches on how complete the exam is: is there a test in its folder that runs it on such a subset and reads the report? (Not asked of a single-territory model whose code path is the same on 2 series and on the whole exam.)
+
+A model that fails the first two keeps no block and waits for the whole exam (DeepCoro_CLIP generic, DeepCORO-SYNTAX and DeepCORO-SCAD today: none checks the coronary side). Until the api-pacs exam completeness gate is live, the block changes nothing on a site and an early start cannot be observed.
+
+For a PR that adds or changes text a clinician reads, also go through the review checklist of `../no-ai-slop-models/SKILL.md`. The verifier does not read wording.
+
 ## Image verification
 
 Require an immutable digest. Do not accept `latest` or another mutable tag as release identity.
@@ -63,7 +74,7 @@ python3 scripts/verify-model.py image inference-models/<ModelName> \
   --json model-verification-evidence.json
 ```
 
-Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. On that container it also runs the three checks of `container` mode below. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
+Image verification pulls the artifact, checks its OCI labels and packaged checkpoint hash, and starts a temporary container to compare `/inference/model-info` with the source manifest. On that container it also runs the checks of `container` mode below. Private registry access may require user approval and credentials. Never expose credentials in commands, logs, or evidence.
 
 When the manifest declares `provenance.sameOutputsAs`, a `same-outputs` check pulls that earlier release too and requires identical network code, packages and model files and exactly equal JSON results (`inference-models/README.md`, "A release that changes only the report"). It runs both images on the CPU and can take many minutes. In `container` mode this check is a `SKIP`.
 
@@ -77,6 +88,7 @@ python3 scripts/verify-model.py container inference-models/<ModelName> --url htt
 - `runtime-identity`: the model ID, name, version and all provenance fields equal the catalog entry (an entry of `GET /api/v1/inference/model/<id>/versions`), or the manifest with the given source revision. Without either argument it fails for a model with provenance.
 - `runtime-provenance`: `SKIP` for a model with `releaseChannel: "local"`, which declares none (a released model without provenance fails): only its name and version were compared, so check the image ID by hand.
 - `runtime-resources`: the idle timeout and GPU resources are declared and equal the manifest.
+- `runtime-input-requirements`: `/inference/model-facts` serves the `input_requirements` of the model's source (`partial_exam`: the eligible series with which the model may start on an exam that is still arriving). A container that lost the block waits for the whole exam; one that gained or changed it starts on other series than released. Both fail, and so does a served `null`. `scripts/release-model.py` runs the same comparison before it publishes an image.
 - `report-chain`: the report endpoint renders the model's example bare and with the platform's keys through the api filter, to the same HTML. `SKIP` when the model neither declares nor serves a report; one without the other fails.
 
 Use an up-to-date checkout, also for an older image: the source (manifest, report example) is read at the revision the image was built from, so that commit must be in the clone. An older source without a report example gives `report-chain: SKIP ... NOT CHECKED`; open a report in the viewer. The requests load no weights.

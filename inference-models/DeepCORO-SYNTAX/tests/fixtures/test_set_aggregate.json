@@ -1,0 +1,133 @@
+{
+ "about": "Merged held-out test set, counts and sums over groups of studies. No row is a study.",
+ "cohorts": {
+  "cardiosyntax": {
+   "studiesByReferenceAndResult": {
+    "reference0": {
+     "under23": 193,
+     "from23To32": 0,
+     "from33": 0
+    },
+    "reference1To22": {
+     "under23": 117,
+     "from23To32": 19,
+     "from33": 5
+    },
+    "reference23To32": {
+     "under23": 3,
+     "from23To32": 7,
+     "from33": 9
+    },
+    "reference33OrMore": {
+     "under23": 0,
+     "from23To32": 3,
+     "from33": 13
+    }
+   },
+   "sumOfAbsoluteErrors": {
+    "modelSum": 1179.0,
+    "shownScore": 1410.5
+   },
+   "sumOfErrorsByReference": {
+    "reference0": {
+     "modelSum": 198.9,
+     "shownScore": 282.2
+    },
+    "reference1To22": {
+     "modelSum": -126.8,
+     "shownScore": 283.7
+    },
+    "reference23To32": {
+     "modelSum": -88.5,
+     "shownScore": 29.5
+    },
+    "reference33OrMore": {
+     "modelSum": -165.1,
+     "shownScore": -59.1
+    }
+   },
+   "sumOfErrorsByResult": {
+    "under23": {
+     "modelSum": -137.3,
+     "shownScore": 206.5
+    },
+    "from23To32": {
+     "modelSum": 6.0,
+     "shownScore": 201.3
+    },
+    "from33": {
+     "modelSum": -50.2,
+     "shownScore": 128.5
+    }
+   },
+   "resultsUnderHalfAPoint": {
+    "results": 131,
+    "referenceAbove0": 15
+   }
+  },
+  "mhi": {
+   "studiesByReferenceAndResult": {
+    "reference0": {
+     "under23": 25,
+     "from23To32": 0,
+     "from33": 0
+    },
+    "reference1To22": {
+     "under23": 59,
+     "from23To32": 23,
+     "from33": 2
+    },
+    "reference23To32": {
+     "under23": 3,
+     "from23To32": 6,
+     "from33": 3
+    },
+    "reference33OrMore": {
+     "under23": 0,
+     "from23To32": 1,
+     "from33": 5
+    }
+   },
+   "sumOfAbsoluteErrors": {
+    "modelSum": 574.6,
+    "shownScore": 705.5
+   },
+   "sumOfErrorsByReference": {
+    "reference0": {
+     "modelSum": 12.0,
+     "shownScore": 17.0
+    },
+    "reference1To22": {
+     "modelSum": -2.3,
+     "shownScore": 378.5
+    },
+    "reference23To32": {
+     "modelSum": -70.4,
+     "shownScore": 2.3
+    },
+    "reference33OrMore": {
+     "modelSum": -70.1,
+     "shownScore": -30.1
+    }
+   },
+   "sumOfErrorsByResult": {
+    "under23": {
+     "modelSum": -177.2,
+     "shownScore": 52.3
+    },
+    "from23To32": {
+     "modelSum": 60.3,
+     "shownScore": 262.9
+    },
+    "from33": {
+     "modelSum": -13.9,
+     "shownScore": 52.5
+    }
+   },
+   "resultsUnderHalfAPoint": {
+    "results": 15,
+    "referenceAbove0": 1
+   }
+  }
+ }
+}

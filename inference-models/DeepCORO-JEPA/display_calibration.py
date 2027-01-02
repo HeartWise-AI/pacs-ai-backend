@@ -3,9 +3,10 @@
 The regression head is pulled toward the mean: true 0% segments are often estimated at 5-10% and true >= 70% lesions
 at 35-50%. The report therefore shows a rescaled value. The mapping belongs to one model version:
 
-- data/stenosis_display.json is the mapping of the served model (v19);
-- data/stenosis_display_v15.json and data/stenosis_display_v13.json are the mappings of models v15 and v13, kept so
-  that /inference/render-report can draw a result stored by containers 2.0.0 / 2.1.0 (v15) and 1.1.0 to 1.4.1 (v13).
+- data/stenosis_display.json is the mapping of the served model (v26, containers 2.3.0 and 2.3.1);
+- data/stenosis_display_v19.json, _v15.json and _v13.json are the mappings of models v19, v15 and v13, kept so that
+  /inference/render-report can draw a result stored by containers 2.2.x (v19), 2.0.0 / 2.1.0 (v15) and 1.1.0 to 1.4.1
+  (v13). The severe display thresholds and the chance calibration are kept per model version in the same way.
   A mapping is never applied to another model version.
 
 For one mapping:
@@ -53,10 +54,10 @@ from pathlib import Path
 from coronary_report import category
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
-SEVERE_CHANCE_PATH = DATA_DIR / "severe_chance_calibration.json"  # possible state (2.2.3), served model only
+SEVERE_CHANCE_PATHS = (DATA_DIR / "severe_chance_calibration.json", DATA_DIR / "severe_chance_calibration_v19.json")  # possible state (2.2.3), one per model
 DISPLAY_STATES = ("severe", "possible", "not_flagged")
 CALIBRATION_PATH = DATA_DIR / "stenosis_display.json"  # the served model
-STORED_RESULT_PATHS = (DATA_DIR / "stenosis_display_v15.json", DATA_DIR / "stenosis_display_v13.json")  # earlier models, for stored results only
+STORED_RESULT_PATHS = (DATA_DIR / "stenosis_display_v19.json", DATA_DIR / "stenosis_display_v15.json", DATA_DIR / "stenosis_display_v13.json")  # earlier models, for stored results only
 LEGACY_MODEL_VERSION = "v13"  # a result without `model_version` was stored by 1.1.0 to 1.4.1, which served v13
 ROUNDINGS = ("nearest", "down")
 
@@ -222,10 +223,9 @@ def display_pct(v: dict, model_version: str | None = None, segment: str | None =
     return min(max(a + int(round((top - a) * s)), mapped), top)
 
 
-@lru_cache(maxsize=1)
-def _chance_table() -> dict:
-    table = json.loads(SEVERE_CHANCE_PATH.read_text(encoding="utf-8"))
-    name = SEVERE_CHANCE_PATH.name
+def _load_chance(path: Path) -> dict:
+    table = json.loads(path.read_text(encoding="utf-8"))
+    name = path.name
     if table.get("model_version") not in calibrations() or "anchor" not in calibrations()[table["model_version"]]:
         raise ValueError(f"{name}: model_version must be a model with a cal2 anchor rule")
     if not isinstance(table.get("version"), str) or not table["version"]:
@@ -239,19 +239,34 @@ def _chance_table() -> dict:
     return table
 
 
+@lru_cache(maxsize=1)
+def _chance_tables() -> dict:
+    """The severe chance calibrations, by model version."""
+    tables = {}
+    for path in SEVERE_CHANCE_PATHS:
+        table = _load_chance(path)
+        if table["model_version"] in tables:
+            raise ValueError(f"{path.name}: a second severe chance calibration for model {table['model_version']}")
+        tables[table["model_version"]] = table
+    return tables
+
+
+def _chance_table(model_version: str | None = None) -> dict | None:
+    return _chance_tables().get(calibration(model_version)["model_version"])
+
+
 def chance_version(model_version: str | None = None) -> str | None:
     """Version of the severe chance calibration of `model_version` (None: the served model), None without one."""
-    table = _chance_table()
-    return table["version"] if table["model_version"] == calibration(model_version)["model_version"] else None
+    table = _chance_table(model_version)
+    return table["version"] if table else None
 
 
 def p_severe_calibrated(v: dict, segment: str, model_version: str | None = None) -> float | None:
     """Chance that the report stenosis is >= A (70%, left main 50%) at this segment's prob_significant (centred
     isotonic calibration, piecewise linear between the knots, constant outside), 4 decimals. None for a segment or
     model without a calibration."""
-    if chance_version(model_version) is None:
-        return None
-    seg = _chance_table()["segments"].get(segment)
+    table = _chance_table(model_version)
+    seg = table["segments"].get(segment) if table else None
     if seg is None:
         return None
     xs, ys = seg["knots"]["prob_significant"], seg["knots"]["p_severe"]

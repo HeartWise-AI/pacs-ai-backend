@@ -129,9 +129,56 @@ class ReleaseModelTests(unittest.TestCase):
         dockerfile, uses_secret = RELEASE.validate_dockerfile_contract(DEEPCORO_SYNTAX_PATH)
 
         self.assertEqual("DeepCORO-SYNTAX", metadata.model_name)
-        self.assertEqual("6.0.7", metadata.version)
+        self.assertEqual("6.2.0", metadata.version)
         self.assertEqual(DEEPCORO_SYNTAX_PATH / "Dockerfile", dockerfile)
         self.assertTrue(uses_secret)
+
+    def test_deepcoro_syntax_states_the_figures_of_its_test_set(self):
+        """Every figure of the test set in models/class_mapping.json, derived from the committed counts and sums over groups
+        of studies. The report, the model facts and the README are tied to that block by the tests of the model."""
+        mapping = json.loads((DEEPCORO_SYNTAX_PATH / "models" / "class_mapping.json").read_text(encoding="utf-8"))
+        stated = mapping["syntax_category"]["screening_left_plus_right"]["testSet"]
+        groups = json.loads((DEEPCORO_SYNTAX_PATH / "tests" / "fixtures" / "test_set_aggregate.json").read_text(encoding="utf-8"))["cohorts"]
+        self.assertEqual({"cardiosyntax", "mhi"}, set(groups))
+        self.assertEqual(set(groups), set(stated["cohorts"]))
+        for cohort in groups:
+            self.assert_figures(stated["cohorts"][cohort], [groups[cohort]], cohort)
+        self.assert_figures(stated, list(groups.values()), "both cohorts")
+        zero = stated["resultsUnderHalfAPoint"]
+        for name in ("results", "referenceAbove0"):
+            self.assertEqual(sum(group["resultsUnderHalfAPoint"][name] for group in groups.values()), zero[name])
+
+    def assert_figures(self, stated, groups, where):
+        references = ("reference0", "reference1To22", "reference23To32", "reference33OrMore")
+        results = ("under23", "from23To32", "from33")
+
+        def count(some_references, some_results):
+            return sum(group["studiesByReferenceAndResult"][a][b] for group in groups for a in some_references for b in some_results)
+
+        def close(total, among, figure, decimals, name, terms=1):
+            # within half a unit of the last decimal, and the rounding (to 0.1) of each sum added
+            self.assertAlmostEqual(total / among, figure, delta=0.5 * 10 ** -decimals + 0.051 * len(groups) * terms / among, msg=f"{where}: {name}")
+
+        studies = count(references, results)
+        self.assertEqual(studies, stated["studies"], where)
+        for cut, sick, called in (("intermediate_or_higher", references[2:], results[1:]), ("high", references[3:], results[2:])):
+            well, clear = (tuple(x for x in names if x not in some) for names, some in ((references, sick), (results, called)))
+            self.assertEqual({
+                "sensitivity": [count(sick, called), count(sick, results)], "specificity": [count(well, clear), count(well, results)],
+                "npv": [count(well, clear), count(references, clear)], "ppv": [count(sick, called), count(references, called)],
+            }, stated[cut], f"{where}: {cut}")
+        self.assertEqual([count(references[2:], results[1:2]), count(references, results[1:2])],
+                         stated["betweenTheCutoffs"]["reference23OrMore"], where)
+        for scale, figures in (("modelSum", stated), ("shownScore", stated["shownScore"])):
+            errors = [sum(group["sumOfErrorsByReference"][name][scale] for group in groups) for name in references]
+            close(sum(group["sumOfAbsoluteErrors"][scale] for group in groups), studies, figures["mae"], 2, f"{scale} mae")
+            close(sum(errors), studies, figures["bias"], 2, f"{scale} bias", len(references))
+            if "biasByReference" in figures:
+                for name, error in zip(references, errors):
+                    close(error, count((name,), results), figures["biasByReference"][name], 1, f"{scale} {name}")
+        for name in results:
+            close(sum(group["sumOfErrorsByResult"][name]["shownScore"] for group in groups), count(references, (name,)),
+                  stated["shownScore"]["biasByResult"][name], 1, f"shown {name}")
 
     def test_every_provenance_aware_model_adopts_the_release_contract(self):
         provenance_models = []
@@ -267,6 +314,73 @@ class ReleaseModelTests(unittest.TestCase):
         with mock.patch.object(RELEASE.same_outputs, "verify") as verify:
             self.assertIsNone(RELEASE.verify_same_outputs(self.model_dir, "image", "repository", self.metadata()))
         verify.assert_not_called()
+
+    def test_a_deprecated_model_is_not_released_unless_forced(self):
+        self.write_manifest()
+        self.assertIsNone(RELEASE.refuse_deprecated_model(self.model_dir))
+        self.manifest["deprecated"] = {"since": "2026-12-29", "replacedBy": "Other", "reason": "Replaced."}
+        self.write_manifest()
+        with self.assertRaisesRegex(RELEASE.ReleaseError, "deprecated since 2026-12-29, replaced by Other.*--allow-deprecated"):
+            RELEASE.refuse_deprecated_model(self.model_dir)
+        self.assertIn("released anyway", RELEASE.refuse_deprecated_model(self.model_dir, allow_deprecated=True))
+        self.metadata()  # verification still reads the manifest of a deprecated model
+        # release() refuses before it touches git or docker, and the flag exists.
+        arguments = RELEASE.parse_args([str(self.model_dir)])
+        self.assertFalse(arguments.allow_deprecated)
+        self.assertTrue(RELEASE.parse_args([str(self.model_dir), "--allow-deprecated"]).allow_deprecated)
+        with mock.patch.object(RELEASE, "REPOSITORY_ROOT", self.root), \
+                mock.patch.object(RELEASE, "require_clean_worktree") as clean, \
+                mock.patch.object(RELEASE, "run_command") as run:
+            with self.assertRaisesRegex(RELEASE.ReleaseError, "deprecated"):
+                RELEASE.release(arguments)
+        clean.assert_not_called()
+        run.assert_not_called()
+
+    def test_a_null_or_malformed_deprecation_is_never_a_current_model(self):
+        """Not without the flag, and not with it: forcing a release does not publish a malformed entry."""
+        good = {"since": "2026-12-29", "replacedBy": "Other", "reason": "Replaced."}
+        for entry in (None, True, False, "yes", [], {}, {**good, "since": None}, {**good, "since": "2026-02-30"},
+                      {**good, "replacedBy": ""}, {**good, "replacedBy": "Example"}, {**good, "replacedBy": "Example Model"},
+                      {**good, "reason": 3}, {**good, "extra": 1}):
+            for allow in (False, True):
+                with self.subTest(entry=entry, allow=allow):
+                    self.manifest["deprecated"] = entry
+                    self.write_manifest()
+                    with self.assertRaises(RELEASE.ReleaseError) as raised:
+                        RELEASE.refuse_deprecated_model(self.model_dir, allow_deprecated=allow)
+                    self.assertNotIn("released anyway", str(raised.exception))
+                    self.assertNotIn("--allow-deprecated", str(raised.exception))
+        del self.manifest["deprecated"]
+        self.manifest["Deprecated"] = good
+        self.write_manifest()
+        for allow in (False, True):
+            with self.assertRaisesRegex(RELEASE.ReleaseError, "not a manifest key"):
+                RELEASE.refuse_deprecated_model(self.model_dir, allow_deprecated=allow)
+        del self.manifest["Deprecated"]
+        self.manifest["deprecated"] = None
+        self.write_manifest()
+        arguments = RELEASE.parse_args([str(self.model_dir), "--allow-deprecated"])
+        with mock.patch.object(RELEASE, "REPOSITORY_ROOT", self.root), \
+                mock.patch.object(RELEASE, "require_clean_worktree") as clean, \
+                mock.patch.object(RELEASE, "run_command") as run:
+            with self.assertRaisesRegex(RELEASE.ReleaseError, "leave it out"):
+                RELEASE.release(arguments)
+        clean.assert_not_called()
+        run.assert_not_called()
+
+    def test_cardiosyntax_and_deepcoro_clip_generic_are_deprecated_and_their_neighbours_are_not(self):
+        models = RELEASE.REPOSITORY_ROOT / "inference-models"
+        for folder, new in (("cardio_syntax", "DeepCORO-SYNTAX"), ("generic", "DeepCORO-JEPA")):
+            with self.assertRaisesRegex(RELEASE.ReleaseError, f"is deprecated since 2026-12-30, replaced by {new}"):
+                RELEASE.refuse_deprecated_model(models / "DeepCoro_CLIP" / folder)
+        for current in ("DeepCORO-SYNTAX", "DeepCORO-JEPA", "CathEF-CLIP", "DeepRV-CLIP"):
+            self.assertIsNone(RELEASE.refuse_deprecated_model(models / current))
+
+    def test_the_legacy_cathef_is_deprecated_and_cathef_clip_is_not(self):
+        models = RELEASE.REPOSITORY_ROOT / "inference-models"
+        with self.assertRaisesRegex(RELEASE.ReleaseError, "CathEF is deprecated since 2026-12-29, replaced by CathEF-CLIP"):
+            RELEASE.refuse_deprecated_model(models / "CATH-EF")
+        self.assertIsNone(RELEASE.refuse_deprecated_model(models / "CathEF-CLIP"))
 
     def test_local_only_manifest_is_refused_before_release(self):
         self.manifest["releaseChannel"] = "local"
@@ -766,6 +880,13 @@ class ReleaseModelTests(unittest.TestCase):
 
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn("catalog_recovery_run_id:", workflow)
+        # A deprecated model is refused before the registry login, on the recovery path too, and nothing forces it.
+        self.assertNotIn("allow-deprecated", workflow)
+        guard = 'python3 scripts/model_deprecation.py "$MODEL_DIRECTORY" --refuse-deprecated'
+        self.assertEqual(1, workflow.count(guard))
+        self.assertNotIn('"deprecated" in manifest', workflow)  # no second implementation of the check
+        for later in ("docker login", "Validate existing release evidence", "Validate catalog credentials"):
+            self.assertLess(workflow.index(guard), workflow.index(later), later)
         self.assertIn("catalog_recovery_run_attempt:", workflow)
         self.assertIn("actions: read", workflow)
         self.assertIn("group: pacs-model-release-approved", workflow)

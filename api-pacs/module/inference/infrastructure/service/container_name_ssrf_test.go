@@ -48,8 +48,9 @@ func TestRegisteredIPContainerNameDoesNotReceiveRetrievedStudy(t *testing.T) {
 		InferenceQueryRepositoryInterface: &ssrfModelRepository{model: entity.InferenceModel{
 			TenantID: "tenant-a", ContainerID: containerID, OutputMode: entity.OutputModeJSON,
 		}},
-		DockerSDKInterface:  &ssrfDockerSDK{info: dockerTypes.GetContainerInfoResult{ID: containerID, Name: "/" + memberPredictIP}},
-		OrthancAPIInterface: &orthanc.OrthancAPI{BaseURL: orthancURL},
+		DockerSDKInterface:             &ssrfDockerSDK{info: dockerTypes.GetContainerInfoResult{ID: containerID, Name: "/" + memberPredictIP}},
+		OrthancAPIInterface:            &orthanc.OrthancAPI{BaseURL: orthancURL},
+		OrthancCommandServiceInterface: completeExamGate(),
 		DockerInferenceAPIInterface: &dockerinference.DockerInferenceAPI{
 			Addresses: serviceModelAddresses{memberPredictIP: attacker.address},
 		},
@@ -287,4 +288,10 @@ func clearProxyEnv(t *testing.T) {
 	}
 	t.Setenv("NO_PROXY", "*")
 	t.Setenv("no_proxy", "*")
+}
+
+// The tenant of this test has no ingestion job: the exam completeness gate
+// compares its exam with no modality.
+func (*ssrfModelRepository) SelectInferenceIngestionJobs(*string) ([]entity.InferenceIngestionJob, error) {
+	return nil, nil
 }

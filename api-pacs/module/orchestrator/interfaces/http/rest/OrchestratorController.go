@@ -14,6 +14,7 @@ import (
 	apiError "api-pacs/internal/errors"
 	"api-pacs/internal/inputlimits"
 	"api-pacs/module/orchestrator/application"
+	"api-pacs/module/orchestrator/domain/entity"
 	orchestratorService "api-pacs/module/orchestrator/infrastructure/service"
 	"api-pacs/module/orchestrator/infrastructure/service/types"
 	httpTypes "api-pacs/module/orchestrator/interfaces/http"
@@ -121,6 +122,12 @@ func (controller *OrchestratorController) CreateMessage(w http.ResponseWriter, r
 		Metadata:  request.Metadata,
 		ImageData: request.ImageData,
 		ImageType: request.ImageType,
+	}
+
+	// A turn_id starts the question as a streamed turn (docs/chat-streaming.md).
+	if entity.ChatStreamingEnabled() && len(request.TurnID) > 0 && string(request.TurnID) != "null" {
+		controller.startChatTurn(w, r, serviceRequest, request.TurnID)
+		return
 	}
 
 	// Create the message (bearer token is extracted from context in the service)

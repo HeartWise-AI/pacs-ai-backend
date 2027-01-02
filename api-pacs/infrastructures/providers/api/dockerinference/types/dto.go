@@ -395,6 +395,29 @@ type GetModelFactsResponse struct {
 	Data    struct {
 		En map[string]interface{} `json:"en"`
 	} `json:"data"`
+	// InputRequirements is data.input_requirements, which a model's facts
+	// carry beside the languages, as written (nil: none). It is for api-pacs
+	// alone: the model-facts answers of api-pacs do not repeat it.
+	InputRequirements interface{} `json:"-"`
+}
+
+// UnmarshalJSON also reads input_requirements. One that is not what it should
+// be is kept as it is, for its reader to refuse: the texts are still read.
+func (response *GetModelFactsResponse) UnmarshalJSON(data []byte) error {
+	type plain GetModelFactsResponse
+	if err := json.Unmarshal(data, (*plain)(response)); err != nil {
+		return err
+	}
+	var beside struct {
+		Data struct {
+			InputRequirements interface{} `json:"input_requirements"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(data, &beside); err != nil {
+		return err
+	}
+	response.InputRequirements = beside.Data.InputRequirements
+	return nil
 }
 
 type PredictResponse struct {

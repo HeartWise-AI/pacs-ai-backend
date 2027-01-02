@@ -135,6 +135,23 @@ func (repository *ReportTemplateRepository) change(ctx context.Context, audit Au
 	return databaseError(tx.Commit())
 }
 
+// LogUse writes the MedLog event of a use that changes nothing (an AI field written
+// for a report), in a transaction of its own.
+func (repository *ReportTemplateRepository) LogUse(ctx context.Context, templateID string, version int, audit Audit) error {
+	if audit == nil {
+		return errors.New(apiError.ReportTemplateAuditUnavailable)
+	}
+	tx, err := repository.Begin()
+	if err != nil {
+		return databaseError(err)
+	}
+	defer func() { _ = tx.Rollback() }() // does nothing after a commit
+	if err := audit(ctx, tx, templateID, version); err != nil {
+		return err
+	}
+	return databaseError(tx.Commit())
+}
+
 func requirePhraseFree(ctx context.Context, tx *sqlx.Tx, tenantID, ownerID, phrase string, shared bool, exceptID string) error {
 	var taken struct {
 		NameFR   string `db:"name_fr"`
@@ -209,7 +226,8 @@ func (repository *ReportTemplateRepository) Create(ctx context.Context, tenantID
 }
 
 // Update saves a new version of the owner's template. expected is the version the
-// user edited; another one stored since is not overwritten.
+// user edited; another one stored since is not overwritten. data.Shared is whether it was
+// shared when the change was checked.
 func (repository *ReportTemplateRepository) Update(ctx context.Context, tenantID string, data Row, expected int, audit Audit) (Row, error) {
 	var row Row
 	err := repository.change(ctx, audit, tenantID, func(tx *sqlx.Tx) (string, int, error) {
@@ -218,6 +236,10 @@ func (repository *ReportTemplateRepository) Update(ctx context.Context, tenantID
 			return "", 0, databaseError(err)
 		}
 		if stored.Version != expected {
+			return "", 0, errors.New(apiError.ReportTemplateChanged)
+		}
+		// What the owner may change depends on it: shared or not meanwhile, the change was checked for another template.
+		if stored.Shared != data.Shared {
 			return "", 0, errors.New(apiError.ReportTemplateChanged)
 		}
 		if stored.DotPhrase != data.DotPhrase {
@@ -247,10 +269,15 @@ func (repository *ReportTemplateRepository) SetShared(ctx context.Context, tenan
 	var changed Row
 	err := repository.change(ctx, audit, tenantID, func(tx *sqlx.Tx) (string, int, error) {
 		// Read again under the lock: the phrase may have changed since.
+		checked := row.Version
 		if err := tx.GetContext(ctx, &row, getSQL+` FOR UPDATE`, tenantID, row.OwnerID, row.ID); err != nil {
 			return "", 0, databaseError(err)
 		}
 		if shared {
+			// Another version may hold what this user may not share.
+			if row.Version != checked {
+				return "", 0, errors.New(apiError.ReportTemplateChanged)
+			}
 			if err := requirePhraseFree(ctx, tx, tenantID, row.OwnerID, row.DotPhrase, true, row.ID); err != nil {
 				return "", 0, err
 			}

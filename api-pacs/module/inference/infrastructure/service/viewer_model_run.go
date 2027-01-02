@@ -53,8 +53,19 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 		seriesInstanceUIDs = append(seriesInstanceUIDs, trimmed)
 	}
 
+	// The declared phase goes with hand-picked series only: without them the
+	// planner decides. Its value is study-service's to check; here it must be
+	// a short identifier.
+	runPhase := strings.TrimSpace(data.RunPhase)
+	if data.RunPhase != "" && (!types.ValidRunPhaseToken(runPhase) || len(seriesInstanceUIDs) == 0) {
+		return types.CreateViewerModelRunResult{}, errors.New(apiError.InvalidPayload)
+	}
+
 	model, err := service.resolveViewerModelRegistration(ctx, tenantID, modelRef)
 	if err != nil {
+		return types.CreateViewerModelRunResult{}, err
+	}
+	if err := service.refuseRetiredRegistration(ctx, model); err != nil {
 		return types.CreateViewerModelRunResult{}, err
 	}
 	// The run holds the container from here until its execution is stored, which
@@ -66,19 +77,8 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.InferenceModelUnavailable)
 	}
 	defer endUse()
-	modelInfo, err := service.viewerModelInfo(ctx, model)
-	if err != nil {
-		return types.CreateViewerModelRunResult{}, err
-	}
-	modelName := strings.TrimSpace(modelInfo.ModelName)
-	modelVersion := strings.TrimSpace(modelInfo.Version)
-	if deployment := currentIngestionDeployment(model); deployment != nil && strings.TrimSpace(deployment.ModelVersion) != "" {
-		modelVersion = strings.TrimSpace(deployment.ModelVersion)
-	}
-	if modelName == "" || modelVersion == "" {
-		return types.CreateViewerModelRunResult{}, errors.New(apiError.InferenceModelUnavailable)
-	}
-
+	// The exam is checked before the model is asked about itself, which
+	// may wake its container: a run that is refused wakes nothing.
 	retrieved, err := service.tenantRetrievedStudy(ctx, tenantID, studyInstanceUID)
 	if err != nil {
 		return types.CreateViewerModelRunResult{}, err
@@ -86,12 +86,120 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	if !retrieved {
 		return types.CreateViewerModelRunResult{}, errors.New(apiError.StudyNotAvailableLocally)
 	}
-	local, err := service.isStudyPresentLocally(ctx, studyInstanceUID)
-	if err != nil {
-		return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", err)
+	// The run starts only on a complete exam (exam_completeness_gate.go): one
+	// that is still arriving, or that cannot be checked against its PACS now,
+	// is refused with a code that says which (examRefusal); nothing waits. With
+	// hand-picked series, those series must be complete, not the whole exam.
+	// A finished upload of the tenant runs as it is.
+	examErr := service.requireCompleteExam(ctx, tenantID, studyInstanceUID, seriesInstanceUIDs)
+	if examErr != nil && !slices.Contains(types.ExamRefusalCodes, examErr.Error()) {
+		return types.CreateViewerModelRunResult{}, fmt.Errorf("cannot verify local study before viewer run: %w", examErr)
 	}
-	if !local {
-		return types.CreateViewerModelRunResult{}, errors.New(apiError.StudyNotAvailableLocally)
+	// Refused here, before the model is asked, unless the run may be one on
+	// a partial exam (partial_exam.go): the switch is on, no series were
+	// picked, the exam is one of a PACS, stored in part (being retrieved,
+	// or with images missing), that can be compared with it, and the model
+	// is known to have a rule for such an exam. That is known without
+	// waking its container: a run that is refused starts nothing.
+	// An angiogram that is still growing runs on its stored videos for a
+	// model without such a rule (growing_exam.go). While the switch is on
+	// that is a model whose facts were read and have none: one that could
+	// not be asked, or whose rule cannot be read, is refused.
+	partialRule := partialExamRuleUnknown
+	if examErr != nil && partialExamEnabled() {
+		partialRule = service.modelPartialExamRule(ctx, model.ContainerID, deployedModelVersion(model))
+	}
+	growing := mayRunOnGrowingExam(examErr, seriesInstanceUIDs, strings.TrimSpace(data.Modality)) &&
+		(!partialExamEnabled() || partialRule == partialExamRuleNone)
+	if growing { // nothing to read: the model's container is not woken
+		if err := service.requireStoredVideos(ctx, tenantID, studyInstanceUID, 1); err != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(err)
+		}
+	}
+	if examErr != nil && !growing && (!partialExamEnabled() || len(seriesInstanceUIDs) > 0 ||
+		(examErr.Error() != apiError.StudyStillBeingRetrieved && examErr.Error() != apiError.StudyNotCompleteLocally) ||
+		partialRule != partialExamRuleKnown) {
+		return types.CreateViewerModelRunResult{}, examErr
+	}
+	modelInfo, err := service.viewerModelInfo(ctx, model)
+	if err != nil {
+		return types.CreateViewerModelRunResult{}, err
+	}
+	modelName := strings.TrimSpace(modelInfo.ModelName)
+	if retired := RetiredModel(modelName); retired != nil { // not known before its container answered
+		return types.CreateViewerModelRunResult{}, retired
+	}
+	modelVersion := strings.TrimSpace(modelInfo.Version)
+	if deployment := currentIngestionDeployment(model); deployment != nil && strings.TrimSpace(deployment.ModelVersion) != "" {
+		modelVersion = strings.TrimSpace(deployment.ModelVersion)
+	}
+	if modelName == "" || modelVersion == "" {
+		return types.CreateViewerModelRunResult{}, errors.New(apiError.InferenceModelUnavailable)
+	}
+	// A run without picked series of a model whose facts allow a partial
+	// exam follows the rule of partial_exam.go instead of being refused: it
+	// is sent on the wholly stored series when there are as many as the
+	// model needs, and refused with both numbers otherwise.
+	var partialExam *types.PartialExamDispatch
+	var partialCounts modelSeries
+	// The last image landed between the two looks at the exam: complete.
+	examNowComplete := false
+	if growing {
+		modality, modalityErr := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
+		if modalityErr != nil {
+			return types.CreateViewerModelRunResult{}, modalityErr
+		}
+		if modality != growingExamModality {
+			return types.CreateViewerModelRunResult{}, examErr
+		}
+		if err := service.requireStoredVideos(ctx, tenantID, studyInstanceUID, modelInfo.DicomUploadMin); err != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(err)
+		}
+		partial, counts, partialErr := service.growingPartialExam(ctx, tenantID, studyInstanceUID, modelInfo.DicomUploadMin)
+		if partialErr != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(partialErr)
+		}
+		partialExam, partialCounts = partial, counts
+	}
+	if examErr != nil && !growing {
+		// The one modality the run is for: series of another modality
+		// the model also takes are neither counted nor sent.
+		modality, modalityErr := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
+		if modalityErr != nil {
+			return types.CreateViewerModelRunResult{}, examErr // no one modality to count: refused as for any model
+		}
+		partial, counts, nowComplete, partialErr := service.viewerPartialExam(ctx, tenantID, studyInstanceUID, entity.InferenceIngestionJob{
+			TenantID: tenantID, ModelID: strings.TrimSpace(model.ID), ContainerID: strings.TrimSpace(model.ContainerID),
+			ModelName: modelName, ModelVersion: modelVersion, Modalities: []string{modality},
+		})
+		if partialErr != nil {
+			return types.CreateViewerModelRunResult{}, partialErr
+		}
+		partialExam, partialCounts, examNowComplete = partial, counts, nowComplete
+		if partialExam == nil && !examNowComplete {
+			return types.CreateViewerModelRunResult{}, examErr
+		}
+	}
+	// Hand-picked series without a declared phase: refused for a model that
+	// has procedure phases, before anything is stored. Only for a study the
+	// caller may run on (checked above): study-service is asked about no other.
+	if runPhase == "" && len(seriesInstanceUIDs) > 0 && service.RunPhaseRule != nil && RunPhaseRequired() {
+		modality, err := viewerJobModality(modelInfo.SupportedDicomModalities, data.Modality)
+		if err != nil {
+			return types.CreateViewerModelRunResult{}, err
+		}
+		if err := service.RunPhaseRule.RequireRunPhase(
+			ctx, tenantID, studyInstanceUID, modelName, canonicalStudyServiceModality(modality), seriesInstanceUIDs,
+		); err != nil {
+			return types.CreateViewerModelRunResult{}, err
+		}
+	}
+
+	coverage := viewerExamCoverage(partialExam, partialCounts)
+	if len(seriesInstanceUIDs) > 0 && partialExamEnabled() {
+		if coverage, err = service.pickedSeriesCoverage(ctx, tenantID, studyInstanceUID, len(seriesInstanceUIDs), modelInfo.SupportedDicomModalities, data.Modality); err != nil {
+			return types.CreateViewerModelRunResult{}, growingExamError(err)
+		}
 	}
 
 	job, candidate, err := service.ensureViewerCandidate(ctx, tenantID, studyInstanceUID, model, modelInfo, modelName, modelVersion, data.Modality)
@@ -143,6 +251,13 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 			ModelName:    job.ModelName,
 			ModelVersion: nonEmptyStringPointer(job.ModelVersion),
 			Modality:     executionModality,
+			// Kept here from the start, whatever the callbacks say later: no
+			// reader may take this run for a diagnostic one.
+			ProcedurePhase: runPhase,
+			// What the run is sent of its exam is stored with the execution,
+			// in the transaction that creates it (partial_exam.go): a run on
+			// a part of the exam never exists without saying so.
+			ExamCoverage: coverage,
 		}},
 	})
 	if err != nil {
@@ -158,11 +273,11 @@ func (service *InferenceCommandService) CreateViewerModelRun(ctx context.Context
 	}
 
 	execution := plan.Executions[0]
-	log.Printf("[Viewer run] created processing_run_id=%s execution_id=%s candidate_id=%s model_name=%s selected_series=%d",
-		plan.Run.ID, execution.ID, candidate.ID, job.ModelName, len(seriesInstanceUIDs))
+	log.Printf("[Viewer run] created processing_run_id=%s execution_id=%s candidate_id=%s model_name=%s selected_series=%d declared_phase=%q",
+		plan.Run.ID, execution.ID, candidate.ID, job.ModelName, len(seriesInstanceUIDs), runPhase)
 	service.scheduleStudyServiceDispatchWithRequestID(
 		job, candidate, plan.Run.ID, execution.ID, execution.ID, types.DispatchStudyIntentManualReprocess,
-		seriesInstanceUIDs...,
+		dispatchSelection{SeriesInstanceUIDs: seriesInstanceUIDs, RunPhase: runPhase, PartialExam: partialExam},
 	)
 
 	return types.CreateViewerModelRunResult{
@@ -272,9 +387,11 @@ func (service *InferenceCommandService) viewerModelInfo(ctx context.Context, mod
 }
 
 // ensureViewerCandidate reuses the study's candidate under an ingestion job
-// for this model and version, or creates one (and, when the tenant has no such
-// job, a stopped viewer-owned job). The candidate is marked RETRIEVED/local,
-// which the ingestion runner neither polls nor retrieves again.
+// for this model and version, or creates one (and, when the tenant has no
+// job to create it under, a stopped viewer-owned job). The candidate is
+// marked RETRIEVED/local, which the ingestion runner neither polls nor
+// retrieves again; with the exam completeness gate that is only ever the
+// run's own candidate (see ownCandidateOnly).
 func (service *InferenceCommandService) ensureViewerCandidate(
 	ctx context.Context,
 	tenantID, studyInstanceUID string,
@@ -286,6 +403,12 @@ func (service *InferenceCommandService) ensureViewerCandidate(
 	if err != nil && err.Error() != apiError.MissingRecord {
 		return entity.InferenceIngestionJob{}, entity.InferenceIngestionCandidate{}, err
 	}
+	// With the exam completeness gate, a run asked from the viewer never
+	// touches a candidate of an automatic PACS job that is not retrieved yet,
+	// and never creates one under such a job: the automatic pipeline keeps
+	// deciding for its own candidates. The run reuses a candidate that is
+	// already retrieved, or takes one of its own under a viewer-owned job.
+	ownCandidateOnly := examCompleteGateEnabled()
 	matching := map[string]entity.InferenceIngestionJob{}
 	var preferred *entity.InferenceIngestionJob
 	for index := range jobs {
@@ -300,6 +423,9 @@ func (service *InferenceCommandService) ensureViewerCandidate(
 			continue
 		}
 		matching[job.ID] = job
+		if ownCandidateOnly && examSource(job) != "" {
+			continue
+		}
 		if preferred == nil || (preferred.Status != entity.InferenceIngestionJobStatusRunning && job.Status == entity.InferenceIngestionJobStatusRunning) {
 			preferred = &jobs[index]
 		}
@@ -317,7 +443,11 @@ func (service *InferenceCommandService) ensureViewerCandidate(
 		if candidate.TenantID != tenantID || strings.TrimSpace(candidate.StudyInstanceUID) != studyInstanceUID {
 			continue
 		}
-		if _, ok := matching[candidate.IngestionJobID]; !ok {
+		job, ok := matching[candidate.IngestionJobID]
+		if !ok {
+			continue
+		}
+		if ownCandidateOnly && examSource(job) != "" && candidate.Status != entity.InferenceIngestionCandidateStatusRetrieved {
 			continue
 		}
 		if reuse == nil || (reuse.Status == entity.InferenceIngestionCandidateStatusDisappeared &&
@@ -453,4 +583,46 @@ func viewerJobModality(supported []string, requested string) (string, error) {
 		return normalized[0], nil
 	}
 	return "", errors.New(apiError.InvalidPayload)
+}
+
+// viewerExamCoverage is what the execution of a viewer run is created with:
+// the part of the exam it is sent, for a run on a partial exam; otherwise
+// what any execution is born with (examCoverageAtBirth), which the dispatch
+// replaces with the whole exam or the picked series.
+func viewerExamCoverage(partial *types.PartialExamDispatch, counts modelSeries) *entity.ExamCoverage {
+	if partial == nil {
+		return examCoverageAtBirth()
+	}
+	read, announced := len(partial.SeriesInstanceUIDs), counts.Announced
+	return &entity.ExamCoverage{
+		Kind: entity.ExamCoveragePartial, SeriesRead: &read, SeriesAnnounced: &announced, Reason: entity.ExamCoverageReasonViewer,
+	}
+}
+
+// pickedSeriesCoverage is what a run on picked series is created with while
+// runs on a part of an exam are recorded. The gate asked about those series
+// only, so the rest of the exam may still be arriving: the run is then one on
+// a part of the exam, whose result is provisional. It would otherwise stand
+// beside the result of the complete exam, and could be shown in its place
+// (the best run is the one with the most eligible videos).
+func (service *InferenceCommandService) pickedSeriesCoverage(ctx context.Context, tenantID, studyInstanceUID string, picked int, supported []string, requested string) (*entity.ExamCoverage, error) {
+	query, err := service.requestedExamQuery(tenantID, studyInstanceUID)
+	if err != nil {
+		return nil, err
+	}
+	decision, facts, err := service.examCompleteness(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	if decision.Complete {
+		return examCoverageAtBirth(), nil
+	}
+	var modalities []string // none: the series of every modality are counted
+	if modality, modalityErr := viewerJobModality(supported, requested); modalityErr == nil {
+		modalities = []string{modality}
+	}
+	announced := max(picked, modelSeriesOf(facts, modalities).Announced)
+	return &entity.ExamCoverage{
+		Kind: entity.ExamCoveragePartial, SeriesRead: &picked, SeriesAnnounced: &announced, Reason: entity.ExamCoverageReasonPickedSeries,
+	}, nil
 }

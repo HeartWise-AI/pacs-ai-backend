@@ -70,6 +70,17 @@ func (entry viewerModelEntry) version() string {
 	return ""
 }
 
+// modelName is the model the registration holds, as far as it is known.
+func (entry viewerModelEntry) modelName() string {
+	if entry.info != nil && strings.TrimSpace(entry.info.ModelName) != "" {
+		return strings.TrimSpace(entry.info.ModelName)
+	}
+	if deployment := currentIngestionDeployment(entry.model); deployment != nil {
+		return strings.TrimSpace(deployment.ModelName)
+	}
+	return ""
+}
+
 func (entry viewerModelEntry) artifactModelID() string {
 	if entry.info != nil && strings.TrimSpace(entry.info.ModelID) != "" {
 		return strings.TrimSpace(entry.info.ModelID)
@@ -182,7 +193,10 @@ func (service *InferenceQueryService) identifyFromLastModelInfo(ctx context.Cont
 			continue
 		}
 		if cached, ok := service.lastModelInfo(ctx, strings.TrimSpace(entries[index].model.ContainerID)); ok && strings.TrimSpace(cached.ModelID) != "" {
-			info := &dockerInferenceTypes.ModelInfo{ModelID: cached.ModelID, ModelName: cached.ModelName, Version: cached.Version}
+			info := &dockerInferenceTypes.ModelInfo{
+				ModelID: cached.ModelID, ModelName: cached.ModelName, Version: cached.Version,
+				SupportedDicomModalities: append([]string(nil), cached.SupportedDicomModalities...),
+			}
 			if entries[index].running && cached.Capabilities != nil {
 				capabilities := *cached.Capabilities
 				info.Capabilities = &capabilities
@@ -210,6 +224,13 @@ func (directory viewerModelDirectory) matchName(modelName, modelVersion string, 
 		return nil
 	}
 
+	// The registration of a retired model may hold its replacement by now: a
+	// stored result of the retired model is not given the replacement's identity.
+	retired := modelIsRetired(modelName)
+	holdsAnother := func(entry viewerModelEntry) bool {
+		known := entry.modelName()
+		return retired && known != "" && !same(known, modelName)
+	}
 	jobRefs := map[string]struct{}{}
 	for _, job := range directory.jobs {
 		if same(strings.TrimSpace(job.ModelName), modelName) {
@@ -240,7 +261,7 @@ func (directory viewerModelDirectory) matchName(modelName, modelVersion string, 
 		var first *viewerModelEntry
 		for index := range directory.entries {
 			entry := &directory.entries[index]
-			if !tier(*entry) {
+			if !tier(*entry) || holdsAnother(*entry) {
 				continue
 			}
 			if modelVersion != "" && entry.version() == modelVersion {
@@ -260,6 +281,14 @@ func (directory viewerModelDirectory) matchName(modelName, modelVersion string, 
 // GetStudyLatestModelResults proxies study-service latest results and joins
 // tenant registrations, processing runs, and report capability.
 func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Context, data types.GetStudyLatestModelResults) (types.StudyLatestModelResults, error) {
+	return service.studyLatestModelResults(ctx, data, func(tenantID string) viewerModelDirectory {
+		return service.loadViewerModelDirectory(ctx, tenantID)
+	})
+}
+
+// studyLatestModelResults is GetStudyLatestModelResults with the model
+// directory of the caller: a request for many studies loads it once.
+func (service *InferenceQueryService) studyLatestModelResults(ctx context.Context, data types.GetStudyLatestModelResults, loadDirectory func(tenantID string) viewerModelDirectory) (types.StudyLatestModelResults, error) {
 	tenantID := strings.TrimSpace(data.TenantID)
 	studyInstanceUID := strings.TrimSpace(data.StudyInstanceUID)
 	if tenantID == "" || studyInstanceUID == "" || len(studyInstanceUID) > maximumViewerStudyUIDLength {
@@ -282,7 +311,14 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		}
 		response.Label = &label
 	}
-	latest, found, err := service.StudyResultsProvider.GetLatestStudyResults(ctx, tenantID, studyInstanceUID, data.Modality, label)
+	// Only ?phases=all asks study-service for every phase; any other request
+	// is sent, and answered, as before procedure phases.
+	allPhases := strings.TrimSpace(data.Phases) == types.AllRunPhases
+	phase := ""
+	if allPhases {
+		phase = types.AllRunPhases
+	}
+	latest, found, err := service.StudyResultsProvider.GetLatestStudyResults(ctx, tenantID, studyInstanceUID, data.Modality, label, phase)
 	if err != nil {
 		log.Printf("[Viewer results] study-service latest-results failed tenant_id=%s err=%v", tenantID, err)
 		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
@@ -291,13 +327,66 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 		return response, nil
 	}
 
-	directory := service.loadViewerModelDirectory(ctx, tenantID)
+	// A result is not shown as final because its record could not be read.
+	records, err := service.examCoverageRecords(ctx, tenantID, studyInstanceUID)
+	if err != nil {
+		log.Printf("[Viewer results] exam coverage records failed tenant_id=%s err=%v", tenantID, err)
+		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+
+	directory := loadDirectory(tenantID)
 	runs := map[string]*entity.InferenceIngestionProcessingRun{}
 	runExecutions := map[string][]entity.InferenceIngestionProcessingJob{}
 
+	// stored is the run and the execution api-pacs keeps for one study-service
+	// run. Runs and executions are loaded once per run ID.
+	stored := func(result types.StudyServiceLatestResult) (*entity.InferenceIngestionProcessingRun, *entity.InferenceIngestionProcessingJob) {
+		runID := trimmedPointerValue(result.ProcessingRunID)
+		if runID == "" && trimmedPointerValue(result.RetryOfJobID) != "" {
+			runID = entity.SkipRetryRunID(tenantID, strings.TrimSpace(result.JobID))
+		}
+		if runID == "" {
+			return nil, nil
+		}
+		run, cached := runs[runID]
+		if !cached {
+			if loaded, runErr := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID); runErr == nil &&
+				strings.TrimSpace(loaded.StudyInstanceUID) == studyInstanceUID {
+				run = &loaded
+			}
+			runs[runID] = run
+		}
+		if run == nil {
+			return nil, nil
+		}
+		executions, listed := runExecutions[runID]
+		if !listed {
+			executions, _ = service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
+			runExecutions[runID] = executions
+		}
+		return run, matchLatestResultExecution(directory, executions, result)
+	}
+	// phaseOf is the phase a run is shown with. The phase stored on its
+	// execution when it was dispatched, when it is not the diagnostic one,
+	// is kept whatever study-service says (one that does not know phases,
+	// or a later reclassification): the report, the vote and the write to
+	// the study already decide on it. The plan is consistent with a stored
+	// phase only when it names that phase. A person's label wins over all of
+	// them: it is how a wrong phase is corrected.
+	phaseOf := func(result types.StudyServiceLatestResult) (string, bool) {
+		if phase := result.LabelledPhase(); phase != "" {
+			return phase, true
+		}
+		if _, execution := stored(result); otherProcedurePhase(execution) != "" {
+			phase := otherProcedurePhase(execution)
+			return phase, types.PhasePlanPhase(result.PhasePlan) == phase
+		}
+		return runPhaseOf(result)
+	}
+
 	// join adds the registration, processing run and report capability to one
-	// study-service run. Runs and executions are loaded once per run ID.
-	join := func(result types.StudyServiceLatestResult) types.StudyLatestModelResult {
+	// study-service run. withPhase also says its phase.
+	join := func(result types.StudyServiceLatestResult, withPhase bool) types.StudyLatestModelResult {
 		item := types.StudyLatestModelResult{
 			ModelName:         strings.TrimSpace(result.ModelName),
 			ModelVersion:      trimmedPointer(result.ModelVersion),
@@ -310,6 +399,18 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 			InputVideoCount:            nonNegativeIntPointer(result.InputVideoCount),
 			EligibleVideoCount:         nonNegativeIntPointer(result.EligibleVideoCount),
 			Labels:                     nonNilLabels(result.Labels),
+			SelectedBy:                 result.SelectedBy,
+			Choice:                     result.Choice,
+			LabelConflict:              result.LabelConflict,
+		}
+		phase, consistent := phaseOf(result)
+		if withPhase {
+			item.RunPhase = phase
+			item.StoredRunPhase, item.PhaseSource = strings.TrimSpace(result.StoredRunPhase), strings.TrimSpace(result.PhaseSource)
+			// The plan of a run a label moved is of the phase it left.
+			if planned := types.PhasePlanPhase(result.PhasePlan); consistent && (planned == "" || planned == phase) {
+				item.PhasePlan = passThroughPhasePlan(result.PhasePlan)
+			}
 		}
 		if entry := directory.match(item.ModelName, trimmedPointerValue(result.ModelVersion)); entry != nil {
 			item.ModelID = nonEmptyStringPointer(entry.model.ID)
@@ -319,29 +420,33 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 				sameModelName(entry.info.ModelName, item.ModelName)
 		}
 
-		runID := trimmedPointerValue(result.ProcessingRunID)
-		if runID == "" && trimmedPointerValue(result.RetryOfJobID) != "" {
-			runID = entity.SkipRetryRunID(tenantID, item.StudyServiceJobID)
-		}
-		if runID != "" {
-			run, cached := runs[runID]
-			if !cached {
-				if loaded, runErr := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRun(ctx, tenantID, runID); runErr == nil &&
-					strings.TrimSpace(loaded.StudyInstanceUID) == studyInstanceUID {
-					run = &loaded
-				}
-				runs[runID] = run
-			}
-			if run != nil {
-				item.RunID = &run.ID
-				trigger := run.RunTrigger
-				item.Trigger = &trigger
-				executions, listed := runExecutions[runID]
-				if !listed {
-					executions, _ = service.InferenceProcessingRunRepositoryInterface.ListProcessingRunExecutions(ctx, tenantID, runID)
-					runExecutions[runID] = executions
-				}
-				item.ExecutionID = matchLatestResultExecution(directory, executions, result)
+		// What the run was sent of its exam: api-pacs's record is the rule
+		// (by the job, the execution and the run the result names, and by
+		// the execution matched here), and what study-service says of the
+		// job is heard too.
+		run, execution := stored(result)
+		recorded := records.with(records.of(result.JobID, trimmedPointerValue(result.ProcessingExecutionID), trimmedPointerValue(result.ProcessingRunID)), execution)
+		item.ExamCoverage = entity.ShownExamCoverage(recorded, result.SaidExamCoverage())
+		if run != nil {
+			item.RunID = &run.ID
+			trigger := run.RunTrigger
+			item.Trigger = &trigger
+			switch {
+			case phase != types.DefaultRunPhase && execution == nil:
+				// A run of another phase without an execution here is
+				// addressed by its job alone, not by a run that is not its
+				// own.
+				item.RunID, item.Trigger = nil, nil
+			case phase != types.DefaultRunPhase:
+				// The execution report is the diagnostic one's alone: a run
+				// of another phase keeps its run (who started it, and how)
+				// and is read through its job, like one without execution.
+			case execution != nil:
+				// (Also one dispatched for another phase that a person
+				// labelled diagnostic: its report and its vote are those of
+				// a diagnostic run, see resultRunPhase.)
+				id := execution.ID
+				item.ExecutionID = &id
 			}
 		}
 		return item
@@ -350,16 +455,72 @@ func (service *InferenceQueryService) GetStudyLatestModelResults(ctx context.Con
 	for _, result := range latest.Results {
 		status := strings.TrimSpace(result.Status)
 		if strings.TrimSpace(result.JobID) == "" || strings.TrimSpace(result.ModelName) == "" ||
+			entity.ModelIsHidden(result.ModelName) ||
 			(status != "" && !strings.EqualFold(status, studyServiceStatusCompleted)) {
 			continue
 		}
-		item := join(result)
-		for _, listed := range boundedListedRuns(result.Runs, item.StudyServiceJobID, maximumViewerResultRuns) {
+		// Results are a list, one entry per study-service result: with every
+		// phase, the two results of a model stay two entries. Without, a
+		// result of another phase is never shown as the model's result, nor
+		// one whose phase and plan disagree.
+		phase, consistent := phaseOf(result)
+		// Without ?phases=all study-service answers a result of another phase
+		// only to the label that names this phase (?label=POST-PCI, in any of
+		// its spellings): it is shown, with its phase, whether a person's
+		// label or its dispatch gave it that one. The plan of a run a label
+		// moved still names the phase it was dispatched for (planned, or
+		// declared with the picked series): it says nothing against the label.
+		saidPhase, saidConsistent := runPhaseOf(result)
+		withPhase := allPhases ||
+			label != "" && phase != types.DefaultRunPhase && saidPhase == phase && (saidConsistent || result.LabelledPhase() != "")
+		if !withPhase && (phase != types.DefaultRunPhase || !consistent) {
+			continue
+		}
+		// What study-service says of the result is what it says of the runs
+		// it lists without a phase.
+		said := saidPhase
+		result.RunPhase = phase
+		// The result to show among the model's completed runs of the phase
+		// (resultToShow): never one made on a part of the exam when one
+		// made on the whole of it is listed.
+		reportedModel, reportedModality := result.ModelName, result.Modality
+		result = shownAmongListedRuns(result, func(listed types.StudyServiceLatestResult) *entity.ExamCoverage {
+			listed.ModelName, listed.Modality = reportedModel, reportedModality
+			return join(listed, withPhase).ExamCoverage
+		}, func(listed types.StudyServiceLatestResult) bool {
+			listed.ModelName, listed.Modality = reportedModel, reportedModality
+			if strings.TrimSpace(listed.RunPhase) == "" && types.PhasePlanPhase(listed.PhasePlan) == "" {
+				listed.RunPhase = said
+			}
+			listedPhase, listedConsistent := phaseOf(listed)
+			return listedPhase == phase && (withPhase || listedConsistent)
+		})
+		item := join(result, withPhase)
+		// The runs of a result are those of its phase: one of another phase
+		// is left out before the list is cut, so it takes no run's place.
+		samePhase := make([]types.StudyServiceLatestResult, 0, len(result.Runs))
+		for _, listed := range result.Runs {
+			if strings.TrimSpace(listed.RunPhase) == "" && types.PhasePlanPhase(listed.PhasePlan) == "" {
+				listed.RunPhase = said
+			}
 			// A listed run is a completed run of the same model and modality.
+			listed.ModelName, listed.Modality = result.ModelName, result.Modality
+			if listedPhase, listedConsistent := phaseOf(listed); listedPhase == phase && (withPhase || listedConsistent) {
+				samePhase = append(samePhase, listed)
+			}
+		}
+		for _, listed := range boundedListedRuns(samePhase, item.StudyServiceJobID, maximumViewerResultRuns) {
+			// A listed run is a completed run of the same model, modality and
+			// phase.
 			listed.ModelName, listed.Modality, listed.Status = result.ModelName, result.Modality, result.Status
-			run := join(listed)
+			run := join(listed, withPhase)
 			best := strings.TrimSpace(listed.JobID) == item.StudyServiceJobID
 			run.BestRun = &best
+			// What selected the result is said of the run shown as the result.
+			run.SelectedBy, run.Choice = nil, nil
+			if best {
+				run.SelectedBy, run.Choice = item.SelectedBy, item.Choice
+			}
 			item.Runs = append(item.Runs, run)
 		}
 		response.Results = append(response.Results, item)
@@ -392,6 +553,23 @@ func boundedListedRuns(listed []types.StudyServiceLatestResult, bestJobID string
 	return kept
 }
 
+// runPhaseOf is the procedure phase of a study-service run and whether its
+// plan agrees (types.RunPhaseOf).
+func runPhaseOf(result types.StudyServiceLatestResult) (phase string, consistent bool) {
+	return types.RunPhaseOf(result.RunPhase, result.PhasePlan)
+}
+
+// passThroughPhasePlan forwards study-service's phase plan: a JSON object
+// as-is, and nothing (the field is omitted) when it is absent, null or not an
+// object.
+func passThroughPhasePlan(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		return nil
+	}
+	return append(json.RawMessage(nil), trimmed...)
+}
+
 // nonNilLabels keeps the run's labels, as an empty list when it has none.
 func nonNilLabels(labels []string) []string {
 	kept := make([]string, 0, len(labels))
@@ -414,7 +592,7 @@ func nonNegativeIntPointer(value *int) *int {
 
 // matchLatestResultExecution returns the local execution that produced the
 // study-service job; nil means callers must use the legacy job report route.
-func matchLatestResultExecution(directory viewerModelDirectory, executions []entity.InferenceIngestionProcessingJob, result types.StudyServiceLatestResult) *string {
+func matchLatestResultExecution(directory viewerModelDirectory, executions []entity.InferenceIngestionProcessingJob, result types.StudyServiceLatestResult) *entity.InferenceIngestionProcessingJob {
 	jobID := strings.TrimSpace(result.JobID)
 	executionID := trimmedPointerValue(result.ProcessingExecutionID)
 	for index := range executions {
@@ -429,8 +607,7 @@ func matchLatestResultExecution(directory viewerModelDirectory, executions []ent
 		if executionID != "" && strings.TrimSpace(execution.ID) != executionID {
 			continue
 		}
-		id := execution.ID
-		return &id
+		return execution
 	}
 	return nil
 }
@@ -470,6 +647,11 @@ func (service *InferenceQueryService) GetProcessingRunExecutionReport(ctx contex
 	if err != nil {
 		return types.ModelReport{}, err
 	}
+	// This route is the diagnostic report's and carries no phase: the report
+	// of another phase is read by its job (GetStudyJobReport), with its phase.
+	if result.RunPhase != "" {
+		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
+	}
 	return service.renderStoredResultIn(ctx, directory, currentName, trimmedPointerValue(result.ModelVersion), result.Result, data.Language)
 }
 
@@ -494,7 +676,7 @@ func (service *InferenceQueryService) GetStudyJobReport(ctx context.Context, dat
 	}
 	if !found || strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != studyInstanceUID ||
-		trimmedPointerValue(job.TenantID) != tenantID {
+		trimmedPointerValue(job.TenantID) != tenantID || entity.ModelIsHidden(job.ModelName) {
 		return types.ModelReport{}, errors.New(apiError.MissingRecord)
 	}
 	directory := service.newRequestModelDirectory(tenantID)
@@ -533,7 +715,7 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 	}
 	if !found || strings.TrimSpace(job.JobID) != jobID ||
 		strings.TrimSpace(job.StudyInstanceUID) != studyInstanceUID ||
-		trimmedPointerValue(job.TenantID) != tenantID {
+		trimmedPointerValue(job.TenantID) != tenantID || entity.ModelIsHidden(job.ModelName) {
 		return types.StudyJobResult{}, errors.New(apiError.MissingRecord)
 	}
 	if err := service.authorizeResultModel(ctx, tenantID, job.ModelName, trimmedPointerValue(job.ModelVersion), data.AllowModel); err != nil {
@@ -545,6 +727,14 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 	if !validExecutionResultJSON(job.ResultJSON) {
 		return types.StudyJobResult{}, errors.New(apiError.InferenceExecutionResultInvalid)
 	}
+	// Final or provisional by api-pacs's own record of the execution first:
+	// a job study-service says nothing of is not final for that. A record
+	// that cannot be read answers nothing.
+	records, err := service.examCoverageRecords(ctx, tenantID, studyInstanceUID)
+	if err != nil {
+		return types.StudyJobResult{}, errors.New(apiError.InferenceResultServiceUnavailable)
+	}
+	recorded := records.of(jobID, trimmedPointerValue(job.ProcessingExecutionID), trimmedPointerValue(job.ProcessingRunID))
 	return types.StudyJobResult{
 		StudyServiceJobID: jobID,
 		StudyInstanceUID:  studyInstanceUID,
@@ -553,6 +743,8 @@ func (service *InferenceQueryService) GetStudyJobResult(ctx context.Context, dat
 		Status:            studyServiceStatusCompleted,
 		CompletedAt:       job.CompletedAt,
 		Result:            append(json.RawMessage(nil), job.ResultJSON...),
+		Diagnostic:        job.Diagnostic(),
+		ExamCoverage:      entity.ShownExamCoverage(recorded, job.ExamCoverage),
 	}, nil
 }
 
@@ -571,6 +763,11 @@ func (service *InferenceQueryService) renderStoredResultIn(ctx context.Context, 
 	// A container known to serve another model name would refuse the report:
 	// do not start it.
 	if entry == nil || (entry.info != nil && strings.TrimSpace(entry.info.ModelName) != "" && !sameModelName(entry.info.ModelName, modelName)) {
+		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
+	}
+	// A retired model still renders its stored results while its container
+	// runs, and is never started for it: the stored values are shown.
+	if !entry.running && modelIsRetired(modelName) {
 		return types.ModelReport{}, errors.New(apiError.ReportNotAvailable)
 	}
 	endUse, ok := service.beginModelUse(strings.TrimSpace(entry.model.ContainerID))

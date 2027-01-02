@@ -26,6 +26,7 @@ From container 2.2.3 (models/config.json `Display.possible_state`, with cal2): e
 that, "Possible significant lesion"; "not_flagged") and `p_severe_calibrated` (calibrated chance that the report
 stenosis is >= 70%, left main >= 50%); the diagnosis and the report split "Severe" from "Possible significant lesion".
 From container 2.2.11 the state of the left main is severe from 45%; `p_severe_calibrated` still refers to 50%.
+From container 2.2.12 a "possible" segment is called by the word of its %, without flag words from 2.2.14 on (owner decision, 2026-12-28).
 Display only. Research use only.
 """
 import base64
@@ -43,15 +44,17 @@ import numpy as np
 import pydicom
 from pydicom.filereader import _read_file_meta_info, read_preamble
 from pydicom.uid import DeflatedExplicitVRLittleEndian
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")  # read at the first GPU allocation; less unused cache
 import torch
 import display_calibration
-from final_reading import PHYSIOLOGY_RULES, final_reading, left_main_severe_from, printed_lines, with_severity
+from final_reading import FLAG_TAG_RULES, FLAG_WORDS_RULES, PHYSIOLOGY_RULES, WORDS, final_reading, left_main_severe_from, phrase_key, printed_lines, with_severity
 from explain import capture_pooling, explain_segments, side_attention
 from coronary_report import HIDDEN_SEGMENTS, LESION_NAMES, PROBABILITY_DECIMALS, SEGMENT_NAMES, say, shown  # noqa: F401
 from report_html import render_report
 from utils.dicom_pixels import decode_pixel_array
 from utils.genericLogic import BasePredictionService
 from utils.http_utils import Config, PredictRequest
+from utils.private_log import error_kind, without_error_text
 
 MODELS_DIR = Path(__file__).resolve().parent / "models"
 sys.path.insert(0, str(MODELS_DIR / "deepcoro_model"))
@@ -66,7 +69,7 @@ DOMINANCE_METHODS = ("majority", "tie_mean_probability")
 DOMINANCE_OUTPUT = "dominance_left_prob"  # thresholds.json name of the model's own dominance output (v15 on)
 DOMINANCE_LABEL_SOURCE = "model-derived labels (ObjectRecon RCA-video majority), not expert reads"
 # LAD FFR/iFR test AUROC quoted in the recommendation, by model version (a stored result keeps its own model's figure)
-PRESSURE_TEST_AUROC = {"v13": ("0.69", "0,69"), "v15": ("0.67", "0,67"), "v19": ("0.71", "0,71")}
+PRESSURE_TEST_AUROC = {"v13": ("0.69", "0,69"), "v15": ("0.67", "0,67"), "v19": ("0.71", "0,71"), "v26": ("0.68", "0,68")}
 OCCLUSION_TAGS = ("CTO", "acute/other")
 # LAD FFR/iFR labels: measurements in the proximal or mid LAD only (pressure head trained on those, PI 2026-11-13)
 PRESSURE_REGION = ("prox_lad", "mid_lad")
@@ -78,9 +81,10 @@ SIDE_VIEW_LABELS = {"Left Coronary": "left", "Right Coronary": "right"}
 SIDE_CODES = {"left": 0, "right": 1}  # run side as the model codes it (-1: unknown)
 NOT_ASSESSED_REASON = {"left": "no left coronary run", "right": "no right coronary run"}
 MAX_VIEW_ENTRIES = 64
-# 2.2.11: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical (left main severe from 45); a flag on
-# possible lesions; predicted FFR/iFR on its own line
-FINAL_READING_RULES = "fr7"
+# 2.2.11: below 30% mild, 30-49 mild to moderate, 50-69 moderate, 70-89 severe, 90-99 critical (left main severe from 45), a flag on
+# possible lesions; predicted FFR/iFR on its own line. 2.2.12: the same reading, and the flag has the same words everywhere.
+# 2.2.14: a flagged lesion reads like any other, without flag words
+FINAL_READING_RULES = "fr9"
 MAX_EXPLAINED_SEGMENTS = 6
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
 NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
@@ -121,6 +125,16 @@ def _read_dicom(data: bytes) -> pydicom.Dataset:
     return pydicom.dcmread(fp)
 
 
+GPU_RESERVED_LIMIT_MIB = 11000  # an exam of 12 runs, the maximum, needs about 8,900 MiB
+
+
+def limit_gpu_cache(limit_mib: int = GPU_RESERVED_LIMIT_MIB) -> None:
+    """Cap what PyTorch may reserve: it then frees unused cached memory before asking for more. Outputs do not change."""
+    total = torch.cuda.get_device_properties(0).total_memory
+    torch.cuda.empty_cache()
+    torch.cuda.set_per_process_memory_fraction(min(1.0, limit_mib * 2**20 / total))
+
+
 class CustomPredictionService(BasePredictionService):
     model_config: dict = {}
     structure: dict = {}
@@ -129,11 +143,12 @@ class CustomPredictionService(BasePredictionService):
 
     # -- lifecycle ---------------------------------------------------------
 
+    @without_error_text
     def load_model(self, config: Config):
         if CustomPredictionService.is_initialized:
             return
         from safetensors.torch import load_file
-        from integrated_multilayer import multilayer_model_from_payload
+        from integrated_multilayer import multilayer_model_from_payload, reduce_inference_memory
 
         with open(MODELS_DIR / "config.json") as fp:
             CustomPredictionService.model_config = json.load(fp)
@@ -160,6 +175,11 @@ class CustomPredictionService(BasePredictionService):
                                 ("occluded", "occluded_head")):
             if head in heads and bool(heads[head]) != (getattr(model, attribute, None) is not None):
                 raise ValueError(f"model_config.json says heads.{head} = {heads[head]} but the weights say otherwise")
+        if bool(structure.get("mask_decoder_views")) != (getattr(model, "mask_decoder_views", None) is not None):
+            raise ValueError("model_config.json and the weights disagree on the second mask decoder (mask_decoder_views)")
+        if device == "cuda":  # bfloat16 autocast runs on the GPU only; a CPU run (development) stays in float32
+            reduce_inference_memory(model)
+            limit_gpu_cache()
         CustomPredictionService.models["deepcoro_jepa"] = model
         CustomPredictionService.thresholds = thresholds
         CustomPredictionService.unsupported = unsupported
@@ -252,6 +272,7 @@ class CustomPredictionService(BasePredictionService):
             result["stent_annotation"] = float(stent)
         return result
 
+    @without_error_text
     def stop_model(self):
         CustomPredictionService.models.clear()
         CustomPredictionService.is_initialized = False
@@ -273,7 +294,7 @@ class CustomPredictionService(BasePredictionService):
                 try:
                     dicoms.append(_read_dicom(raw))
                 except Exception as e:
-                    print(f"dcmread failed: {e}")
+                    print(f"dcmread failed: {error_kind(e)}")
         return dicoms
 
     @staticmethod
@@ -317,7 +338,7 @@ class CustomPredictionService(BasePredictionService):
             out.release()
             return output_path
         except Exception as e:
-            print(f"dicom_to_avi error: {e}")
+            print(f"dicom_to_avi error: {error_kind(e)}")
             return None
 
     # -- inference ----------------------------------------------------------
@@ -390,7 +411,7 @@ class CustomPredictionService(BasePredictionService):
                     clips.append(load_video_clip(path, sampling=cfg["frame_sampling"]))
                     clip_dicoms.append(dicom)
                 except Exception as e:
-                    print(f"load_video_clip failed: {e}")
+                    print(f"load_video_clip failed: {error_kind(e)}")
         if not clips:
             return None
         sides = self.run_sides(clip_dicoms, views)
@@ -414,7 +435,7 @@ class CustomPredictionService(BasePredictionService):
             try:
                 preds["side_attention"] = side_attention(model, store, sides, dominance_side)
             except Exception as e:  # an audit figure: never fails the prediction
-                print(f"side attention failed: {e!r}")
+                print(f"side attention failed: {error_kind(e)}")
         preds["explainability"] = self.explanations(model, store, clips, clip_dicoms, preds, cfg["crop_res"],
                                                     sides=sides, dominance_side=dominance_side, views=views)
         preds["_used_sops"] = [str(getattr(d, "SOPInstanceUID", "")) for d in clip_dicoms]  # dropped by _predict
@@ -437,7 +458,7 @@ class CustomPredictionService(BasePredictionService):
                 items = explain_segments(model, store, clips, targets, crop_res, sides=sides,
                                          dominance_side=dominance_side)
         except Exception as e:
-            print(f"explainability failed: {e!r}")
+            print(f"explainability failed: {error_kind(e)}")
             return []
         for item in items:
             if item.get("has_crop"):
@@ -756,8 +777,16 @@ class CustomPredictionService(BasePredictionService):
         if possible:
             chance = lambda g: (f", chance ≥{display_calibration.anchor_pct(g, version)}% "
                                 f"{segs[g]['p_severe_calibrated'] * 100:.0f}%" if segs[g].get("p_severe_calibrated") is not None else "")
-            text += (f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "
-                     + ", ".join(f"{SEGMENT_NAMES[g]} ({pct(g)}{chance(g)})" for g in possible) + ".")
+            if reading["rules"] in FLAG_WORDS_RULES:
+                shown_pct = lambda g: ("no % shown" if segs[g]["display_pct"] is None else
+                                       f"{WORDS[phrase_key(segs[g], g)][0]}, {pct(g)}")
+                text += (f" Flagged by the model, to verify (shown below 70%, left main {left_main}%): "
+                         if reading["rules"] in FLAG_TAG_RULES else
+                         f" Stenosis flagged but shown below 70% (left main {left_main}%): ")
+            else:
+                shown_pct = pct
+                text += f" Possible significant lesion (flagged, shown below 70%, left main {left_main}%): "
+            text += ", ".join(f"{SEGMENT_NAMES[g]} ({shown_pct(g)}{chance(g)})" for g in possible) + "."
         stent = [g for g, v in segs.items() if v.get("possible_stent")]
         if stent:
             text += " Possible stent (grade may be unreliable): " + ", ".join(SEGMENT_NAMES[g] for g in stent) + "."

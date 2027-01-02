@@ -121,10 +121,20 @@ const (
 	InferenceAdmissionTimeout string = "INFERENCE_ADMISSION_TIMEOUT"
 	// InferenceAdmissionBlocked asks callers to retry after a deployment transition completes.
 	InferenceAdmissionBlocked string = "INFERENCE_ADMISSION_BLOCKED"
+	// RunCannotBeChosen rejects the choice of a run without a completed result as the best one.
+	RunCannotBeChosen string = "RUN_CANNOT_BE_CHOSEN"
 	// RunAlreadyActive rejects a viewer run while the same model is already pending/queued/running for the study.
 	RunAlreadyActive string = "RUN_ALREADY_ACTIVE"
+	// DispatchUnderWay refuses the claim of an execution another path claimed and has not sent yet.
+	DispatchUnderWay string = "DISPATCH_UNDER_WAY"
 	// ProcessingRunNotCancellable rejects a cancellation while every remaining model of the run is already computing.
 	ProcessingRunNotCancellable string = "PROCESSING_RUN_NOT_CANCELLABLE"
+	// PhaseRequired refuses a run on hand-picked series of a model with procedure phases when the phase is not declared.
+	PhaseRequired string = "PHASE_REQUIRED"
+	// PhasesUnavailable refuses such a run when the model is listed as having phases and they cannot be read: there is nothing to choose from.
+	PhasesUnavailable string = "PHASES_UNAVAILABLE"
+	// FeedbackPhaseNotSupported refuses a vote on the run of a procedure phase other than the diagnostic one.
+	FeedbackPhaseNotSupported string = "FEEDBACK_PHASE_NOT_SUPPORTED"
 	// ReportNotAvailable is returned when the result's model cannot re-render an HTML report.
 	ReportNotAvailable string = "REPORT_NOT_AVAILABLE"
 	// ReportRenderRejected is returned when the model refuses to render a stored result.
@@ -133,6 +143,16 @@ const (
 	ReportRenderFailed string = "REPORT_RENDER_FAILED"
 	// StudyNotAvailableLocally rejects a viewer run for a study that is not stored in the local Orthanc.
 	StudyNotAvailableLocally string = "STUDY_NOT_AVAILABLE_LOCALLY"
+	// StudyStillBeingRetrieved rejects a run asked for a study that a retrieval from its PACS is still moving.
+	StudyStillBeingRetrieved string = "STUDY_STILL_BEING_RETRIEVED"
+	// StudyStillBeingUploaded rejects a run asked for a study whose upload is still under way.
+	StudyStillBeingUploaded string = "STUDY_STILL_BEING_UPLOADED"
+	// StudyNotCompleteLocally rejects a run asked for a study, or picked series, that are not wholly stored and that nothing is moving.
+	StudyNotCompleteLocally string = "STUDY_NOT_COMPLETE_LOCALLY"
+	// StudyCannotBeVerified rejects a run asked for a study that cannot be compared with its PACS now.
+	StudyCannotBeVerified string = "STUDY_CANNOT_BE_VERIFIED"
+	// NotEnoughSeriesStored rejects a run asked on an exam that is not complete, for a model that runs on a partial exam, when fewer series than it needs are wholly stored.
+	NotEnoughSeriesStored string = "NOT_ENOUGH_SERIES_STORED"
 	// StudyAlreadyExists refuses a DICOMweb upload into a study already in PACS-AI that is not the caller's own upload
 	StudyAlreadyExists string = "STUDY_ALREADY_EXISTS"
 	// InferenceModelUnavailable is returned when a registered model container cannot be made ready.
@@ -157,6 +177,8 @@ const (
 	ModelWakeRateLimited string = "MODEL_WAKE_RATE_LIMITED"
 	// ModelGoingToSleep refuses a prediction on a woken model that auto-sleep is stopping.
 	ModelGoingToSleep string = "MODEL_GOING_TO_SLEEP"
+	// ModelRetired refuses a run or a wake of a model the site retired (RETIRED_MODELS).
+	ModelRetired string = "MODEL_RETIRED"
 	// ReportTemplateInvalid refuses a report template; the answer names the field and the reason.
 	ReportTemplateInvalid string = "REPORT_TEMPLATE_INVALID"
 	// ReportDotPhraseTaken refuses a dot phrase another of the user's templates, a shared one or a built-in one has.
@@ -165,6 +187,8 @@ const (
 	ReportTemplateLimit string = "REPORT_TEMPLATE_LIMIT"
 	// ReportTemplateChanged refuses to save over a version the user has not seen.
 	ReportTemplateChanged string = "REPORT_TEMPLATE_CHANGED"
+	// ReportTemplateAIShare refuses to give the workspace an AI field, or another one, to a user without report_templates.manage.
+	ReportTemplateAIShare string = "REPORT_TEMPLATE_AI_SHARE"
 	// ReportElementUnknown refuses to add an element the registry does not have.
 	ReportElementUnknown string = "REPORT_ELEMENT_UNKNOWN"
 	// ReportElementsUnavailable is returned when study-service cannot answer for the report elements.

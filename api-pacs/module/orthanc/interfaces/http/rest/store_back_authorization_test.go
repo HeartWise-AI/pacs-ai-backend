@@ -260,6 +260,10 @@ func (redis *memoryRedis) ExtendIfCurrent(key, counterKey, blockingKey string, e
 	return redisTypes.KeyWritten, nil
 }
 
+func (redis *memoryRedis) CheckIfCurrent(string, string, string, int64) (redisTypes.KeyResult, error) {
+	return redisTypes.KeyMissing, errors.New("not used")
+}
+
 func (redis *memoryRedis) IncrementInto(string, string) (int64, error) {
 	return 0, errors.New("not used")
 }

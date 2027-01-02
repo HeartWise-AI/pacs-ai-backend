@@ -568,6 +568,20 @@ func (redis *loginAuditRedis) ExtendIfCurrent(key, counterKey, blockingKey strin
 	return redisTypes.KeyWritten, nil
 }
 
+// CheckIfCurrent follows the script in RedisDBHandler.
+func (redis *loginAuditRedis) CheckIfCurrent(key, counterKey, blockingKey string, expected int64) (redisTypes.KeyResult, error) {
+	redis.mu.Lock()
+	defer redis.mu.Unlock()
+	now := time.Now()
+	if !redis.alive(key, now) {
+		return redisTypes.KeyMissing, nil
+	}
+	if redis.alive(blockingKey, now) || !redis.current(counterKey, expected) {
+		return redisTypes.KeyOutdated, nil
+	}
+	return redisTypes.KeyWritten, nil
+}
+
 func (redis *loginAuditRedis) IncrementInto(counterKey, key string) (int64, error) {
 	redis.mu.Lock()
 	defer redis.mu.Unlock()

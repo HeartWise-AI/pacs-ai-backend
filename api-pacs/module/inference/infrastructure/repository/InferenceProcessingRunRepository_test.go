@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -326,7 +327,7 @@ func TestCreateProcessingRunPlanCreatesRunAndExecutionsAtomically(t *testing.T) 
 		WithArgs("run-2", "tenant-a", "1.2.3", 2, entity.InferenceIngestionProcessingRunTriggerAuto, entity.InferenceIngestionProcessingRunPhaseQueued, nil).
 		WillReturnRows(processingRunRows(now))
 	mock.ExpectQuery("INSERT INTO ingestion_processing_jobs").
-		WithArgs("execution-1", "run-2", "candidate-1", "tenant-a", "EchoModel", "v1", "US", entity.InferenceIngestionProcessingJobStatusPending).
+		WithArgs("execution-1", "run-2", "candidate-1", "tenant-a", "EchoModel", "v1", "US", entity.InferenceIngestionProcessingJobStatusPending, "diagnostic").
 		WillReturnRows(processingExecutionRows(now))
 	mock.ExpectCommit()
 
@@ -708,4 +709,99 @@ func TestProcessingRunRepositoryMapsDatabaseFailure(t *testing.T) {
 	repository := InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: handler}
 	_, err := repository.SelectLatestProcessingRun(context.Background(), "tenant-a", "1.2.3")
 	require.EqualError(t, err, apiError.DatabaseError)
+}
+
+// An execution of a study-wide run is claimed under the study's lock before
+// it is sent: refused while a viewer run of its model is active, so one model
+// is never sent twice at once.
+func TestClaimExecutionForDispatchRefusesWhileTheViewerRunsTheModel(t *testing.T) {
+	claim := types.ClaimExecutionForDispatch{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ProcessingRunID: "run-auto",
+		CandidateID: "candidate-1", ModelName: "EchoPrime", Token: "token-1",
+	}
+	for name, viewerRuns := range map[string]bool{"viewer runs the model": true, "no viewer run": false} {
+		t.Run(name, func(t *testing.T) {
+			database, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { database.Close() })
+
+			mock.ExpectBegin()
+			mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+			active := 0
+			if viewerRuns {
+				active = 1
+			}
+			mock.ExpectQuery("CAST\\(runs.run_trigger AS text\\) = 'VIEWER_REQUEST'").
+				WithArgs("tenant-a", "1.2.3", "EchoPrime", "run-auto", "candidate-1").
+				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(active))
+			if viewerRuns {
+				mock.ExpectRollback()
+			} else {
+				// The claim is one statement; the run's attention is not
+				// touched (fourth review, major 2).
+				mock.ExpectExec("DELETE FROM ingestion_dispatch_claims").WithArgs(60).WillReturnResult(sqlmock.NewResult(0, 0))
+				// A completed claim is never taken over (fifth review, blocker 2).
+				// Taken over by the database's clock alone, with the new
+				// holder's token (second review of the gate alone, major 1).
+				mock.ExpectExec("SET claimed_at = CURRENT_TIMESTAMP, claim_token = EXCLUDED.claim_token\\s+WHERE ingestion_dispatch_claims.dispatched_at IS NULL\\s+AND ingestion_dispatch_claims.claimed_at < CURRENT_TIMESTAMP - make_interval\\(secs => \\$6\\)$").
+					WithArgs("tenant-a", "1.2.3", "run-auto", "candidate-1", "EchoPrime", 600, "token-1").
+					WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectCommit()
+			}
+
+			repository := InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: &processingRunTestHandler{db: sqlx.NewDb(database, "sqlmock")}}
+			err = repository.ClaimExecutionForDispatch(context.Background(), claim)
+
+			if viewerRuns {
+				require.EqualError(t, err, apiError.RunAlreadyActive)
+			} else {
+				require.NoError(t, err)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+// A claim is ended by the one who holds its token, and by nobody else: a
+// process whose claim expired and was taken over ends nothing of its
+// successor (second review of the gate alone, major 1). A claim without a
+// token is not taken.
+func TestADispatchClaimIsEndedByItsTokenOnly(t *testing.T) {
+	claim := types.ClaimExecutionForDispatch{
+		TenantID: "tenant-a", StudyInstanceUID: "1.2.3", ProcessingRunID: "run-auto",
+		CandidateID: "candidate-1", ModelName: "EchoPrime", Token: "token-1",
+	}
+	for _, sent := range []bool{true, false} {
+		for name, rows := range map[string]int64{"its own claim": 1, "taken over meanwhile": 0} {
+			t.Run(fmt.Sprintf("sent=%t %s", sent, name), func(t *testing.T) {
+				database, mock, err := sqlmock.New()
+				require.NoError(t, err)
+				t.Cleanup(func() { database.Close() })
+				mock.ExpectBegin()
+				statement := "DELETE FROM ingestion_dispatch_claims"
+				if sent {
+					statement = "UPDATE ingestion_dispatch_claims SET dispatched_at = CURRENT_TIMESTAMP"
+				}
+				mock.ExpectExec(statement+"\\s+WHERE .* AND dispatched_at IS NULL\\s+AND claim_token = \\$5").
+					WithArgs("run-auto", "candidate-1", "EchoPrime", "tenant-a", "token-1").
+					WillReturnResult(sqlmock.NewResult(0, rows))
+				mock.ExpectCommit()
+
+				repository := InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: &processingRunTestHandler{db: sqlx.NewDb(database, "sqlmock")}}
+				err = repository.FinishExecutionDispatch(context.Background(), claim, sent)
+
+				if rows == 0 {
+					require.EqualError(t, err, apiError.MissingRecord)
+				} else {
+					require.NoError(t, err)
+				}
+				require.NoError(t, mock.ExpectationsWereMet())
+			})
+		}
+	}
+
+	unmarked := claim
+	unmarked.Token = " "
+	repository := InferenceProcessingRunRepository{}
+	require.EqualError(t, repository.ClaimExecutionForDispatch(context.Background(), unmarked), apiError.InvalidPayload)
 }

@@ -421,6 +421,18 @@ func hasOrthancSuccess(jobs []orthancAPITypes.GetJobResponse) bool {
 	return true
 }
 
+// transferRanTooLong reports whether a move has been transferred for longer
+// than a retrieval may take, by the time Orthanc counts for the job (the
+// time it ran, not the time it waited for a slot).
+func transferRanTooLong(jobs []orthancAPITypes.GetJobResponse) bool {
+	for _, job := range jobs {
+		if job.State == string(orthancAPITypes.JobRunning) && job.EffectiveRuntime > inferenceIngestionRetrievalTimeout.Seconds() {
+			return true
+		}
+	}
+	return false
+}
+
 func failedOrthancJobs(jobs []orthancAPITypes.GetJobResponse) []orthancAPITypes.GetJobResponse {
 	failedJobs := make([]orthancAPITypes.GetJobResponse, 0, len(jobs))
 

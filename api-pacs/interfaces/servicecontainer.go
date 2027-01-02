@@ -68,6 +68,7 @@ import (
 	orthancRepository "api-pacs/module/orthanc/infrastructure/repository"
 	orthancService "api-pacs/module/orthanc/infrastructure/service"
 	orthancREST "api-pacs/module/orthanc/interfaces/http/rest"
+	reportTemplateEntity "api-pacs/module/reporttemplate/domain/entity"
 	reportTemplateRepository "api-pacs/module/reporttemplate/infrastructure/repository"
 	reportTemplateService "api-pacs/module/reporttemplate/infrastructure/service"
 	reportTemplateREST "api-pacs/module/reporttemplate/interfaces/http/rest"
@@ -379,6 +380,7 @@ func (k *kernel) RegisterInferenceRESTCommandController() inferenceREST.Inferenc
 	controller := inferenceREST.InferenceCommandController{
 		ModelArtifacts:                   k.inferenceQueryServiceContainer(),
 		UpstreamInputs:                   k.inferenceQueryServiceContainer(),
+		RunPhaseSuggestions:              k.inferenceQueryServiceContainer(),
 		ViewerUploads:                    orthancStudyUploadRepository(),
 		ModelWake:                        k.modelWakeContainer(),
 		SleepingModels:                   k.inferenceQueryServiceContainer(),
@@ -473,6 +475,17 @@ func (k *kernel) RegisterReportTemplateController() *reportTemplateREST.ReportTe
 	}
 	if recorder, ok := predictionsExportLog().(*medlog.Recorder); ok && recorder != nil {
 		service.Audit = recorder
+	}
+	// AI fields are written by the chat backend, reached like the chat: same URL, same
+	// service token. No other provider or key.
+	// Without the token nothing is sent: the facts of an exam never leave unauthenticated.
+	chatURL, chatToken := strings.TrimSpace(os.Getenv("ORCHESTRATOR_API_URL")), strings.TrimSpace(os.Getenv("CHAT_FEEDBACK_SERVICE_TOKEN"))
+	if chatURL != "" && chatToken != "" && reportTemplateEntity.AIFieldsEnabled() {
+		// The chat backend answers within 45 s, two calls of the model included.
+		client := orchestratorService.NewOrchestratorClient(chatToken, &http.Client{Timeout: 52 * time.Second})
+		// A POST that is redirected would be repeated elsewhere, or as a GET.
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		service.Fields = &reportTemplateService.ChatFieldWriter{BaseURL: chatURL, Client: client}
 	}
 	return &reportTemplateREST.ReportTemplateController{Templates: service}
 }
@@ -606,6 +619,8 @@ func InferenceCommandServiceDI() *inferenceService.InferenceCommandService {
 
 	service := &inferenceService.InferenceCommandService{
 		ModelDeploymentOperations: modelDeploymentOperations,
+		// Read and written only with PARTIAL_EXAM_ENABLED on (partial_exam.go).
+		PartialExamRuns: processingRunRepository,
 		InferenceCommandRepositoryInterface: &inferenceRepository.InferenceCommandRepositoryCircuitBreaker{
 			InferenceCommandRepositoryInterface: commandRepository,
 		},
@@ -883,6 +898,7 @@ func (k *kernel) inferenceCommandServiceContainer() *inferenceService.InferenceC
 		// Upstream model inputs read stored results through the query side.
 		queries := k.inferenceQueryServiceContainer()
 		service.UpstreamResults, service.ModelAccess = queries, queries
+		service.RunPhaseRule = queries
 	}
 	return service
 }
@@ -918,15 +934,23 @@ func (k *kernel) inferenceQueryServiceContainer() *inferenceService.InferenceQue
 		InferenceQuotaManagerInterface:    inferenceQuotaManager,
 		ProcessingResultProviderInterface: studyResults,
 		StudyResultsProvider:              studyResults,
+		RunPhaseSuggestions:               studyResults,
+		ExamCoverageRecords:               processingRunRepository,
+		TenantStudies:                     orthancVisibleStudyRepository(),
 		RunLabelProvider:                  studyResults,
 		MedLogRuns:                        medLogRuns(),
 		ModelReportRenderer:               dockerInferenceAPI,
 		UpstreamInputsDeriver:             dockerInferenceAPI,
 		ResultVisibility:                  orthancResultVisibility(),
-		ReportRenderTimeout:               reportRenderTimeout,
-		ReportMaxBytes:                    reportMaxBytes,
-		FeedbackUsers:                     k.userQueryServiceContainer(),
-		ModelPower:                        k.modelWakeContainer(),
+		ReportElements: &reportTemplateService.StudyServiceElements{
+			BaseURL:       os.Getenv("STUDY_SERVICE_BASE_URL"),
+			OperatorToken: os.Getenv("STUDY_SERVICE_OPERATOR_TOKEN"),
+			Client:        &http.Client{Timeout: 5 * time.Second},
+		},
+		ReportRenderTimeout: reportRenderTimeout,
+		ReportMaxBytes:      reportMaxBytes,
+		FeedbackUsers:       k.userQueryServiceContainer(),
+		ModelPower:          k.modelWakeContainer(),
 	}
 	// Last good model info survives restarts (migration 000014); without the
 	// table it is kept in memory only.

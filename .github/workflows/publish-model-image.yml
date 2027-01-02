@@ -65,7 +65,7 @@ jobs:
             echo "RELEASE_EVIDENCE=$RUNNER_TEMP/model-release-evidence.json"
           } >> "$GITHUB_ENV"
 
-      - name: Refuse local-only models
+      - name: Refuse local-only and deprecated models
         shell: bash
         run: |
           set -euo pipefail
@@ -91,6 +91,9 @@ jobs:
               )
               raise SystemExit(1)
           PY
+          # One validation for every tool (scripts/model_deprecation.py): a deprecated model, a null or malformed
+          # entry and a misspelled key are all refused here, before any credential is used and on the recovery path.
+          python3 scripts/model_deprecation.py "$MODEL_DIRECTORY" --refuse-deprecated
 
       - name: Resolve approved image repository
         shell: bash

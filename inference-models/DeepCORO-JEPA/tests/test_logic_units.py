@@ -243,8 +243,8 @@ def test_thrombus_is_drawn_and_the_posterior_lv_branch_is_hidden():
 def test_model_facts_name_the_training_run_of_the_served_weights():
     facts = json.loads((ROOT / "data/model_facts.json").read_text(encoding="utf-8"))["en"]
     info = json.loads((ROOT / "data/model_info.json").read_text(encoding="utf-8"))
-    assert "https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630" in facts["Summary"]["Training_run"]
-    assert facts["Summary"]["Model_version"] == "v19" and info["version"] == "2.2.11"
+    assert "https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/r3nr35vg" in facts["Summary"]["Training_run"]
+    assert facts["Summary"]["Model_version"] == "v26" and info["version"] == "2.3.1"
     assert facts["Summary"]["Version"] == info["version"]
 
 
@@ -278,7 +278,8 @@ def test_a_failed_forward_pass_is_an_error_not_a_no_video_report(monkeypatch):
     success, response = asyncio.run(service.predict(types.SimpleNamespace(outputMode="json")))
     body = json.loads(response.body)
     assert success is False and response.status_code == 500
-    assert body["success"] is False and body["errorCode"] == "PROCESSING_ERROR" and "out of memory" in body["message"]
+    assert body["success"] is False and body["errorCode"] == "PROCESSING_ERROR"
+    assert body["message"] == "Error processing json output: RuntimeError"  # never the text of the error
 
 
 def test_no_usable_clip_is_still_reported_as_no_video(monkeypatch):
@@ -395,9 +396,9 @@ def test_a_lesion_threshold_override_replaces_one_finding_and_is_named_in_the_op
                                                     physiology=True, lesion=True, weights_sha256=SHA)
 
 
-def test_the_shipped_configuration_flags_thrombus_above_0_40():
+def test_the_shipped_configuration_flags_thrombus_above_0_25():
     config = json.loads((Path(__file__).resolve().parents[1] / "models/config.json").read_text(encoding="utf-8"))
-    assert config["Thresholds"]["lesion_threshold_overrides"] == {"thrombus": 0.4}  # 2.2.0: the v15 CTO override (0.70) is dropped; v19 CTO at specificity_99
+    assert config["Thresholds"]["lesion_threshold_overrides"] == {"thrombus": 0.25}  # 2.3.0, model v26 (0.40 with v15 and v19); CTO at specificity_99
 
 
 # -- model v15: study-level lesion probabilities, the model's own dominance, the unsupported posterior LV branch ------

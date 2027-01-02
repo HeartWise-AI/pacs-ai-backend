@@ -28,7 +28,10 @@ The encoder runs **at most twice per study**:
 
 | Container version | Model | Hugging Face revision | Training run (Weights & Biases, `mhi_ai/deepcoro-segmentation`) |
 |---|---|---|---|
-| **2.2.4** (this one) | **v19** (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| **2.3.1** (this one) | **v26** | same revision as 2.3.0 | release run [`r3nr35vg`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/r3nr35vg) |
+| 2.3.0 | v26 | `heartwise/DeepCORO_JEPA@d06e888` (branch `v26`, tag `v26.1`) | release run [`r3nr35vg`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/r3nr35vg) (an average of trained models) |
+| 2.2.14 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
+| 2.2.4 to 2.2.13 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.3 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.2 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
 | 2.2.1 | v19 (point release v19.2) | same revision as 2.2.0 | [`78768630`](https://wandb.ai/mhi_ai/deepcoro-segmentation/runs/78768630) |
@@ -46,6 +49,127 @@ The encoder runs **at most twice per study**:
 
 The served weights are the ones exported from the checkpoint of that training run; `data/model_facts.json`
 (`Summary.Training_run`) and `model_config.json` of the Hugging Face revision carry the same link.
+
+**What 2.3.1 changes against 2.3.0:** same model, weights, thresholds, display and rules; every output number is the same.
+
+- **Report.** The compact report quotes the FFR/iFR test AUROC of the model that made the result (v26: 0.68). 2.3.0 also printed 0.71, the value of v19.
+- **GPU memory.** Encoder Linear and Conv weights stored in bfloat16, 16 clips per encoder block, `expandable_segments`, and at most
+  11,000 MiB reserved by PyTorch (`logic.limit_gpu_cache`). Whole process (`nvidia-smi`, development server, three exams of 12 runs): 11,446 MiB
+  against 22,226 MiB with this image's packages (PyTorch 2.11.0+cu128). Checked bit for bit against 2.3.0 on the same GPU: 200 diagnostic and 50 post-PCI validation studies, 42,500 numbers, 0 different
+  (PyTorch 2.14); 60 diagnostic studies again with PyTorch 2.11.0+cu128, 10,200 numbers, 0 different.
+- A first attempt that also ran the mask decoders one run at a time changed the shown stenosis by more than 10 points in 0.24% of segments
+  (limit set before: 0.1%). It was rejected.
+- The report text changes, so 2.3.1 does not declare `provenance.sameOutputsAs`.
+
+**What 2.3.0 changes against 2.2.14:** it serves **model v26** (weights SHA-256 `8e7ffaf6…2a05`, release dossier `DeepCoro_Integrated/v26/`
+on the model NAS) instead of v19. The request, the keys of the result, the rules of the report and the final reading (fr9) are unchanged.
+
+- **Model.** The equal-weight average of three trained models (v16, v17, v19.2): one set of weights, at most two encoder passes. It carries two
+  mask decoders on the same encoder (`model_config.json` `mask_decoder_views: true`). `mask_decoder` (trained on 9,590 images) places the crops and
+  weights them; `mask_decoder_views` (that of the averaged model) weights the full views and gives the mask sizes the occluded head was trained with.
+  Weights without `mask_decoder_views.*` load and run as before; the loader refuses weights and `model_config.json` that disagree.
+- **Test** (2,148 studies, 2,048 patients, read once, pre-registered rule met; v26 against v19 on the same studies): macro AUROC 0.911 against 0.900
+  (+0.010 [0.006, 0.015]); mean r 0.560 against 0.548 (+0.012 [0.003, 0.021]); LAD FFR/iFR AUROC 0.682 against 0.666 (+0.016 [−0.017, 0.050]);
+  CTO AUPRC 0.177 against 0.165 and thrombus 0.385 against 0.374 (not significant); calcification 0.207 against 0.194 (+0.013 [0.002, 0.026]).
+- **Thresholds**, all fitted on the 4,647 validation studies: FFR/iFR 0.5111 / 0.622, calcification 0.3415, CTO 0.1588,
+  dominance 0.0996, possible stent 0.0753; significant flag per segment in `thresholds.json` of the Hugging Face revision.
+- **100% (occluded)** from P(occluded) > **0.45** (0.50 with v19) and **thrombus** from **0.25** (0.40 with v19), chosen by the principal investigator
+  on validation (2026-12-29). Occluded: sensitivity 0.31, PPV 0.50, a false display in 5.7% of studies (v19: 0.27, 0.61, 3.2%). Thrombus:
+  sensitivity 0.26, PPV 0.24, a false flag in 3.0% of studies (v19: 0.21, 0.25, 2.4%).
+- **Display.** cal2 refitted (11 / 23 / 36 / 49); severe display thresholds `ppv50-2` (prox_rca 0.131, mid_rca 0.229, dist_rca 0.220, pda 0.309, posterolateral 0.412, left_main 0.119, prox_lad 0.178, mid_lad 0.185, dist_lad 0.428, D1 0.590, prox_lcx 0.202, mid_lcx 0.307, om2 0.590; still none for D2, distal LCx, OM1 and
+  ramus); chance calibration `cir2`. The v19 files are kept as `data/*_v19.json`: a stored v19 result is drawn with its own mapping, chances, figures and texts.
+- **Parity.** `models/deepcoro_model` with the released `model.safetensors` gives the outputs of the research code exactly (largest difference 0.0,
+  112 outputs) on all 4,647 validation studies, from the training AVI files.
+- **Example.** `docs/examples/` holds invented network outputs passed through this container's `postprocess`, thresholds, display,
+  diagnosis and report code: no patient, no study. The 2.2.14 example is kept in `tests/fixtures/` as a stored v19 result and is drawn
+  byte for byte as 2.2.14 drew it.
+- **DICOM path.** 10 validation studies written as DICOM from the training AVI files (so compressed twice) went through `load_model` and
+  JSON- and HTML-mode predict of this code with the released files: two encoder passes, reports drawn, largest difference 0.05 on a
+  probability and 3.6 points on a stenosis estimate, 4 of 170 stenosis calls changed; peak GPU memory 11.3 GB (9 runs).
+- **Not done before the merge:** no image was built, so no original DICOM went through the built image.
+- The outputs change, so 2.3.0 does not declare `provenance.sameOutputsAs`.
+
+**What 2.2.14 changes against 2.2.13:** words only (owner's decision, 2026-12-28). A lesion the model flags but shows below 70% (left
+main 45%) reads like any other lesion, by the word of its % and its %. The words that followed it are gone (final reading rules fr9):
+
+| Place | 2.2.13 | 2.2.14 |
+|---|---|---|
+| Final reading | mid LCx mild to moderate ~40% (flagged by the model, to verify) · Cx moyenne légère à modérée ~40 % (signalée par le modèle, à vérifier) | mid LCx mild to moderate ~40% · Cx moyenne légère à modérée ~40 % |
+| Schema legend | Flagged by the model, to verify: shown below 70% (left main 45%) · Signalée par le modèle, à vérifier : … | Dashed outline: stenosis flagged but shown below 70% (left main 45%) · Contour en tirets : sténose signalée mais affichée sous 70 % (tronc commun 45 %) |
+| Hover text of a schema label | shown 47%, mild to moderate (flagged by the model, to verify); … (flagged, shown below 70%; chance ≥70%: 22%) | shown 47% (Mild to moderate); … (stenosis flagged, shown below 70%; chance ≥70%: 22%) · … (sténose signalée, affichée sous 70 % ; probabilité ≥70 % : 22 %) |
+| Hover text of a table row; "Flagged" · "Signalée" chip | starts with the word and the flag; chip | starts with the model estimate, like the other rows; no chip |
+| Segment detail | Mild to moderate (flagged by the model, to verify) · chance ≥70%: 22% | Mild to moderate · chance ≥70%: 22% |
+| Method details | keeps the word of its % and reads "flagged by the model, to verify" | keeps the word of its % · garde le mot de son % |
+| Diagnosis | Flagged by the model, to verify (shown below 70%, left main 45%): Mid LCx (mild to moderate, 47%, …) | Stenosis flagged but shown below 70% (left main 45%): Mid LCx (mild to moderate, 47%, …) |
+
+- **Kept:** the stored fields (`significant`, `prob_significant`, `display_state` `possible`, `display_severity`, percentages, thresholds), the
+  colours and the dashed outline. Such a lesion is still named below 30%. `tests/test_no_flag_words.py` compares every field that is not a
+  text with what 2.2.13 wrote for the same outputs, and looks for the words in every text and page.
+- Branches with the same word, % and findings share a phrase, flagged or not: "D1, D2 mild to moderate ~40%". With the ramus
+  the French is masculine plural: "OM1, ramus légers à modérés ~40 %" (feminine up to fr8).
+- The diagnosis, in English only, lists the flagged segments, not every segment below 70%.
+- **Stored results:** one stored by 2.2.11, 2.2.12 or 2.2.13 (fr7, fr8) is checked against its own text, which is not changed, and its
+  page is drawn with the words of fr9; the method details say "fr9; stored as fr8". Its stored diagnosis and reading, and what
+  api-pacs, the chat or a saved PDF print from them, keep the old words. Earlier results render byte for byte as before.
+- **Deploy order:** first the viewer, study-service and the chat that read the rules fr9, then this container. A reader that does not
+  know fr9 can show the study as not assessed. Nothing in this repository enforces the order.
+- A 2.2.13 container answers 422 to a result stored by 2.2.14 (unknown rules fr9): after a rollback, run those studies again.
+- The diagnosis text changes, so 2.2.14 does not declare `provenance.sameOutputsAs`.
+
+**What 2.2.13 changes against 2.2.12:** corrections after a review of 2.2.12. The JSON result is the one 2.2.12 writes, byte for byte
+(rules fr8, same texts), so a result stored by either version opens in both, and one stored by 2.2.12 is redrawn with these corrections.
+
+| Place | 2.2.12 | 2.2.13 |
+|---|---|---|
+| French hover texts | affiché 47 %, légère à modérée (…) · affiché normal (Normal) | sténose affichée 47 %, légère à modérée (…) · aucune sténose affichée (Normal) |
+| French words for an occlusion | Occlus · 100 % (occlus) | Occluse · 100 % (occluse) |
+| Method details, next to the final reading rules | is marked as flagged, to verify | keeps its word, followed by "flagged by the model, to verify" · garde son mot, suivi de « signalée par le modèle, à vérifier » |
+| Schema, occluded left main | its label could cover the start of the label of the proximal LAD | the labels are apart |
+| Schema, occluded distal RCA (right dominance) | its label covered the start of the label of the posterolateral branch | the labels are apart |
+
+- **A flagged segment without a shown %** (this model never stores one; DeepCoro_CLIP generic, which uses the same drawing, does): the
+  hover text of its "–" in the segment detail starts with the flag, and the label "Tronc commun · signalée" is clear of the next one.
+- **Model facts:** the drawing served now and the one kept for results without a final reading are described apart.
+- **Container log** (`utils/private_log.py`, which covers the whole process): an error is logged by its type and place, without its text,
+  which could repeat a DICOM value. The same holds for a warning, every log record except the constant messages of uvicorn, and an
+  error nothing caught. The access log of uvicorn has the method, the known route and the status; nginx logs no request. The tests
+  (`tests/test_private_logs.py`, `../tests/private_log_suite.py`) run every path with invented identifiers, also in a served process,
+  and look for them in the output.
+- **Error answers** carry a fixed message, the type of the error and an `errorCode`, never the text of the error or a part of the
+  request: `PROCESSING_ERROR`, `MODEL_ERROR`, `UNSUPPORTED_OUTPUT_MODE` (the mode asked for is no longer repeated) and, for a request
+  of another shape, 422 `INVALID_REQUEST` instead of the default answer, which repeats the values sent. An exception outside
+  the prediction (middleware, dependency, body) gets the same 500. An `AttributeError` of the code is a `PROCESSING_ERROR`, no longer a 501. `/inference/render-report`
+  names the first bad field, never a key it does not know.
+- `models/deepcoro_model/integrated_study.py` (offline) prints its progress without the study UID; a video that is missing or
+  unreadable is reported without its path, and OpenCV and FFmpeg, which print it, are silenced.
+- Results stored by 2.2.11 (fr7) and earlier render byte for byte as before. No `provenance.sameOutputsAs`: the log lines are inside
+  functions of `logic.py` that use the network, which the release check does not accept as unchanged.
+
+**What 2.2.12 changes against 2.2.11:** words only (owner's rule, 2026-12-24). A lesion the model flags but shows below 70% (left
+main 45%) was read "mild to moderate ~45% (flagged by the model, to verify)" in the final reading, and still called "possible
+significant lesion" elsewhere. Final reading rules fr8 write the same reading as fr7 and use its words everywhere:
+
+| Place | 2.2.11 | 2.2.12 |
+|---|---|---|
+| Schema legend | Possible significant lesion: flagged, shown below 70% (left main 45%) · Lésion significative possible : signalée, affichée sous 70 % (tronc commun 45 %) | Flagged by the model, to verify: shown below 70% (left main 45%) · Signalée par le modèle, à vérifier. Only the French page (`?language=fr`) adds the limits in French: affichée sous 70 % (tronc commun 45 %) |
+| Hover text of a schema label | shown 47% (Mild to moderate); … (flagged but shown below 70%: possible significant lesion; chance ≥70%: 22%) | shown 47%, mild to moderate (flagged by the model, to verify); … (flagged, shown below 70%; chance ≥70%: 22%) |
+| Hover text of a table row or of the % in the segment detail | the category alone, or none | starts with "Mild to moderate (flagged by the model, to verify)" |
+| Segment detail | Possible significant lesion · chance ≥70%: 22% | Mild to moderate (flagged by the model, to verify) · chance ≥70%: 22% |
+| Method details | The significant flag …; is a possible significant lesion | The model flag (output significant) …; keeps the word of its % and reads "flagged by the model, to verify" |
+| Diagnosis | Possible significant lesion (flagged, shown below 70%, left main 45%): Mid LCx (47%, …) | Flagged by the model, to verify (shown below 70%, left main 45%): Mid LCx (mild to moderate, 47%, …) |
+
+- **French gender:** in the final reading the words agree with the segment, the subject of the sentence ("tronc commun léger ~25 %
+  (signalé par le modèle, à vérifier)"). Everywhere else the words for the severity, the flag, what is shown and an occlusion qualify
+  the stenosis and are feminine for every segment, left main and ramus included ("Légère (signalée par le modèle, à vérifier)";
+  "signalée, affichée sous 70 %"; 2.2.12 still had "affiché 47 %" and "Occlus", corrected in 2.2.13). The label "Normal" and the
+  tags of a finding ("Calcifié") do not change.
+- **Kept on purpose:** `P(significant)` · `P(significative)`, the name of the output `prob_significant` (a reported stenosis of 70% or
+  more, left main 50%), and "no significant disease" / "mild disease, no significant stenosis" on a vessel without a named lesion.
+- **Stored fields do not change:** `display_state` stays `possible`, and `display_severity`, percentages, probabilities, flags and the
+  text of the final reading are those of 2.2.11; `final_reading.rules` is `fr8`. The diagnosis text changes, so 2.2.12 does not
+  declare `provenance.sameOutputsAs`.
+- Results stored by 2.2.11 (fr7) and earlier render byte for byte as before (`tests/test_flagged_wording.py`). A 2.2.11 container
+  answers 422 to a result stored by 2.2.12 (unknown rules fr8): after a rollback, run those studies again.
 
 **What 2.2.11 changes against 2.2.8:** words, drawing and the state of the left main only (owner decisions, 2026-12-24). Same
 weights (same `weightsSha256`), thresholds, probabilities, flags and shown percentages. 2.2.9 and 2.2.10 were merged but never
@@ -905,11 +1029,17 @@ Notes:
   built image (RTX 3090, driver 570.124, MHI, 2026-11-15): 1.5 GiB after loading; 8.6 GiB during a 7-run study and
   13.1 GiB during a 12-run study (the 12 longest runs of a 37-run study, 98 to 225 frames); 13.6 and 14.8 GiB were
   seen after three different 7-run studies in one process, with v15 and with v13 weights (the allocator keeps
-  memory between studies of different shapes). Declared peak stays **11 GB** (`resources.peakMemoryMiB` 11000):
+  memory between studies of different shapes). The declared peak was **11 GB** up to 2.2.14
+  (`resources.peakMemoryMiB` 11000; for 2.3.0 and 2.3.1 see the next points):
   the PACS-AI gateway reserves the declared peak times `MODEL_GPU_MEMORY_RESERVATION_PERCENT` (150% on MHI, so
   16.5 GB), which covers the process totals above. Declaring the process total itself (16000) made the gateway refuse
   every prediction on a 24 GB card ("model peak exceeds schedulable GPU budget": 24000 MiB reserved against 20468
   schedulable), which is what happened on the first deployment of 2.0.0 on 2026-11-15.
+- **Peak memory of 2.3.1: 11600 MiB declared.** This is the whole process, not the tensors alone: at most 11,000 MiB reserved by PyTorch plus about 510 MiB
+  of CUDA context (development server; 11,446 MiB seen on three exams of 12 runs with this image's packages). At 150% the gateway reserves 17,400 MiB. Not measured on the MHI card yet.
+- **Peak memory of 2.3.0: 12500 MiB declared.** The second mask decoder keeps one more set of full-view masks. Three predictions of 12 runs
+  each (development server, memory allocated by PyTorch): 11,437 to 11,758 MiB with v26 against 9,626 to 10,051 MiB with v19. At 150% the
+  gateway reserves 18,750 MiB, below the 20,468 schedulable on the 24 GB card. Not measured on the MHI card before the merge.
 - **PyTorch build.** `requirements.txt` pins `torch 2.11.0+cu128` and `torchvision 0.26.0+cu128` (CUDA 12.8) since
   2.0.0; 1.1.2 to 1.4.1 pinned `2.14.1+cu130` (CUDA 13.0), which was run on an RTX PRO 5000 Blackwell with driver
   615.71 but needs a driver newer than the 570 series. The CUDA 12.8 build contains kernels up to Blackwell (sm_120)

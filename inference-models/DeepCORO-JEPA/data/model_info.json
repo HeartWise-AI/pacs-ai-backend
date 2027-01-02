@@ -4,19 +4,19 @@
   "domainName": "Cardiology",
   "stage": "ai_inference",
   "modality": "Angiogram",
-  "version": "2.2.11",
+  "version": "2.3.1",
   "provenance": {
     "sourceRepository": "HeartWise-AI/pacs-ai-backend",
     "sourceRevision": null,
     "modelRepository": "heartwise/DeepCORO_JEPA",
-    "modelRevision": "6e192ebdee3b968ad29cb45332fd7eabac7689ba",
+    "modelRevision": "d06e888bfeb5d7279c10bc587c46865ea69420a4",
     "weightsPath": "model.safetensors",
-    "weightsSha256": "8af2e27adb0978b5e610d21dc838d1fc34f23b22f740d9f06e47205010767eed"
+    "weightsSha256": "8e7ffaf685fe638f8280c6d88e6f6bbbc04b5e8d6a6354d02057bd49bce82a05"
   },
   "resources": {
     "gpuRequired": true,
     "residentMemoryMiB": 1700,
-    "peakMemoryMiB": 11000,
+    "peakMemoryMiB": 11600,
     "maxConcurrentInferences": 1,
     "idleTimeoutSeconds": 600
   },

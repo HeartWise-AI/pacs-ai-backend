@@ -39,6 +39,8 @@ type InferenceQueryServiceInterface interface {
 	GetProcessingRunExecutionResult(ctx context.Context, data types.GetProcessingRunExecutionResult) (types.ProcessingRunExecutionResult, error)
 	// GetStudyLatestModelResults returns the latest completed result per model for one study.
 	GetStudyLatestModelResults(ctx context.Context, data types.GetStudyLatestModelResults) (types.StudyLatestModelResults, error)
+	// GetWorklistHeadlines returns the main result of each study of a page of the study list.
+	GetWorklistHeadlines(ctx context.Context, data types.GetWorklistHeadlines) (types.WorklistHeadlines, error)
 	// GetProcessingRunExecutionReport re-renders the HTML report of one completed execution.
 	GetProcessingRunExecutionReport(ctx context.Context, data types.GetProcessingRunExecutionReport) (types.ModelReport, error)
 	// GetStudyJobReport re-renders the HTML report of one legacy study-service job.
@@ -50,6 +52,10 @@ type InferenceQueryServiceInterface interface {
 	GetStudyRunLabels(ctx context.Context, data types.GetRunLabels) (types.RunLabels, error)
 	AddStudyRunLabel(ctx context.Context, data types.ChangeRunLabel) (types.RunLabels, bool, error)
 	RemoveStudyRunLabel(ctx context.Context, data types.ChangeRunLabel) (types.RunLabels, error)
+	ReplaceStudyRunLabel(ctx context.Context, data types.ChangeRunLabel) (types.RunLabels, error)
+	// The run a person chose as the best result of its exam, model and phase.
+	ChooseStudyBestRun(ctx context.Context, data types.ChooseBestRun) (types.BestRun, error)
+	UndoStudyBestRun(ctx context.Context, data types.ChooseBestRun) (types.BestRun, error)
 	GetRunLabelCatalog(ctx context.Context, tenantID string) (types.RunLabelCatalog, error)
 	// GetModelFeedBackByUser gets the model feedback by user
 	GetModelFeedBackByUser(ctx context.Context, data types.GetModelFeedbackByUser) (types.GetModelFeedbackResult, error)

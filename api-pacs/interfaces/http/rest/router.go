@@ -11,15 +11,19 @@ package rest
 
 import (
 	"api-pacs/internal/logredact"
+	"context"
+	"errors"
 	"expvar"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -31,6 +35,9 @@ import (
 	"api-pacs/interfaces/http/rest/middlewares/requestbody"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	accessEntity "api-pacs/module/access/domain/entity"
+	inferenceServiceTypes "api-pacs/module/inference/infrastructure/service/types"
+	orchestratorEntity "api-pacs/module/orchestrator/domain/entity"
+	orchestratorREST "api-pacs/module/orchestrator/interfaces/http/rest"
 	reportTemplateEntity "api-pacs/module/reporttemplate/domain/entity"
 	reportTemplateREST "api-pacs/module/reporttemplate/interfaces/http/rest"
 )
@@ -41,10 +48,14 @@ type ChiRouterInterface interface {
 	Serve(port int)
 }
 
-type router struct{}
+type router struct {
+	// chatStreams holds the open chat sockets, closed when the server stops.
+	chatStreams *orchestratorREST.ChatStreams
+}
 
 type inferenceWorklistHandlers struct {
 	getStatuses        http.HandlerFunc
+	getHeadlines       http.HandlerFunc
 	streamEvents       http.HandlerFunc
 	getRunHistory      http.HandlerFunc
 	getRunDetail       http.HandlerFunc
@@ -59,6 +70,7 @@ type inferenceWorklistHandlers struct {
 	getStudyJobResult  http.HandlerFunc
 	runStudyModel      http.HandlerFunc
 	deriveInputs       http.HandlerFunc
+	suggestRunPhase    http.HandlerFunc
 	getStudyMedia      http.HandlerFunc
 	getStudyMediaFile  http.HandlerFunc
 	// Cancelling the waiting models of a run is open to the same users as
@@ -69,6 +81,9 @@ type inferenceWorklistHandlers struct {
 	getRunLabels       http.HandlerFunc
 	addRunLabel        http.HandlerFunc
 	removeRunLabel     http.HandlerFunc
+	replaceRunLabel    http.HandlerFunc
+	chooseBestRun      http.HandlerFunc
+	undoBestRun        http.HandlerFunc
 	getRunLabelCatalog http.HandlerFunc
 }
 
@@ -110,6 +125,25 @@ type chatFeedbackHandlers struct {
 func mountChatFeedbackRoutes(r chi.Router, vote func(http.Handler) http.Handler, handlers chatFeedbackHandlers) {
 	r.With(vote).Put("/threads/{threadID}/messages/{messageID}/feedback", handlers.submit)
 	r.With(vote).Delete("/threads/{threadID}/messages/{messageID}/feedback", handlers.remove)
+}
+
+type chatStreamHandlers struct {
+	stream     http.Handler
+	getTurn    http.HandlerFunc
+	cancelTurn http.HandlerFunc
+}
+
+// mountChatStreamRoutes exposes chat turns and their event socket. It mounts
+// nothing unless CHAT_STREAMING_ENABLED is true: the routes answer 404. The
+// socket route applies the same two guards itself, because a browser can send
+// its session only in the first frame. See docs/chat-streaming.md.
+func mountChatStreamRoutes(r chi.Router, authenticate, acceptPolicy func(http.Handler) http.Handler, handlers chatStreamHandlers) {
+	if !orchestratorEntity.ChatStreamingEnabled() {
+		return
+	}
+	r.Method(http.MethodGet, "/threads/{threadID}/stream", handlers.stream)
+	r.With(authenticate, acceptPolicy).Get("/threads/{threadID}/turns/{turnID}", handlers.getTurn)
+	r.With(authenticate, acceptPolicy).Post("/threads/{threadID}/turns/{turnID}/cancel", handlers.cancelTurn)
 }
 
 type chatFeedbackAdminHandlers struct {
@@ -171,6 +205,11 @@ func mountInferenceWorklistRoutes(
 		r.Use(authenticate)
 		r.Use(acceptPolicy)
 		r.Get("/worklist/status", handlers.getStatuses)
+		if inferenceServiceTypes.WorklistHeadlinesEnabled() {
+			// Main result of each study (WORKLIST_HEADLINES_ENABLED): off, the route answers 404.
+			// A read: POST keeps the study UIDs out of the address and of the access logs.
+			r.Post("/worklist/headlines", handlers.getHeadlines)
+		}
 		r.Get("/worklist/events", handlers.streamEvents)
 		r.Get("/worklist/studies/{studyInstanceUID}/runs", handlers.getRunHistory)
 		r.Get("/processing/runs/{runId}", handlers.getRunDetail)
@@ -181,6 +220,7 @@ func mountInferenceWorklistRoutes(
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/result", handlers.getStudyJobResult)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/run", handlers.runStudyModel)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/derive-inputs", handlers.deriveInputs)
+		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/models/{modelId}/phase-advice", handlers.suggestRunPhase)
 		r.Get("/worklist/studies/{studyInstanceUID}/media", handlers.getStudyMedia)
 		r.Get("/media/{mediaId}", handlers.getStudyMediaFile)
 		r.With(useModels).Post("/processing/runs/{runId}/cancel", handlers.cancelRun)
@@ -188,6 +228,9 @@ func mountInferenceWorklistRoutes(
 		r.Get("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.getRunLabels)
 		r.With(useModels).Post("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.addRunLabel)
 		r.With(useModels).Delete("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.removeRunLabel)
+		r.With(useModels).Put("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/labels", handlers.replaceRunLabel)
+		r.With(useModels).Put("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/best-run", handlers.chooseBestRun)
+		r.With(useModels).Delete("/worklist/studies/{studyInstanceUID}/jobs/{studyServiceJobId}/best-run", handlers.undoBestRun)
 
 		r.Group(func(r chi.Router) {
 			r.Use(manageProcessing)
@@ -283,6 +326,10 @@ func mountReportTemplateRoutes(
 		r.Post("/report-templates/{templateId}/duplicate", handlers.Duplicate)
 		r.Get("/report-templates/{templateId}/versions", handlers.Versions)
 		r.Post("/report-templates/{templateId}/render", handlers.Render)
+		if reportTemplateEntity.AIFieldsEnabled() {
+			// AI fields of a report (REPORT_TEMPLATE_AI_FIELDS_ENABLED): off, the route answers 404.
+			r.Post("/report-templates/{templateId}/ai-fields/{fieldId}/generate", handlers.GenerateAIField)
+		}
 		r.Get("/report-elements", handlers.Library)
 		r.Post("/report-elements/studies/{studyInstanceUID}/resolve", handlers.Resolve)
 	})
@@ -372,6 +419,12 @@ func (router *router) InitRouter() *chi.Mux {
 	userQueryController := interfaces.ServiceContainer().RegisterUserRESTQueryController()
 	accessController := interfaces.ServiceContainer().RegisterAccessRESTController()
 	orthancUploadController := interfaces.ServiceContainer().RegisterOrthancUploadController()
+
+	router.chatStreams = orchestratorREST.NewChatStreams(orchestratorController.OrchestratorServiceInterface, func(next http.Handler) http.Handler {
+		return iamMiddleware.TokenSessionAuthGuard(iamMiddleware.PolicyAcceptanceGuard(next))
+	}, func(next http.Handler) http.Handler {
+		return iamMiddleware.TokenSessionRecheckGuard(iamMiddleware.PolicyAcceptanceGuard(next))
+	}, orchestratorREST.ChatStreamConfigFromEnvironment())
 
 	// create router
 	r := chi.NewRouter()
@@ -558,6 +611,7 @@ func (router *router) InitRouter() *chi.Mux {
 					iamMiddleware.RequireAllModels,
 					inferenceWorklistHandlers{
 						getStatuses:        inferenceQueryController.GetWorklistStudyStatuses,
+						getHeadlines:       inferenceQueryController.GetWorklistHeadlines,
 						streamEvents:       inferenceQueryController.StreamWorklistEvents,
 						getRunHistory:      inferenceQueryController.GetStudyProcessingRunHistory,
 						getRunDetail:       inferenceQueryController.GetProcessingRunDetail,
@@ -570,12 +624,16 @@ func (router *router) InitRouter() *chi.Mux {
 						getStudyJobResult:  inferenceQueryController.GetStudyJobResult,
 						runStudyModel:      inferenceCommandController.RunStudyModel,
 						deriveInputs:       inferenceCommandController.DeriveUpstreamInputs,
+						suggestRunPhase:    inferenceCommandController.SuggestRunPhase,
 						getStudyMedia:      inferenceQueryController.GetStudyMedia,
 						getStudyMediaFile:  inferenceQueryController.GetStudyMediaFile,
 						cancelRun:          inferenceCommandController.CancelProcessingRun,
 						getRunLabels:       inferenceQueryController.GetStudyRunLabels,
 						addRunLabel:        inferenceQueryController.AddStudyRunLabel,
 						removeRunLabel:     inferenceQueryController.RemoveStudyRunLabel,
+						replaceRunLabel:    inferenceQueryController.ReplaceStudyRunLabel,
+						chooseBestRun:      inferenceQueryController.ChooseStudyBestRun,
+						undoBestRun:        inferenceQueryController.UndoStudyBestRun,
 						getRunLabelCatalog: inferenceQueryController.GetRunLabelCatalog,
 					},
 				)
@@ -638,6 +696,11 @@ func (router *router) InitRouter() *chi.Mux {
 
 			// orchestrator module
 			r.Route("/orchestrator", func(r chi.Router) {
+				mountChatStreamRoutes(r, iamMiddleware.TokenSessionAuthGuard, iamMiddleware.PolicyAcceptanceGuard, chatStreamHandlers{
+					stream:     router.chatStreams,
+					getTurn:    orchestratorController.GetChatTurn,
+					cancelTurn: orchestratorController.CancelChatTurn,
+				})
 				r.Group(func(r chi.Router) {
 					r.Use(iamMiddleware.TokenSessionAuthGuard)
 					r.Use(iamMiddleware.PolicyAcceptanceGuard)
@@ -842,10 +905,38 @@ func FileServer(r chi.Router, path string, root http.FileSystem) {
 func (router *router) Serve(port int) {
 	log.Printf("[SERVER] REST server running on :%d", port)
 	server := newHTTPServer(port, router.InitRouter())
+	stopped := make(chan struct{})
+	if orchestratorEntity.ChatStreamingEnabled() {
+		// Tell the chat clients to reconnect before the process ends. Without
+		// chat streaming a signal ends the process at once, as before.
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, syscall.SIGTERM, os.Interrupt)
+		go func() {
+			<-signals
+			stopServer(server, router.chatStreams)
+			close(stopped)
+		}()
+	}
 	err := server.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		<-stopped
+		return
+	}
 	if err != nil {
 		log.Fatalf("[SERVER] REST server failed %v", err)
 	}
+}
+
+// chatStreamStopTimeout stays below the 10 s Docker waits before killing.
+const chatStreamStopTimeout = 5 * time.Second
+
+// stopServer closes the chat sockets (1012: reconnect and resume), then the
+// server. Other requests in flight are cut, as they are without a signal handler.
+func stopServer(server *http.Server, streams *orchestratorREST.ChatStreams) {
+	ctx, cancel := context.WithTimeout(context.Background(), chatStreamStopTimeout)
+	defer cancel()
+	streams.Shutdown(ctx)
+	_ = server.Close()
 }
 
 const (

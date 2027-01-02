@@ -182,6 +182,7 @@ func newViewerRunFixture(t *testing.T) *viewerRunFixture {
 		InferenceProcessingRunRepositoryInterface: fixture.runs,
 		InferenceQuotaManagerInterface:            fixture.quota,
 		OrthancAPIInterface:                       &manualReprocessOrthancAPI{local: true},
+		OrthancCommandServiceInterface:            storedExamGate(&manualReprocessOrthancAPI{local: true}),
 		TenantStudies:                             retrievedTenantStudies{"tenant-a": {"1.2.3"}},
 		ProcessingDispatcherInterface: &guardedProcessingDispatcher{
 			dispatchCall:          fixture.dispatchCalls,
@@ -194,6 +195,8 @@ func newViewerRunFixture(t *testing.T) *viewerRunFixture {
 			ModelID: "deepcoro-jepa", ModelName: "DeepCORO-JEPA", Version: "1.3.0", SupportedDicomModalities: []string{"XA"},
 		}},
 		inferenceContainerReadinessPollInterval: time.Millisecond,
+		// The model has no fact about partial exams (partial_exam.go).
+		ModelFacts: func(context.Context, entity.InferenceIngestionJob) (map[string]interface{}, error) { return nil, nil },
 	}
 	return fixture
 }
@@ -353,6 +356,7 @@ func TestCreateViewerModelRunAcceptsContainerIDAsModelReference(t *testing.T) {
 func TestCreateViewerModelRunRejectsStudyThatIsNotLocal(t *testing.T) {
 	fixture := newViewerRunFixture(t)
 	fixture.service.OrthancAPIInterface = &manualReprocessOrthancAPI{local: false}
+	fixture.service.OrthancCommandServiceInterface = storedExamGate(fixture.service.OrthancAPIInterface)
 
 	_, err := fixture.service.CreateViewerModelRun(context.Background(), viewerRunInput())
 
@@ -458,7 +462,33 @@ func TestCreateViewerModelRunHonorsRequestedModalityWhenAJobExists(t *testing.T)
 		require.Equal(t, canonicalStudyServiceModality("CR"), dispatched.Modality)
 	})
 
-	t.Run("job covering the modality is reused and dispatches it", func(t *testing.T) {
+	// Before the exam completeness gate the run put its candidate under this
+	// automatic job. It now takes a job of its own, for the modality asked:
+	// the automatic job's candidates stay the automatic pipeline's.
+	t.Run("an automatic job covering the modality is left alone and the modality is dispatched", func(t *testing.T) {
+		fixture := newViewerRunFixture(t)
+		multiModality(fixture)
+		fixture.query.jobs = []entity.InferenceIngestionJob{{
+			ID: "both", TenantID: "tenant-a", ModelID: "registration-1", ContainerID: "container-1",
+			ModelName: "CIED-AI", ModelVersion: "1.0.0", Modalities: []string{"DX", "CR"},
+			DICOMModality: "PACS_QUERY", Status: entity.InferenceIngestionJobStatusRunning,
+		}}
+		input := viewerRunInput()
+		input.Modality = "CR"
+
+		_, err := fixture.service.CreateViewerModelRun(context.Background(), input)
+
+		require.NoError(t, err)
+		require.Len(t, fixture.command.insertedJob, 1)
+		require.Equal(t, viewerIngestionJobSource, fixture.command.insertedJob[0].DICOMModality)
+		require.Equal(t, []string{"CR"}, fixture.command.insertedJob[0].Modalities)
+		require.Equal(t, canonicalStudyServiceModality("CR"), *fixture.plans[0].Executions[0].Modality)
+		dispatched := <-fixture.dispatchCalls
+		require.Equal(t, canonicalStudyServiceModality("CR"), dispatched.Modality)
+	})
+
+	t.Run("with the gate off the automatic job covering the modality is reused, as before", func(t *testing.T) {
+		t.Setenv("EXAM_COMPLETE_GATE_ENABLED", "false")
 		fixture := newViewerRunFixture(t)
 		multiModality(fixture)
 		fixture.query.jobs = []entity.InferenceIngestionJob{{
@@ -473,7 +503,6 @@ func TestCreateViewerModelRunHonorsRequestedModalityWhenAJobExists(t *testing.T)
 
 		require.NoError(t, err)
 		require.Empty(t, fixture.command.insertedJob)
-		require.Equal(t, canonicalStudyServiceModality("CR"), *fixture.plans[0].Executions[0].Modality)
 		dispatched := <-fixture.dispatchCalls
 		require.Equal(t, canonicalStudyServiceModality("CR"), dispatched.Modality)
 	})

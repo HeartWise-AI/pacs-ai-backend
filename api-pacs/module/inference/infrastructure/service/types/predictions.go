@@ -105,6 +105,8 @@ type PredictionExecution struct {
 	StartedAt       *time.Time `json:"startedAt"`
 	CompletedAt     *time.Time `json:"completedAt"`
 	DurationSeconds *float64   `json:"durationSeconds"`
+	// ExamCoverage: see ProcessingRunExecutionSummary.
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
 }
 
 // PredictionModel is the latest execution of one model on an exam.

@@ -140,13 +140,16 @@ func (repository *IAMCommandRepository) EndTokenSession(sessionID string, sessio
 // updateIfCurrent returns the state the session was in. Only an active one is
 // written: its expiry becomes ttl, and a ttl of zero deletes it.
 func (repository *IAMCommandRepository) updateIfCurrent(sessionID string, session entity.TokenSession, ttl time.Duration) (entity.SessionState, error) {
-	result, err := repository.RedisDBHandlerInterface.ExtendIfCurrent(
+	return sessionState(repository.RedisDBHandlerInterface.ExtendIfCurrent(
 		sessionID,
 		userSessionEpochKey(session.TenantID, session.UserID),
 		userSuspensionKey(session.TenantID, session.UserID),
 		session.Epoch,
 		ttl,
-	)
+	))
+}
+
+func sessionState(result types.KeyResult, err error) (entity.SessionState, error) {
 	if err != nil {
 		log.Println(err)
 		return "", errors.New(apiError.DatabaseError)

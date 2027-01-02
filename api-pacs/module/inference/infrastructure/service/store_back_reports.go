@@ -45,6 +45,16 @@ func (reports *StoreBackReports) RegisteredStoreBackReport(ctx context.Context, 
 	if err != nil {
 		return fail(apiError.MissingRecord)
 	}
+	// Only a diagnostic report is written to the study: the report of another
+	// procedure phase does not replace it and is never stored in the PACS.
+	if result.RunPhase != "" {
+		return fail(apiError.ReportNotAvailable)
+	}
+	// Nor a report made on a part of the exam: what is written to the
+	// study stays there, and reads as the model's reading of the exam.
+	if result.ExamCoverage.IsProvisional() {
+		return fail(apiError.ReportNotAvailable)
+	}
 	modelVersion := trimmedPointerValue(result.ModelVersion)
 	// No reader, so no language: the model's default report. Only a PDF is stored back,
 	// and no model with a language option writes one.

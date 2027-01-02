@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	stdErrors "errors"
+	"log"
 	"net/http"
 	"time"
 
@@ -160,6 +161,9 @@ type InferenceCommandController struct {
 	// UpstreamInputs previews the values a model computes from other models'
 	// stored results (derive-inputs). Nil answers that route with unavailable.
 	UpstreamInputs UpstreamInputsPreviewer
+	// RunPhaseSuggestions lists the procedure phases a run started by hand
+	// can be declared with. Nil answers that route with unavailable.
+	RunPhaseSuggestions RunPhaseSuggester
 	// ViewerUploads checks a viewer's upload-autorun claim for the AI usage
 	// log; nil logs every such claim as client-claimed.
 	ViewerUploads ViewerUploadChecker
@@ -367,6 +371,9 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		AllowModel:         allowModel,
 	})
 	if err != nil {
+		if writeModelRetiredError(w, err) {
+			return
+		}
 		if writeInferenceManagerError(w, err) {
 			return
 		}
@@ -378,6 +385,7 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		}
 		var httpCode int
 		var errorMsg string
+		errorCode := err.Error()
 
 		switch err.Error() {
 		case apiError.ModelGoingToSleep:
@@ -392,19 +400,24 @@ func (controller *InferenceCommandController) PredictInferenceModel(w http.Respo
 		case apiError.InferenceQuotaUnavailable:
 			httpCode = http.StatusServiceUnavailable
 			errorMsg = "Inference quota enforcement is temporarily unavailable."
-		case apiError.StudyNotAvailableLocally:
-			httpCode = http.StatusConflict
-			errorMsg = "The study is not stored locally."
 		default:
 			httpCode = http.StatusInternalServerError
 			errorMsg = "Please contact technical support."
+			if message := serviceTypes.ExamRefusalMessage(err.Error()); message != "" {
+				// A run refused for its exam: expected, said with its cause.
+				httpCode, errorMsg = http.StatusConflict, message
+				break
+			}
+			// The text of an unexpected error is not sent as a code.
+			errorCode = apiError.ServerError
+			log.Printf("[Predict] unexpected error: %v", err)
 		}
 
 		response := viewmodels.HTTPResponseVM{
 			Status:    httpCode,
 			Success:   false,
 			Message:   errorMsg,
-			ErrorCode: err.Error(),
+			ErrorCode: errorCode,
 		}
 
 		response.JSON(w)

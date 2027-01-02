@@ -62,6 +62,21 @@ func (upload StudyUpload) Abandoned(now time.Time) bool {
 	return idle && upload.InstanceCount == 0 && !upload.UploadedAt.After(now.Add(-AbandonedUploadAge))
 }
 
+// UploadSettleAfter is how long after its last request ended an upload is
+// taken as finished. STOW-RS has no "last request" mark: a client sending an
+// exam in several requests leaves the upload live between two of them. Models
+// start only once no request was accepted for this long.
+var UploadSettleAfter = 5 * time.Second
+
+// Finished reports whether the upload holds everything its client sent: it
+// is live (every instance stored is recorded), no request is storing, none
+// ended without telling what it stored, and none ended within
+// UploadSettleAfter. Never true while instances are written or deleted.
+func (upload StudyUpload) Finished(now time.Time) bool {
+	return upload.Status == UploadLive && upload.OpenRequests == 0 && upload.UncertainUntil == nil &&
+		!upload.StatusChangedAt.After(now.Add(-UploadSettleAfter))
+}
+
 // Accepts reports whether the upload takes more instances at now.
 func (upload StudyUpload) Accepts(now time.Time) bool {
 	return UploadReceiving.reachableFrom(upload.Status) && upload.ExpiresAt.After(now)

@@ -5,6 +5,8 @@ import os
 import signal
 from datetime import datetime, timezone
 
+from utils.private_log import error_kind, install_private_errors  # before any library: it covers their import
+
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from logic import CustomPredictionService
@@ -47,6 +49,8 @@ app = FastAPI(
     docs_url=None,  # Disable default docs
     redoc_url=None,  # Disable default redoc
 )
+
+install_private_errors(app)
 
 PredictionService = CustomPredictionService()
 
@@ -92,62 +96,68 @@ async def predict(request: PredictRequest):
     async with model_lifecycle.inference():
         try:
             PredictionService.load_model(config)
-        except Exception as e:
+        except Exception:  # logged by without_error_text
             return HTTPResponse(
-                status=500, success=False, message=str(e), error_code="MODEL_ERROR"
+                status=500, success=False, message="The model could not be loaded", error_code="MODEL_ERROR"
             ).to_response()
 
-        success, response = await PredictionService.predict(request)
-        if not success:
-            return response
-
-        output_mode = request.outputMode
-        if output_mode == "JSON":
+        try:
+            success, response = await PredictionService.predict(request)
+            return _answer(request.outputMode, response) if success else response
+        except Exception as e:  # not left to uvicorn, which logs the text of an error
+            print(f"Error in predict: {error_kind(e)}")
             return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=JsonPredictionResponse(**response),
+                status=500, success=False, message=f"Error processing the request: {type(e).__name__}", error_code="PROCESSING_ERROR"
             ).to_response()
 
-        if output_mode == "OHIF_ANNOTATIONS":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=OHIFPredictionResponse(**response),
-            ).to_response()
 
-        if output_mode == "HTML":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=HTMLPredictionResponse(**response),
-            ).to_response()
-
-        if output_mode == "WEB_APP":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=WebAppPredictionResponse(**response),
-            ).to_response()
-
-        if output_mode == "PDF":
-            return HTTPResponse(
-                status=200,
-                success=True,
-                message="Prediction successful",
-                data=PDFPredictionResponse(**response),
-            ).to_response()
-
+def _answer(output_mode: str, response: dict):
+    if output_mode == "JSON":
         return HTTPResponse(
-            status=400,
-            success=False,
-            message="Unsupported output mode",
-            error_code="UNSUPPORTED_OUTPUT_MODE",
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=JsonPredictionResponse(**response),
         ).to_response()
+
+    if output_mode == "OHIF_ANNOTATIONS":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=OHIFPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "HTML":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=HTMLPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "WEB_APP":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=WebAppPredictionResponse(**response),
+        ).to_response()
+
+    if output_mode == "PDF":
+        return HTTPResponse(
+            status=200,
+            success=True,
+            message="Prediction successful",
+            data=PDFPredictionResponse(**response),
+        ).to_response()
+
+    return HTTPResponse(
+        status=400,
+        success=False,
+        message="Unsupported output mode",
+        error_code="UNSUPPORTED_OUTPUT_MODE",
+    ).to_response()
 
 
 @app.get("/inference/model-info")

@@ -83,18 +83,18 @@ for seg, g in df.groupby("segment", sort=False):
     flag = p > g.prob_significant_threshold.values
     r = {"segment": seg, "n": len(g), "positives": int(y.sum()), "prevalence": round(y.mean(), 4), "flagged": int(flag.sum()),
          "flag_ppv": round(y[flag].mean(), 3) if flag.any() else None}
-    for name, fn in METHODS.items():
+    for method, fn in METHODS.items():
         for folds in ("fold2", "fold5"):
             cf = np.zeros(len(g))
             for f in sorted(g[folds].unique()):
                 te = g[folds].values == f
                 pred, _ = fn(p[~te], y[~te])
                 cf[te] = pred(p[te])
-            r[f"{name}_{folds}_ece"] = round(ece(cf, y), 4)
-            r[f"{name}_{folds}_brier"] = round(float(np.mean((cf - y) ** 2)), 4)
-            r[f"{name}_{folds}_ece_flagged"] = round(ece_flagged(cf, y, flag), 4)
+            r[f"{method}_{folds}_ece"] = round(ece(cf, y), 4)
+            r[f"{method}_{folds}_brier"] = round(float(np.mean((cf - y) ** 2)), 4)
+            r[f"{method}_{folds}_ece_flagged"] = round(ece_flagged(cf, y, flag), 4)
             if folds == "fold2":
-                r[f"{name}_fold2_mean_flagged"] = round(cf[flag].mean(), 3) if flag.any() else None
+                r[f"{method}_fold2_mean_flagged"] = round(cf[flag].mean(), 3) if flag.any() else None
     r["raw_ece"] = round(ece(p, y), 4)
     rows.append(r)
 out = pd.DataFrame(rows)
@@ -108,7 +108,7 @@ out.to_json("/w/fit/metrics.json", orient="records", indent=1)
 # anchors
 for seg, p in (("prox_lad", 0.137), ("prox_lcx", 0.248), ("mid_lad", 0.758)):
     g = df[df.segment == seg]
-    for name, fn in METHODS.items():
+    for method, fn in METHODS.items():
         pred, k = fn(g.prob_significant.values, g.y.values.astype(float))
-        print(seg, p, name, round(float(pred(np.array([p]))[0]), 3), "knots", len(k[0]) if name in ("isotonic","cir","binned10") else 2)
+        print(seg, p, method, round(float(pred(np.array([p]))[0]), 3), "knots", len(k[0]) if method in ("isotonic","cir","binned10") else 2)
 df.to_pickle("/w/fit/val_clean.pkl")

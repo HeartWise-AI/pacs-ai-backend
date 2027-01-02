@@ -123,8 +123,8 @@ func TestTheSharedKeysDescribeThisFilter(t *testing.T) {
 			t.Errorf(`%s: apiPacs is %q, want "removed" or "forwarded"`, entry.Key, entry.APIPacs)
 		}
 	}
-	if want := map[string]string{"qc": inputQCSchemaPrefix}; !reflect.DeepEqual(removed, want) {
-		t.Fatalf("the shared file says api-pacs removes %v, withoutInputQC removes %v", removed, want)
+	if want := platformKeySchemas; !reflect.DeepEqual(removed, want) {
+		t.Fatalf("the shared file says api-pacs removes %v, withoutPlatformKeys removes %v", removed, want)
 	}
 }
 

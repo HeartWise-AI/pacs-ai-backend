@@ -263,7 +263,12 @@ func exportResultFields(raw json.RawMessage) (json.RawMessage, bool) {
 // the model's current name matches an execution with its former name and the
 // same version.
 func exportJobMatches(job types.StudyServiceJob, tenantID, jobID string, row *repositoryTypes.PredictionExecutionRow) bool {
-	return strings.TrimSpace(job.JobID) == jobID &&
+	// A run of another procedure phase (post-PCI) is not the model's
+	// diagnostic reading: its predictions are never exported as such.
+	// Nor is a reading made on a part of the exam (a provisional result).
+	return job.Diagnostic() &&
+		!entity.RecordedExamCoverage(row.RunID, row.ExamCoverage).IsProvisional() && !entity.ShownExamCoverage(nil, job.ExamCoverage).IsProvisional() &&
+		strings.TrimSpace(job.JobID) == jobID &&
 		trimmedPointerValue(job.TenantID) == tenantID &&
 		strings.TrimSpace(job.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) &&
 		(strings.TrimSpace(job.ModelName) == strings.TrimSpace(row.ModelName) ||
@@ -276,6 +281,8 @@ type exportJobData struct {
 	labels       []string
 	result       json.RawMessage
 	resultStatus string
+	// effectivePhase is the phase the result counts as, "" when unknown.
+	effectivePhase string
 }
 
 // exportMedLogEvent describes the export for the AI usage log, without any
@@ -352,6 +359,7 @@ func (service *InferencePredictionsService) exportPredictionsJSONL(
 		query.exams.RestrictToStudies, query.exams.StudyInstanceUIDs = cohort.restrict, cohort.studies
 		query.runsCreatedBefore = cohort.frozenAt
 	}
+	query.exams.LeaveOutProvisional = true
 	examQuery := query.exams
 	page, err := service.Repository.ListPredictionExams(ctx, examQuery)
 	if err != nil {
@@ -482,6 +490,14 @@ func (service *InferencePredictionsService) writePredictionsJSONLBatch(
 			if row.StudyInstanceUID != uid || (allowModelName != nil && !allowModelName(row.ModelName)) {
 				continue
 			}
+			// A run on a part of an exam is no line of a research file: the
+			// file is read without the page that marks it provisional, and
+			// the run on the whole exam is the model's reading.
+			// One that was never sent read nothing: its line says so.
+			if coverage := entity.RecordedExamCoverage(row.RunID, row.ExamCoverage); coverage.IsProvisional() &&
+				(entity.IsPartialExamRunID(row.RunID) || !coverage.IsUnknown() || !neverSent(row.Status, row.StudyServiceJobID)) {
+				continue
+			}
 			if len(selected) >= remaining {
 				summary.Truncated = true
 				break
@@ -533,6 +549,8 @@ func (service *InferencePredictionsService) predictionJSONLLine(
 		ModelVersion:       execution.ModelVersion,
 		ModelID:            optionalString(strings.TrimSpace(modelID(execution.ModelName, trimmedPointerValue(execution.ModelVersion)))),
 		RunLabels:          job.labels,
+		RunPhase:           types.DefaultRunPhase,
+		EffectiveRunPhase:  optionalString(job.effectivePhase),
 		Status:             string(execution.State),
 		RunOutcome:         execution.RunOutcome,
 		Trigger:            exportTrigger(execution.Trigger),
@@ -622,6 +640,7 @@ func (service *InferencePredictionsService) readExportJob(
 		if err == nil && found && strings.TrimSpace(labels.JobID) == jobID &&
 			strings.TrimSpace(labels.StudyInstanceUID) == strings.TrimSpace(row.StudyInstanceUID) {
 			data.labels = exportLabelCodes(labels.Labels)
+			data.effectivePhase = strings.TrimSpace(labels.RunPhase)
 		}
 	}
 	if !options.IncludeResults || service.ExportResults == nil ||
@@ -631,6 +650,15 @@ func (service *InferencePredictionsService) readExportJob(
 	callCtx, cancel := context.WithTimeout(ctx, predictionsJSONLCallTimeout)
 	job, found, err := service.ExportResults.GetJobResultByID(callCtx, tenantID, jobID)
 	cancel()
+	if err == nil && found && strings.TrimSpace(job.JobID) == jobID && trimmedPointerValue(job.TenantID) == tenantID {
+		if phase, consistent := job.Phase(); consistent && job.EffectiveRunPhase != "" {
+			data.effectivePhase = phase
+		}
+	}
+	if data.effectivePhase != "" && data.effectivePhase != types.DefaultRunPhase {
+		data.resultStatus = types.PredictionResultOtherPhase
+		return data
+	}
 	if err != nil || !found || !exportJobMatches(job.StudyServiceJob, tenantID, jobID, row) ||
 		len(bytes.TrimSpace(job.ResultJSON)) == 0 {
 		data.resultStatus = types.PredictionResultUnavailable

@@ -450,7 +450,7 @@ func buildPredictionExecution(
 	stalledBefore time.Time,
 ) types.PredictionExecution {
 	execution := entity.InferenceIngestionProcessingJob{
-		Status: row.Status, StudyServiceJobID: row.StudyServiceJobID,
+		Status: row.Status, StudyServiceJobID: row.StudyServiceJobID, ExamCoverage: row.ExamCoverage,
 		SkipReasonCode: row.SkipReasonCode, SkipReasonMessage: row.SkipReasonMessage,
 	}
 	studyServiceJobMissing := entity.ProcessingRunExecutionStudyServiceJobMissing(row.RunAttentionReasons, execution)
@@ -463,6 +463,8 @@ func buildPredictionExecution(
 			execution.IsCancellableBeforeCompute(studyServiceJobMissing),
 		CancelledAt: row.CancelledAt, RunCreatedAt: row.RunCreatedAt, CreatedAt: row.CreatedAt,
 		UpdatedAt: row.UpdatedAt, StartedAt: row.StartedAt, CompletedAt: row.CompletedAt,
+		// As stored on the execution before it was sent (partial_exam.go).
+		ExamCoverage: sentExamCoverage(row.RunID, execution),
 	}
 	if requester := trimmedPointerValue(row.RequestedByUserID); requester != "" {
 		result.RequestedByUserID = &requester

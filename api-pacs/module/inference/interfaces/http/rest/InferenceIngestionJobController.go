@@ -167,12 +167,23 @@ func (controller *InferenceCommandController) ReprocessStudy(w http.ResponseWrit
 		UserID:           &userID,
 	})
 	if err != nil {
+		if writeModelRetiredError(w, err) {
+			return
+		}
 		if writeInferenceQuotaError(w, err) {
 			return
 		}
 		httpCode := http.StatusInternalServerError
 		errorMessage := "Please contact technical support."
-		switch err.Error() {
+		// The code, also of an error the service wrapped ("cannot verify
+		// local study ...: %w"); an error without one is answered as a
+		// server error, never with its own text as the code.
+		errorCode := errorCodeInChain(err, apiError.InvalidPayload, apiError.MissingRecord, apiError.DuplicateRecord,
+			apiError.DatabaseError, apiError.InferenceQuotaUnavailable)
+		if errorCode == "" {
+			errorCode = apiError.ServerError
+		}
+		switch errorCode {
 		case apiError.InvalidPayload:
 			httpCode = http.StatusBadRequest
 			errorMessage = "Invalid Study Instance UID."
@@ -193,7 +204,7 @@ func (controller *InferenceCommandController) ReprocessStudy(w http.ResponseWrit
 			Status:    httpCode,
 			Success:   false,
 			Message:   errorMessage,
-			ErrorCode: err.Error(),
+			ErrorCode: errorCode,
 		}
 		response.JSON(w)
 		return
@@ -322,6 +333,10 @@ func bulkReprocessErrorPresentation(err error) (string, string, int64) {
 			retryAfterSeconds = limitError.ResetAfterSeconds
 		}
 		return limitError.ErrorCode, message, retryAfterSeconds
+	}
+
+	if retired, ok := inferenceService.AsModelRetired(err); ok {
+		return apiError.ModelRetired, retired.Message(), 0
 	}
 
 	// The request context is used on purpose: if the client disconnects, the
@@ -553,6 +568,10 @@ func (controller *InferenceCommandController) StudyServiceProcessingCallback(w h
 	if request.RetryOfJobID != nil {
 		retryOfJobID = strings.TrimSpace(*request.RetryOfJobID)
 	}
+	runPhase := ""
+	if request.RunPhase != nil {
+		runPhase = strings.TrimSpace(*request.RunPhase)
+	}
 
 	result, err := controller.InferenceCommandServiceInterface.HandleStudyServiceProcessingCallback(context.TODO(), serviceTypes.HandleStudyServiceProcessingCallback{
 		CandidateID:           candidateID,
@@ -567,6 +586,7 @@ func (controller *InferenceCommandController) StudyServiceProcessingCallback(w h
 		ProcessingRunID:       processingRunID,
 		ProcessingExecutionID: processingExecutionID,
 		RetryOfJobID:          retryOfJobID,
+		RunPhase:              runPhase,
 		StudyInstanceUID:      request.StudyInstanceUID,
 		ModelName:             request.ModelName,
 		ModelVersion:          request.ModelVersion,

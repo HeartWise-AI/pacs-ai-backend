@@ -1,6 +1,7 @@
 package orthanc
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -395,6 +396,28 @@ func (t *moveTracker) verifiedCount(jobID string, localInstances int) bool {
 	return false
 }
 
+// acceptShort records that a move which ended well with fewer images than
+// announced is not failed for it (see moveView).
+func (t *moveTracker) acceptShort(jobID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if move, ok := t.moves[jobID]; ok {
+		move.verified = true
+		t.saveLocked(jobID, move)
+	}
+}
+
+// source is the modality a move reads from and the AET it moves to.
+func (t *moveTracker) source(jobID string) (modalityID, targetAet string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if move, ok := t.moves[jobID]; ok {
+		targetAet, _ = move.request["TargetAet"].(string)
+		return move.modalityID, targetAet
+	}
+	return "", ""
+}
+
 // finish records the state reported for a move once it is final: a failure,
 // or a success checked against the local copy (or with no count to check).
 func (t *moveTracker) finish(jobID string, view types.GetJobResponse) {
@@ -447,10 +470,11 @@ type queuedMove struct {
 	modalityID string
 	request    map[string]interface{}
 	parts      []movePart
+	followUp   bool
 }
 
 // waiting lists the background moves that may be sent now, oldest first and,
-// within one retrieve, the first series first.
+// within one retrieve, the first series first. Follow-up moves come last.
 func (t *moveTracker) waiting() []queuedMove {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -466,12 +490,15 @@ func (t *moveTracker) waiting() []queuedMove {
 			continue
 		}
 		entries = append(entries, entry{
-			queuedMove: queuedMove{jobID: id, modalityID: move.modalityID, request: move.request, parts: append([]movePart(nil), move.parts...)},
+			queuedMove: queuedMove{jobID: id, modalityID: move.modalityID, request: move.request, parts: append([]movePart(nil), move.parts...), followUp: requestFollowUp(move.request) > 0},
 			queuedAt:   move.queuedAt,
 			priority:   move.priority,
 		})
 	}
 	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].followUp != entries[j].followUp {
+			return entries[j].followUp
+		}
 		if !entries[i].queuedAt.Equal(entries[j].queuedAt) {
 			return entries[i].queuedAt.Before(entries[j].queuedAt)
 		}
@@ -545,6 +572,29 @@ func (t *moveTracker) active() []string {
 	return ids
 }
 
+// unfinishedForStudy reports whether a move of a series of the study, sent to
+// Orthanc or waiting for a slot, has no final state yet. With series given,
+// only moves of those count. A follow-up that waits does not
+// (follow_up_moves.go).
+func (t *moveTracker) unfinishedForStudy(studyInstanceUID string, seriesInstanceUIDs []string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, move := range t.moves {
+		if move.done || move.waitingFollowUp() {
+			continue
+		}
+		for _, part := range move.parts {
+			if part.studyInstanceUID != studyInstanceUID {
+				continue
+			}
+			if len(seriesInstanceUIDs) == 0 || slices.Contains(seriesInstanceUIDs, part.seriesInstanceUID) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // requestPriority reads the Orthanc priority of a move request, as built here
 // (int) or read back from JSON (float64).
 func requestPriority(request map[string]interface{}) int {
@@ -606,16 +656,22 @@ type plannedMove struct {
 // store and keeps only what must move: a series that is not stored is moved
 // whole; one with fewer local images than the PACS announces has its missing
 // images moved; a complete series is skipped. When the PACS does not give an
-// image count, a series that is stored at all counts as complete.
+// image count, a series that is stored at all counts as complete. With the
+// exam completeness gate, a series announced with no image is never moved;
+// without it, it is moved when it is not stored, as before the gate.
 func planStudyMoves(remote []types.QueryModalitySeriesAnswersResponse, local map[string]localSeries) []plannedMove {
 	var plan []plannedMove
 	for _, series := range remote {
+		expected, known := parseDICOMInt(series.NumberOfSeriesRelatedInstances)
+		if known && expected == 0 && ExamCompleteGateEnabled() {
+			// Announced with no image: there is nothing to move.
+			continue
+		}
 		stored, ok := local[series.SeriesInstanceUID]
 		if !ok || stored.instances == 0 {
 			plan = append(plan, plannedMove{series: series, kind: moveWholeSeries})
 			continue
 		}
-		expected, known := parseDICOMInt(series.NumberOfSeriesRelatedInstances)
 		if known && stored.instances < expected {
 			plan = append(plan, plannedMove{series: series, kind: moveMissingInstances, local: stored})
 		}

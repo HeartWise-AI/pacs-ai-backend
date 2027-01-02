@@ -49,8 +49,9 @@ redis.call("SET", KEYS[2], value)
 return value
 `)
 
-// extendIfCurrentScript returns a types.KeyResult.
-var extendIfCurrentScript = db.NewScript(`
+// ifCurrent is the one rule of ExtendIfCurrent and CheckIfCurrent: it returns a
+// types.KeyResult unless every condition holds.
+const ifCurrent = `
 if redis.call("EXISTS", KEYS[1]) == 0 then
   return 0
 end
@@ -60,9 +61,16 @@ end
 if (redis.call("GET", KEYS[2]) or "0") ~= ARGV[1] then
   return 3
 end
+`
+
+// extendIfCurrentScript and checkIfCurrentScript return a types.KeyResult.
+var (
+	extendIfCurrentScript = db.NewScript(ifCurrent + `
 redis.call("PEXPIRE", KEYS[1], ARGV[2])
 return 1
 `)
+	checkIfCurrentScript = db.NewScript(ifCurrent + `return 1`)
+)
 
 var getAndDeleteScript = db.NewScript(`
 local value = redis.call("GET", KEYS[1])
@@ -166,6 +174,20 @@ func (r *RedisDBHandler) ExtendIfCurrent(key, counterKey, blockingKey string, ex
 		expected,
 		exp.Milliseconds(),
 	).Int()
+	if err != nil {
+		return types.KeyMissing, err
+	}
+
+	return types.KeyResult(result), nil
+}
+
+// CheckIfCurrent applies the conditions of ExtendIfCurrent and writes nothing:
+// KeyWritten means that every one holds.
+func (r *RedisDBHandler) CheckIfCurrent(key, counterKey, blockingKey string, expected int64) (types.KeyResult, error) {
+	r.rw.RLock()
+	defer r.rw.RUnlock()
+
+	result, err := checkIfCurrentScript.Run(r.Client, []string{key, counterKey, blockingKey}, expected).Int()
 	if err != nil {
 		return types.KeyMissing, err
 	}

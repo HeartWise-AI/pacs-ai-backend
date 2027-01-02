@@ -1,6 +1,8 @@
 package entity
 
 import (
+	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +35,10 @@ type Fact struct {
 	ResolvedFrom  string      `json:"resolvedFrom"`
 	DerivedFrom   []string    `json:"derivedFrom"`
 	Rule          *Text       `json:"rule"`
+	// Value and Details are read for AI fields only (degrees of the vessels, number of
+	// diseased vessels): the report prints the sentence.
+	Value   json.RawMessage `json:"value"`
+	Details json.RawMessage `json:"details"`
 }
 
 // FactSource is the run an element was read from.
@@ -62,11 +68,18 @@ func (fact Fact) assessed() bool { return fact.State == ElementAssessed && fact.
 // (FFR, iFR): it always has its own line and never the look of a stenosis.
 func (fact Fact) predicted() bool { return strings.HasSuffix(fact.Concept, "_physiology") }
 
-// Answer is what the user gave to one question: an option, their own words, or a skip.
+// Answer is what the user gave to one question: an option, their own words, or a skip. To a
+// question with Multiple: Options, alone or with their own words, or any of the three others.
 type Answer struct {
-	Option  string `json:"option,omitempty"`
-	Text    string `json:"text,omitempty"`
-	Skipped bool   `json:"skipped,omitempty"`
+	Option  string   `json:"option,omitempty"`
+	Options []string `json:"options,omitempty"`
+	Text    string   `json:"text,omitempty"`
+	Skipped bool     `json:"skipped,omitempty"`
+}
+
+// chose reports whether the user chose an option.
+func (answer Answer) chose(option string) bool {
+	return option != "" && (answer.Option == option || slices.Contains(answer.Options, option))
 }
 
 // ElementQuestionPrefix starts the id of the question asked in place of a value
@@ -119,10 +132,16 @@ type Sentence struct {
 	Predicted bool `json:"predicted,omitempty"`
 	// Untranslated is true when the user's own words are in the sentence: they
 	// are the same in both languages.
-	Untranslated bool     `json:"untranslated,omitempty"`
-	Source       Source   `json:"source"`
-	Sources      []Source `json:"sources"`
-	Cautions     []Text   `json:"cautions,omitempty"`
+	Untranslated bool `json:"untranslated,omitempty"`
+	// AIField is the id of the AI field whose text goes here (State ai_field): the
+	// viewer asks for it; Render never writes it.
+	AIField string `json:"aiField,omitempty"`
+	// AIBasis names what a text of that field is written from in this report (AIBasis):
+	// a text written from another basis is out of date.
+	AIBasis  string   `json:"aiBasis,omitempty"`
+	Source   Source   `json:"source"`
+	Sources  []Source `json:"sources"`
+	Cautions []Text   `json:"cautions,omitempty"`
 }
 
 // ReportSection is one section of a filled report.
@@ -188,7 +207,8 @@ func (content Content) CheckAnswers(answers map[string]Answer) error {
 	}
 	for id, answer := range answers {
 		given := 0
-		for _, set := range []bool{answer.Option != "", strings.TrimSpace(answer.Text) != "", answer.Skipped} {
+		own := strings.TrimSpace(answer.Text) != ""
+		for _, set := range []bool{answer.Option != "", len(answer.Options) > 0, own && len(answer.Options) == 0, answer.Skipped} {
 			if set {
 				given++
 			}
@@ -197,7 +217,7 @@ func (content Content) CheckAnswers(answers map[string]Answer) error {
 			return invalid("answers", ReasonFormat)
 		}
 		if element, ok := strings.CutPrefix(id, ElementQuestionPrefix); ok {
-			if !elements[element] || answer.Option != "" {
+			if !elements[element] || answer.Option != "" || len(answer.Options) > 0 {
 				return invalid("answers", ReasonUnknown)
 			}
 			continue
@@ -205,6 +225,21 @@ func (content Content) CheckAnswers(answers map[string]Answer) error {
 		question, ok := questions[id]
 		if !ok || (answer.Option != "" && question.option(answer.Option) == nil) {
 			return invalid("answers", ReasonUnknown)
+		}
+		if len(answer.Options) > 0 && !question.Multiple {
+			return invalid("answers", ReasonFormat)
+		}
+		for index, option := range answer.Options {
+			chosen := question.option(option)
+			if chosen == nil {
+				return invalid("answers", ReasonUnknown)
+			}
+			if chosen.Exclusive && (len(answer.Options) > 1 || strings.TrimSpace(answer.Text) != "") {
+				return invalid("answers", ReasonFormat)
+			}
+			if slices.Contains(answer.Options[:index], option) {
+				return invalid("answers", ReasonDuplicate)
+			}
 		}
 	}
 	return nil
@@ -290,13 +325,7 @@ func (r *renderer) holds(condition *Condition) bool {
 	if !r.holds(r.questions[condition.Question].OnlyIf) {
 		return false
 	}
-	answer := r.answers[condition.Question].Option
-	for _, option := range condition.In {
-		if answer != "" && option == answer {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(condition.In, r.answers[condition.Question].chose)
 }
 
 // undecided says why a condition that does not hold was never decided: its question was
@@ -327,7 +356,7 @@ func (r *renderer) undecided(condition *Condition) *Text {
 		return about(label, noAnswer)
 	case answer.Skipped:
 		return about(label, notSpecified)
-	case answer.Option == "":
+	case strings.TrimSpace(answer.Text) != "":
 		return about(label, ownWords)
 	}
 	return nil
@@ -385,6 +414,17 @@ func (r *renderer) section(section Section) ReportSection {
 				answered.missing = &Omitted{Element: question.ID, Label: question.Label.Filled(), Reason: notSpecified}
 			}
 			line = append(line, answered)
+		case ItemAI:
+			// Alone on its line. Off: not rendered at all.
+			flush()
+			if item.AI == nil || !AIFieldsEnabled() {
+				continue
+			}
+			label := item.AI.Label.Filled()
+			source := Source{Kind: SourceAI}
+			filled.Sentences = append(filled.Sentences, Sentence{
+				ID: section.ID + "." + strconv.Itoa(len(filled.Sentences)+1), Label: &label, State: SentenceAIField,
+				AIField: item.AI.ID, Source: source, Sources: []Source{source}})
 		case ItemElement:
 			value := r.element(section, item.Element)
 			if !value.predicted || value.missing != nil {
@@ -452,18 +492,55 @@ func (r *renderer) omit(id string, label, reason Text) {
 
 func (r *renderer) answer(id string, source Source) part {
 	answer, question := r.answers[id], r.questions[id]
-	if option := question.option(answer.Option); option != nil {
-		return part{text: option.Label.Filled(), state: SentenceWritten, source: source}
+	before := Text{}
+	if question.Before != nil {
+		before = question.Before.Filled()
 	}
-	if own := strings.Join(strings.Fields(answer.Text), " "); own != "" {
-		return part{text: Text{FR: own, EN: own}, state: SentenceWritten, source: source, ownWords: true}
+	after := func(text Text) Text {
+		return Text{FR: appendWords(before.FR, text.FR), EN: appendWords(before.EN, text.EN)}
+	}
+	given := []Text{}
+	for _, option := range question.Options {
+		if answer.chose(option.ID) {
+			if option.Exclusive && option.Sentence != nil {
+				return part{text: option.Sentence.Filled(), state: SentenceWritten, source: source}
+			}
+			given = append(given, option.Label.Filled())
+		}
+	}
+	own := strings.Join(strings.Fields(answer.Text), " ")
+	if own != "" {
+		given = append(given, Text{FR: own, EN: own})
+	}
+	if len(given) > 0 {
+		return part{text: after(listed(given)), state: SentenceWritten, source: source, ownWords: own != ""}
 	}
 	about := question.Label.Filled()
+	if answer.Skipped && question.IfSkipped != nil {
+		return part{text: question.IfSkipped.Filled(), state: SentenceNotSpecified, source: source}
+	}
 	if answer.Skipped {
 		words := Text{FR: notSpecifiedFR[question.Agreement], EN: notSpecified.EN}
 		return part{text: words, state: SentenceNotSpecified, source: source, about: &about, agreement: question.Agreement}
 	}
+	if question.Before != nil { // it says what is to be specified
+		return part{text: after(toCompleteText), state: SentenceToComplete, source: source}
+	}
 	return part{text: toCompleteText, state: SentenceToComplete, source: source, about: &about}
+}
+
+// listed writes several answers as one: "IVA, Cx et CD".
+func listed(answers []Text) Text {
+	last := len(answers) - 1
+	text := answers[last]
+	if last == 0 {
+		return text
+	}
+	fr, en := []string{}, []string{}
+	for _, answer := range answers[:last] {
+		fr, en = append(fr, answer.FR), append(en, answer.EN)
+	}
+	return Text{FR: strings.Join(fr, ", ") + " et " + text.FR, EN: strings.Join(en, ", ") + " and " + text.EN}
 }
 
 // skippedWords says which answer is missing from a sentence that says other things too:
@@ -551,6 +628,12 @@ func (r *renderer) element(section Section, id string) part {
 	}
 	return part{label: &label, text: text, state: SentenceNotAssessed, source: source, predicted: fact.predicted(), missing: missing}
 }
+
+// MissingValue names an element nobody gave a value for, and why.
+func MissingValue(id string, fact Fact) (label, reason Text) { return missingValue(id, fact) }
+
+// FactSourceOf is the source of an element's value.
+func FactSourceOf(id string, fact Fact) Source { return factSource(id, fact) }
 
 func factSource(id string, fact Fact) Source {
 	source := Source{Kind: SourceModel, Element: id, DerivedFrom: fact.DerivedFrom}

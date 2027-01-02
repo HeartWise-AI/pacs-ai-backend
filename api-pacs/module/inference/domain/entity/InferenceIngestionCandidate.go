@@ -19,6 +19,12 @@ const (
 	InferenceIngestionCandidateStatusFailed          InferenceIngestionCandidateStatus = "FAILED"
 )
 
+// InferenceIngestionCandidateRetrievalStateEmptyExam is the last retrieval
+// state of a candidate closed because its PACS announces no image for the
+// exam. It is final: nothing is retrieved or run, and the candidate is not
+// listed among the retrieval failures, where nothing can be done about it.
+const InferenceIngestionCandidateRetrievalStateEmptyExam = "empty_exam"
+
 const (
 	InferenceIngestionCandidateProcessingStatusQueued    InferenceIngestionCandidateProcessingStatus = "queued"
 	InferenceIngestionCandidateProcessingStatusRunning   InferenceIngestionCandidateProcessingStatus = "running"

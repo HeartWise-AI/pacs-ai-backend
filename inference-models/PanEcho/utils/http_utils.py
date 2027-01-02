@@ -87,6 +87,8 @@ class JsonPredictionResponse(BaseModel):
     # 1.1.4: declared so pydantic keeps them in /inference/predict JSON responses.
     binaryProbabilities: Optional[Dict[str, Any]] = None
     structuredReport: Optional[Dict[str, Any]] = None
+    # Set, with structuredReport null, when the report could not be built: text, aiFlagged, complete.
+    reportNotAssessed: Optional[Dict[str, Any]] = None
     modelRecommendations: Optional[ModelRecommendations]
     # Which clips PanEcho used, their predicted views, and the skip reason when it did not run.
     viewSelection: Optional[Dict[str, Any]] = None

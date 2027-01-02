@@ -21,6 +21,7 @@ import (
 	"api-pacs/module/inference/domain/repository"
 	repositoryTypes "api-pacs/module/inference/infrastructure/repository/types"
 	"api-pacs/module/inference/infrastructure/service/types"
+	orthancRepository "api-pacs/module/orthanc/domain/repository"
 )
 
 // InferenceQueryService handles the Inference query service logic
@@ -34,12 +35,21 @@ type InferenceQueryService struct {
 	application.ProcessingResultProviderInterface
 	// StudyResultsProvider reads study-service latest results for the viewer.
 	StudyResultsProvider application.StudyResultsProviderInterface
+	// RunPhaseSuggestions lists the phases a model's run can be declared with
+	// (series picker). Nil answers that route with unavailable.
+	RunPhaseSuggestions application.RunPhaseSuggestionProviderInterface
+	// TenantStudies lists the studies a workspace may read; the phase advice
+	// is refused for any other, as a viewer run is.
+	TenantStudies orthancRepository.OrthancTenantStudyRepositoryInterface
 	// RunLabelProvider reads and changes study-service run labels (PACS-447).
 	RunLabelProvider application.RunLabelProviderInterface
 	// MedLogRuns resolves the execution of a study-service job, forwarded
 	// with label changes so study-service logs them on the right run. Nil
 	// forwards none.
 	MedLogRuns StudyServiceJobExecutionResolver
+	// ExamCoverageRecords reads what the executions of an exam were sent of
+	// it: the record a result is final or provisional by. Nil reads none.
+	ExamCoverageRecords ExamCoverageRecordReader
 	// ModelReportRenderer re-renders stored results through model containers.
 	ModelReportRenderer dockerInferenceTypes.ModelReportRendererInterface
 	// UpstreamInputsDeriver previews the values a model computes from other
@@ -50,6 +60,9 @@ type InferenceQueryService struct {
 	// and uploads.view_all). The study result routes and the upstream inputs
 	// check it; nil disables the check.
 	ResultVisibility StudyResultVisibility
+	// ReportElements reads what study-service words of the stored results of a
+	// study: the main results of the study list. Nil answers it unavailable.
+	ReportElements StudyReportElements
 	// ReportRenderTimeout bounds one render call (default 60s).
 	ReportRenderTimeout time.Duration
 	// ReportMaxBytes caps the render response body (default 32 MiB).
@@ -651,12 +664,16 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Conte
 
 	studies := make([]types.WorklistStudyStatus, 0, len(repositoryPage.Studies))
 	for _, status := range repositoryPage.Studies {
+		if status.HiddenModels > 0 && status.RunID != nil {
+			status = shownWithoutHiddenModels(status)
+		}
 		attentionReasons := status.AttentionReasons
 		if attentionReasons == nil {
 			attentionReasons = entity.InferenceIngestionProcessingRunAttentionReasons{}
 		}
 
 		studies = append(studies, types.WorklistStudyStatus{
+			ExamCoverage:      status.ExamCoverage,
 			StudyInstanceUID:  status.StudyInstanceUID,
 			IngestionStatus:   status.IngestionStatus,
 			RetrievalState:    status.RetrievalState,
@@ -695,6 +712,22 @@ func (service *InferenceQueryService) GetWorklistStudyStatuses(ctx context.Conte
 			HasMore: repositoryPage.HasMore,
 		},
 	}, nil
+}
+
+// shownWithoutHiddenModels gives a run that also held a hidden model the state
+// of its other models, those it is counted by.
+func shownWithoutHiddenModels(status repositoryTypes.WorklistStudyStatus) repositoryTypes.WorklistStudyStatus {
+	phase, outcome := entity.ShownProcessingRunState(entity.InferenceIngestionProcessingRunExecutionCounts{
+		Expected: status.ExpectedModels, Pending: status.PendingModels, Queued: status.QueuedModels, Running: status.RunningModels,
+		Completed: status.CompletedModels, Failed: status.FailedModels, Skipped: status.SkippedModels, Cancelled: status.CancelledModels,
+	}, status.RunUserCancelled)
+	status.Phase, status.Outcome = &phase, outcome
+	if status.ActiveModels == 0 {
+		run := entity.InferenceIngestionProcessingRun{AttentionRequired: status.AttentionRequired, AttentionReasons: status.AttentionReasons}
+		run.DropAttentionResolvedByCancellation(nil)
+		status.AttentionRequired, status.AttentionReasons = run.AttentionRequired, run.AttentionReasons
+	}
+	return status
 }
 
 func normalizeStudyInstanceUIDs(values []string) ([]string, bool) {
@@ -765,7 +798,9 @@ func (service *InferenceQueryService) GetStudyProcessingRunHistory(ctx context.C
 
 	runs := make([]types.ProcessingRunDetail, 0, len(repositoryPage.Runs))
 	for _, run := range repositoryPage.Runs {
-		runs = append(runs, buildProcessingRunDetail(run, executionsByRunID[run.ID]))
+		if shownRun, shown, ok := entity.WithoutHiddenModels(run, executionsByRunID[run.ID]); ok {
+			runs = append(runs, buildProcessingRunDetail(shownRun, shown))
+		}
 	}
 
 	return types.StudyProcessingRunHistoryPage{
@@ -798,6 +833,10 @@ func (service *InferenceQueryService) GetProcessingRunDetail(ctx context.Context
 		return types.ProcessingRunDetail{}, err
 	}
 
+	run, executions, shown := entity.WithoutHiddenModels(run, executions)
+	if !shown {
+		return types.ProcessingRunDetail{}, errors.New(apiError.MissingRecord)
+	}
 	detail := buildProcessingRunDetail(run, executions)
 	service.describeStudyGrowingWait(run, executions, &detail)
 	return detail, nil
@@ -831,6 +870,9 @@ func (service *InferenceQueryService) processingRunExecutionResult(ctx context.C
 	execution, err := service.InferenceProcessingRunRepositoryInterface.SelectProcessingRunExecutionByID(ctx, tenantID, runID, executionID)
 	if err != nil {
 		return types.ProcessingRunExecutionResult{}, "", err
+	}
+	if entity.ModelIsHidden(execution.ModelName) {
+		return types.ProcessingRunExecutionResult{}, "", errors.New(apiError.MissingRecord)
 	}
 	if err := directory.authorize(ctx, execution.ModelName, trimmedPointerValue(execution.ModelVersion), data.AllowModel); err != nil {
 		return types.ProcessingRunExecutionResult{}, "", err
@@ -877,6 +919,8 @@ func (service *InferenceQueryService) processingRunExecutionResult(ctx context.C
 		CompletedAt:      *execution.CompletedAt,
 		Result:           append(json.RawMessage(nil), job.ResultJSON...),
 		SelectedViews:    normalizeSelectedViews(job.SelectedViews),
+		RunPhase:         resultRunPhase(execution, job.StudyServiceJob),
+		ExamCoverage:     entity.ShownExamCoverage(entity.RecordedExamCoverage(runID, execution.ExamCoverage), job.ExamCoverage),
 	}, currentName, nil
 }
 
@@ -940,12 +984,16 @@ func buildProcessingRunDetail(run entity.InferenceIngestionProcessingRun, execut
 			ModelName:    execution.ModelName,
 			ModelVersion: execution.ModelVersion,
 			Modality:     execution.Modality,
+			RunPhase:     otherProcedurePhase(execution),
 			Status:       execution.Status,
 			ErrorMessage: execution.ErrorMessage,
 			SkipReason:   execution.GetSkipReason(),
 			StartedAt:    execution.StartedAt,
 			CompletedAt:  execution.CompletedAt,
 			UpdatedAt:    execution.UpdatedAt,
+			// As stored on the execution before it was sent: no other
+			// record says whether its result is final.
+			ExamCoverage: sentExamCoverage(trimmedPointerValue(execution.ProcessingRunID), *execution),
 		})
 	}
 

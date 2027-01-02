@@ -153,13 +153,21 @@ func NewInferenceIngestionProcessingJobSkipReason(codeValue string, message *str
 
 // InferenceIngestionProcessingJob holds per-model processing state for an ingestion candidate.
 type InferenceIngestionProcessingJob struct {
-	ID                string
-	ProcessingRunID   *string `db:"processing_run_id"`
-	CandidateID       string  `db:"candidate_id"`
-	TenantID          string  `db:"tenant_id"`
-	ModelName         string  `db:"model_name"`
-	ModelVersion      *string `db:"model_version"`
-	Modality          *string `db:"modality"`
+	ID              string
+	ProcessingRunID *string `db:"processing_run_id"`
+	CandidateID     string  `db:"candidate_id"`
+	TenantID        string  `db:"tenant_id"`
+	ModelName       string  `db:"model_name"`
+	ModelVersion    *string `db:"model_version"`
+	Modality        *string `db:"modality"`
+	// ProcedurePhase is the procedure phase of the execution ("diagnostic",
+	// "post_pci"); empty reads as diagnostic. Set when the execution is
+	// created: a viewer run on chosen series is of the phase the user declared.
+	ProcedurePhase string `db:"procedure_phase"`
+	// ExamCoverage says what of its exam the run was sent (ExamCoverage):
+	// the result of the execution is final only if it says "whole". Nil:
+	// the execution was made while runs on a partial exam were off.
+	ExamCoverage      *ExamCoverage `db:"exam_coverage"`
 	Status            InferenceIngestionProcessingJobStatus
 	StudyServiceJobID *string                                        `db:"study_service_job_id"`
 	ErrorMessage      *string                                        `db:"error_message"`
@@ -171,6 +179,16 @@ type InferenceIngestionProcessingJob struct {
 	CompletedAt       *time.Time                                     `db:"completed_at"`
 	CreatedAt         time.Time                                      `db:"created_at"`
 	UpdatedAt         time.Time                                      `db:"updated_at"`
+}
+
+// DiagnosticProcedurePhase is the phase of an execution that names none.
+const DiagnosticProcedurePhase = "diagnostic"
+
+// Diagnostic reports whether the execution is of the diagnostic phase: the
+// only one whose result stands as the model's result for the exam.
+func (entity *InferenceIngestionProcessingJob) Diagnostic() bool {
+	phase := strings.TrimSpace(entity.ProcedurePhase)
+	return phase == "" || phase == DiagnosticProcedurePhase
 }
 
 // HasStudyServiceJob reports whether the execution was handed to study-service.

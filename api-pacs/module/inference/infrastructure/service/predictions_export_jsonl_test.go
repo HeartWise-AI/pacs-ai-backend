@@ -294,6 +294,7 @@ func TestExportPredictionsJSONLWritesPseudonymisedLinesAndASummary(t *testing.T)
 
 	// Tenant scope: the session's tenant reaches the database and study-service.
 	require.Equal(t, "tenant-a", repository.examQueries[0].TenantID)
+	require.True(t, repository.examQueries[0].LeaveOutProvisional, "an exam with only a provisional result is not counted")
 	require.Equal(t, "tenant-a", repository.executionQueries[0].TenantID)
 	require.Equal(t, map[string]bool{"tenant-a": true}, studyService.callTenants)
 	require.ElementsMatch(t, []string{"ss-1", "ss-3"}, studyService.resultCalls)

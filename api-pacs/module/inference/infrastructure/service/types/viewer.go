@@ -17,13 +17,30 @@ type GetStudyLatestModelResults struct {
 	// Label optionally keeps only runs carrying it (case-insensitive): per
 	// model, the best labelled run and the labelled runs.
 	Label string
+	// Phases is the viewer's ?phases=: only "all" (AllRunPhases) asks for the
+	// result of every procedure phase; anything else is the diagnostic phase,
+	// with the request and the response of before procedure phases.
+	Phases string
 }
+
+const (
+	// AllRunPhases asks latest results for every procedure phase.
+	AllRunPhases = "all"
+	// DefaultRunPhase is the phase of a run that names none.
+	DefaultRunPhase = "diagnostic"
+	// PostPCIRunPhase is the phase of a run on the images from after a PCI.
+	PostPCIRunPhase = "post_pci"
+)
 
 // StudyLatestModelResult joins one study-service latest result with the
 // tenant's model registrations and processing runs.
 type StudyLatestModelResult struct {
-	ModelName    string  `json:"modelName"`
-	ModelVersion *string `json:"modelVersion"`
+	// ExamCoverage is what the run was sent of its exam (entity.ExamCoverage),
+	// on the result and on every listed run: a result is final only if it
+	// says "whole". Absent: made while runs on a partial exam were off.
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
+	ModelName    string               `json:"modelName"`
+	ModelVersion *string              `json:"modelVersion"`
 	// Modality is study-service's stored value (e.g. "angiogram"), unchanged.
 	Modality string `json:"modality"`
 	// ModelID is the tenant's Firestore model registration ID when one matches.
@@ -53,10 +70,32 @@ type StudyLatestModelResult struct {
 	// when study-service does not list runs. Listed runs have no Runs.
 	Runs []StudyLatestModelResult `json:"runs,omitempty"`
 	// BestRun is set on listed runs only: true for the run reported as the
-	// result (most eligible videos; the newest on a tie or unknown count).
+	// result (the one a person chose; else most eligible videos, the newest
+	// on a tie or unknown count).
 	BestRun *bool `json:"bestRun,omitempty"`
 	// Labels are the run's labels as typed, oldest first (PACS-447).
 	Labels []string `json:"labels"`
+	// SelectedBy says what made the run the model's result: "person" (then
+	// Choice says who, when, and whether a newer run exists) or "rule". On a
+	// listed run that is not the result, and from an older study-service,
+	// both are omitted.
+	SelectedBy *string    `json:"selectedBy,omitempty"`
+	Choice     *RunChoice `json:"choice,omitempty"`
+	// LabelConflict: people's labels name both phases (DIAGNOSTIC and
+	// POST-PCI); the run then counts as its own phase says.
+	LabelConflict *bool `json:"labelConflict,omitempty"`
+	// StoredRunPhase and PhaseSource are sent with RunPhase: the phase of
+	// the dispatch, and "label" when a person's label gave RunPhase.
+	StoredRunPhase string `json:"storedRunPhase,omitempty"`
+	PhaseSource    string `json:"phaseSource,omitempty"`
+	// RunPhase and PhasePlan are sent only to a request with ?phases=all, and
+	// for the runs of another phase asked for by its label (?label=POST-PCI).
+	// RunPhase is the run's procedure phase ("diagnostic" when study-service
+	// names none); PhasePlan is study-service's phase plan object, unchanged,
+	// omitted when it sent none or names another phase. With every phase a model has one result per
+	// phase: a result is identified by its studyServiceJobId, not its model.
+	RunPhase  string          `json:"runPhase,omitempty"`
+	PhasePlan json.RawMessage `json:"phasePlan,omitempty"`
 }
 
 // StudyLatestModelResults is the viewer latest-results response.
@@ -112,6 +151,14 @@ type StudyJobResult struct {
 	Status            string          `json:"status"`
 	CompletedAt       *time.Time      `json:"completedAt"`
 	Result            json.RawMessage `json:"result"`
+	// Diagnostic is true for a run of the diagnostic phase whose plan names
+	// no other (also a job of a study-service that predates phases). Not
+	// sent: the route's response is the one of before phases.
+	Diagnostic bool `json:"-"`
+	// ExamCoverage is what study-service says the job was run on
+	// (entity.ExamCoverage): the result is final only if it says "whole",
+	// or says nothing (a job of before runs on a partial exam).
+	ExamCoverage *entity.ExamCoverage `json:"examCoverage,omitempty"`
 }
 
 // ModelReport is a re-rendered HTML report.
@@ -135,6 +182,10 @@ type CreateViewerModelRun struct {
 	SeriesInstanceUIDs []string
 	// Modality is an optional DICOM modality (e.g. "XA") for multi-modality models.
 	Modality string
+	// RunPhase is the procedure phase the user declared for the picked series
+	// ("post_pci"); empty lets study-service decide, as before. It is refused
+	// without picked series.
+	RunPhase string
 	// Origin is what in the viewer started the run (viewer-request,
 	// upload-autorun, wake-run), recorded in the AI usage log.
 	Origin string

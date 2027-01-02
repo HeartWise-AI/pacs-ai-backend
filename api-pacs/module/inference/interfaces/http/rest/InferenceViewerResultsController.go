@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -25,6 +26,9 @@ const viewerModelRunMaxBodyBytes = 256 << 10
 type ViewerModelRunRequest struct {
 	SeriesInstanceUIDs []string `json:"seriesInstanceUIDs"`
 	Modality           string   `json:"modality"`
+	// RunPhase is the procedure phase the user declared for the picked series
+	// (series picker). Absent: study-service decides, as before.
+	RunPhase string `json:"runPhase,omitempty"`
 	// Origin says what in the viewer started the run: viewer-request (a
 	// click, the default), upload-autorun or wake-run. AI usage log only.
 	Origin string `json:"origin,omitempty"`
@@ -75,6 +79,8 @@ type ViewerModelRunResponse struct {
 
 // GetStudyLatestModelResults returns the latest completed result per model for
 // one study in the authenticated tenant, joined with registrations and runs.
+// With ?phases=all it returns one result per model and procedure phase, each
+// with runPhase and phasePlan; without it, the diagnostic results only.
 func (controller *InferenceQueryController) GetStudyLatestModelResults(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	tenantID, ok := worklistTenantID(r)
@@ -87,6 +93,7 @@ func (controller *InferenceQueryController) GetStudyLatestModelResults(w http.Re
 		StudyInstanceUID: chi.URLParam(r, "studyInstanceUID"),
 		Modality:         r.URL.Query().Get("modality"),
 		Label:            r.URL.Query().Get("label"),
+		Phases:           r.URL.Query().Get("phases"),
 	})
 	if err != nil {
 		writeViewerResultsError(w, err.Error())
@@ -202,6 +209,11 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		writeViewerResultsError(w, apiError.InvalidPayload)
 		return
 	}
+	runPhase := strings.TrimSpace(request.RunPhase)
+	if request.RunPhase != "" && (!serviceTypes.ValidRunPhaseToken(runPhase) || len(request.SeriesInstanceUIDs) == 0) {
+		writeViewerResultsError(w, apiError.InvalidPayload)
+		return
+	}
 
 	if code := authorizeModelRef(r, controller.ModelArtifacts, tenantID, chi.URLParam(r, "modelId")); code != "" {
 		writeModelAccessError(w, code)
@@ -216,10 +228,38 @@ func (controller *InferenceCommandController) RunStudyModel(w http.ResponseWrite
 		ModelRef:           chi.URLParam(r, "modelId"),
 		SeriesInstanceUIDs: request.SeriesInstanceUIDs,
 		Modality:           request.Modality,
+		RunPhase:           runPhase,
 		Origin:             origin,
 	})
 	if err != nil {
+		if writeModelRetiredError(w, err) {
+			return
+		}
 		if writeInferenceQuotaError(w, err) {
+			return
+		}
+		var phaseRequired *serviceTypes.RunPhaseRequiredError
+		if errors.As(err, &phaseRequired) {
+			// The phases to choose from: the viewer asks and sends the
+			// request again with runPhase.
+			phases := phaseRequired.Phases
+			refusal := viewmodels.HTTPResponseVM{
+				Status: http.StatusBadRequest, Success: false, ErrorCode: apiError.PhaseRequired,
+				Message: "The procedure phase of the selected series is required.",
+				Data:    map[string]interface{}{"phases": phases},
+			}
+			refusal.JSON(w)
+			return
+		}
+		var notEnough *serviceTypes.NotEnoughSeriesStoredError
+		if errors.As(err, &notEnough) {
+			// The two numbers: the viewer words the refusal with them.
+			refusal := viewmodels.HTTPResponseVM{
+				Status: http.StatusConflict, Success: false, ErrorCode: apiError.NotEnoughSeriesStored,
+				Message: fmt.Sprintf("The exam is not complete: the model needs %d stored series and %d are stored.", notEnough.Needed, notEnough.Stored),
+				Data:    map[string]interface{}{"needed": notEnough.Needed, "stored": notEnough.Stored},
+			}
+			refusal.JSON(w)
 			return
 		}
 		writeViewerResultsError(w, err.Error())
@@ -264,10 +304,13 @@ func writeViewerResultsError(w http.ResponseWriter, serviceError string) {
 		status, message = http.StatusNotFound, "This model cannot render a report for this result."
 	case apiError.InferenceExecutionResultNotAvailable:
 		status, message = http.StatusConflict, "This result is not completed."
+	case apiError.RunCannotBeChosen:
+		status, message = http.StatusConflict, "This run cannot be chosen as the best result."
 	case apiError.RunAlreadyActive:
 		status, message = http.StatusConflict, "This model is already queued or running for this study."
-	case apiError.StudyNotAvailableLocally:
-		status, message = http.StatusConflict, "The study is not stored locally."
+	case apiError.StudyNotAvailableLocally, apiError.StudyStillBeingRetrieved, apiError.StudyStillBeingUploaded,
+		apiError.StudyNotCompleteLocally, apiError.StudyCannotBeVerified:
+		status, message = http.StatusConflict, serviceTypes.ExamRefusalMessage(serviceError)
 	case apiError.InferenceExecutionResultInvalid:
 		status, message = http.StatusUnprocessableEntity, "The completed model result is unavailable."
 	case apiError.ReportRenderRejected:
@@ -276,6 +319,8 @@ func writeViewerResultsError(w http.ResponseWriter, serviceError string) {
 		status, message = http.StatusBadGateway, "Report rendering failed."
 	case apiError.InferenceResultServiceUnavailable, apiError.HystrixTimeout:
 		status, message, errorCode = http.StatusServiceUnavailable, "Model results are temporarily unavailable.", apiError.InferenceResultServiceUnavailable
+	case apiError.PhasesUnavailable:
+		status, message = http.StatusServiceUnavailable, "The procedure phases of this model cannot be read: run it without selecting series, or try again later."
 	case apiError.InferenceModelUnavailable:
 		status, message = http.StatusServiceUnavailable, "The model is temporarily unavailable."
 	case apiError.InferenceQuotaUnavailable:

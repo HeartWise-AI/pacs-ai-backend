@@ -228,12 +228,15 @@ func (repository *InferenceQueryRepository) SelectInferenceIngestionCandidateByI
 }
 
 // SelectInferenceIngestionProcessingJobByCandidateModel gets the latest run-aware processing job by candidate/model.
+// A callback without a run is a diagnostic job's: the execution of another
+// procedure phase is never the one it moves.
 func (repository *InferenceQueryRepository) SelectInferenceIngestionProcessingJobByCandidateModel(candidateID, modelName string) (entity.InferenceIngestionProcessingJob, error) {
 	var processingJob entity.InferenceIngestionProcessingJob
 
 	stmt := fmt.Sprintf(`SELECT jobs.* FROM %s jobs
 LEFT JOIN ingestion_processing_runs runs ON runs.id = jobs.processing_run_id
 WHERE jobs.candidate_id = :candidate_id AND jobs.model_name = :model_name
+	AND jobs.procedure_phase = 'diagnostic'
 ORDER BY runs.run_number DESC NULLS LAST, jobs.updated_at DESC, jobs.id DESC
 LIMIT 1`, processingJob.GetModelName())
 
@@ -269,7 +272,8 @@ LEFT JOIN LATERAL (
 		AND candidates.processing_status IS NOT NULL
 		AND EXISTS (
 			SELECT 1 FROM ingestion_processing_jobs jobs
-			WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id)
+			WHERE jobs.processing_run_id = runs.id AND jobs.candidate_id = candidates.id
+				AND jobs.procedure_phase = 'diagnostic')
 	ORDER BY runs.run_number DESC
 	LIMIT 1
 ) candidate_run ON TRUE
@@ -294,8 +298,10 @@ WHERE candidates.tenant_id = :tenant_id`, candidate.GetModelName())
 	}
 
 	if data.RetrievalFailures {
-		stmt = fmt.Sprintf("%s AND (status = :failed_status OR last_retrieval_error IS NOT NULL)", stmt)
+		stmt = fmt.Sprintf("%s AND (status = :failed_status OR last_retrieval_error IS NOT NULL)"+
+			" AND COALESCE(last_retrieval_state, '') <> :empty_exam_state", stmt)
 		args["failed_status"] = entity.InferenceIngestionCandidateStatusFailed
+		args["empty_exam_state"] = entity.InferenceIngestionCandidateRetrievalStateEmptyExam
 	}
 
 	stmt = fmt.Sprintf("%s ORDER BY updated_at DESC", stmt)
@@ -330,6 +336,48 @@ func (repository *InferenceQueryRepository) ListWorklistStudyStatuses(data types
 		studyFilter += " AND " + orthancRepository.ResultsVisibleSQL("candidates.study_instance_uid")
 		args["results_viewer"] = data.PrivateFrom.UserID
 	}
+
+	// A run made of hidden models only is no run here, and those of the others
+	// are counted without them.
+	studyFilter += hiddenCandidatesFilter("candidates", args)
+	shownRuns := hiddenRunsFilter("selected_run", args)
+	hiddenColumns, hiddenCount, shownExecutions := "", "", ""
+	if hiddenModelsArgument(args) {
+		hiddenColumns = `
+	COALESCE(counts.hidden_models, 0) AS hidden_models,
+	(runs.cancelled_at IS NOT NULL) AS run_user_cancelled,`
+		hiddenCount = `
+		(SELECT CAST(COUNT(*) AS int) FROM ingestion_processing_jobs hidden_jobs
+		 WHERE hidden_jobs.processing_run_id = runs.id AND ` + modelHiddenSQL("hidden_jobs") + `) AS hidden_models,`
+		shownExecutions = hiddenModelsFilter("jobs", args)
+	}
+
+	// The run shown is chosen by one rule (the SQL form of
+	// service.resultToShow): a run of a model on a part of the exam
+	// (partial_exam.go; the automatic one, or one a user asked from the
+	// viewer) is shown only for an exam that has no other run;
+	// among such runs one that is open comes first, then one that gave a
+	// result (a run study-service did not start replaces no result), then
+	// the newest. The row then says what the result it shows was made on.
+	// It is read whatever the switch says now (provisionalExecutionSQL): a
+	// stored provisional result stays one.
+	coverageColumn := `
+	(SELECT shown.exam_coverage FROM ingestion_processing_jobs shown
+	 WHERE shown.processing_run_id = runs.id AND shown.tenant_id = :tenant_id
+	   AND shown.status = 'completed' AND shown.exam_coverage IS NOT NULL` + hiddenModelsFilter("shown", args) + `
+	 ORDER BY (shown.exam_coverage->>'kind' IS DISTINCT FROM 'whole') DESC, shown.created_at, shown.id
+	 LIMIT 1) AS exam_coverage,`
+	onAPart := `EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs part
+			WHERE part.processing_run_id = selected_run.id AND part.tenant_id = :tenant_id
+			  AND ` + provisionalExecutionSQL("selected_run", "part") + `)`
+	partialRunsLast := onAPart + ` ASC,
+		`
+	partialRunsOrder := `
+		(` + onAPart + ` AND EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs gave
+			WHERE gave.processing_run_id = selected_run.id AND gave.tenant_id = :tenant_id
+			  AND gave.status = 'completed')) DESC,`
 
 	stmt := fmt.Sprintf(`
 WITH latest_candidates AS (
@@ -367,7 +415,7 @@ SELECT
 	COALESCE(counts.active_models, 0) AS active_models,
 	runs.version,
 	runs.started_at,
-	runs.completed_at,
+	runs.completed_at,%s%s
 	GREATEST(candidates.updated_at, COALESCE(runs.updated_at, candidates.updated_at)) AS updated_at
 FROM latest_candidates candidates
 LEFT JOIN LATERAL (
@@ -375,14 +423,18 @@ LEFT JOIN LATERAL (
 	FROM ingestion_processing_runs selected_run
 	WHERE selected_run.tenant_id = :tenant_id
 		AND selected_run.study_instance_uid = candidates.study_instance_uid
-	ORDER BY (selected_run.phase <> 'TERMINAL') DESC,
+		AND NOT EXISTS (
+			SELECT 1 FROM ingestion_processing_jobs phase_jobs
+			WHERE phase_jobs.processing_run_id = selected_run.id
+				AND phase_jobs.procedure_phase <> 'diagnostic')%s
+	ORDER BY %s(selected_run.phase <> 'TERMINAL') DESC,%s
 		selected_run.run_number DESC,
 		selected_run.created_at DESC,
 		selected_run.id DESC
 	LIMIT 1
 ) runs ON TRUE
 LEFT JOIN LATERAL (
-	SELECT
+	SELECT%s
 		CAST(COUNT(jobs.id) AS int) AS expected_models,
 		CAST(COUNT(*) FILTER (WHERE jobs.status = 'pending') AS int) AS pending_models,
 		CAST(COUNT(*) FILTER (WHERE jobs.status = 'queued') AS int) AS queued_models,
@@ -393,10 +445,10 @@ LEFT JOIN LATERAL (
 		CAST(COUNT(*) FILTER (WHERE jobs.status = 'cancelled') AS int) AS cancelled_models,
 		CAST(COUNT(*) FILTER (WHERE jobs.status IN ('pending', 'queued', 'running')) AS int) AS active_models
 	FROM ingestion_processing_jobs jobs
-	WHERE jobs.processing_run_id = runs.id
+	WHERE jobs.processing_run_id = runs.id%s
 ) counts ON runs.id IS NOT NULL
 ORDER BY updated_at DESC, candidates.study_instance_uid ASC
-LIMIT :limit OFFSET :offset`, studyFilter)
+LIMIT :limit OFFSET :offset`, studyFilter, coverageColumn, hiddenColumns, shownRuns, partialRunsLast, partialRunsOrder, hiddenCount, shownExecutions)
 
 	if err := repository.PostgresSQLDBHandlerInterface.Query(stmt, args, &statuses); err != nil {
 		log.Println(err)

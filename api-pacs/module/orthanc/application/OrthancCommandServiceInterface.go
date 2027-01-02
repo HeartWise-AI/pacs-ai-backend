@@ -17,6 +17,9 @@ type OrthancCommandServiceInterface interface {
 	RestrictDICOMModalityRights(ctx context.Context) error
 	// RetrieveModalityStudyBySeries retrieve modality study by series
 	RetrieveModalityStudyBySeries(ctx context.Context, data types.RetrieveModalityStudyBySeries) ([]orthancAPITypes.QueryModalityResponse, error)
+	// StudyStoredFacts compares the stored copy of a study with the tenant's
+	// modalities given, series by series, and reports an open upload of it
+	StudyStoredFacts(ctx context.Context, data types.StudyStoredFactsQuery) (orthancAPITypes.StudyStoredFacts, error)
 	// StoreStudyCustomSeries store study custom series
 	StoreStudyCustomSeries(ctx context.Context, data types.StoreStudyCustomSeries) error
 	// TriggerDICOMEchoSCU trigger dicom echo scu

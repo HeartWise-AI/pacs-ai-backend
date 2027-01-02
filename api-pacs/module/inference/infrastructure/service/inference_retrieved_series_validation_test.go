@@ -82,6 +82,7 @@ func TestGeneratePredictRequestRejectsWhenRetrievedSeriesFallsBelowModelMinimum(
 		DockerSDKInterface:                &retrievedSeriesDockerSDK{},
 		DockerInferenceAPIInterface:       &retrievedSeriesDockerInferenceAPI{},
 		OrthancAPIInterface:               &retrievedSeriesOrthancAPI{emptySeriesUID: "1.2.3.3"},
+		OrthancCommandServiceInterface:    completeExamGate(),
 		TenantStudies:                     retrievedTenantStudies{"tenant-a": {"1.2.3"}},
 	}
 
@@ -109,6 +110,7 @@ func TestGeneratePredictRequestAcceptsAllUsableRetrievedSeries(t *testing.T) {
 		DockerSDKInterface:                &retrievedSeriesDockerSDK{},
 		DockerInferenceAPIInterface:       &retrievedSeriesDockerInferenceAPI{},
 		OrthancAPIInterface:               &retrievedSeriesOrthancAPI{},
+		OrthancCommandServiceInterface:    completeExamGate(),
 		TenantStudies:                     retrievedTenantStudies{"tenant-a": {"1.2.3"}},
 	}
 
@@ -125,4 +127,10 @@ func TestGeneratePredictRequestAcceptsAllUsableRetrievedSeries(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "model-container", containerName)
 	require.Len(t, request.SeriesInstanceImages, 3)
+}
+
+// The tenant of this test has no ingestion job: the exam completeness gate
+// compares its exam with no modality.
+func (*retrievedSeriesQueryRepository) SelectInferenceIngestionJobs(*string) ([]entity.InferenceIngestionJob, error) {
+	return nil, nil
 }

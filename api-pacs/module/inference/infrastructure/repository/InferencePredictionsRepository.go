@@ -30,15 +30,22 @@ func predictionsScopeFragment(scope types.PredictionsScope) (string, error) {
 	const prefix = ` AND r.study_instance_uid IN (
 			SELECT scope_runs.study_instance_uid FROM ingestion_processing_runs scope_runs
 			WHERE scope_runs.tenant_id = :tenant_id AND `
+	// The run of another procedure phase is not a run of the exam's results:
+	// it puts no exam in a launcher's scope.
+	const diagnostic = ` AND NOT EXISTS (
+				SELECT 1 FROM ingestion_processing_jobs phase_jobs
+				WHERE phase_jobs.processing_run_id = scope_runs.id
+					AND phase_jobs.tenant_id = :tenant_id
+					AND phase_jobs.procedure_phase <> 'diagnostic'))`
 	switch scope {
 	case types.PredictionsScopeAll:
 		return "", nil
 	case types.PredictionsScopeRequestedBy:
-		return prefix + `scope_runs.requested_by_user_id = :requested_by_user_id)`, nil
+		return prefix + `scope_runs.requested_by_user_id = :requested_by_user_id` + diagnostic, nil
 	case types.PredictionsScopeAutomatic:
-		return prefix + `scope_runs.run_trigger IN ` + automaticRunTriggers + `)`, nil
+		return prefix + `scope_runs.run_trigger IN ` + automaticRunTriggers + diagnostic, nil
 	case types.PredictionsScopePeople:
-		return prefix + `scope_runs.requested_by_user_id IS NOT NULL)`, nil
+		return prefix + `scope_runs.requested_by_user_id IS NOT NULL` + diagnostic, nil
 	default:
 		return "", errors.New(apiError.InvalidPayload)
 	}
@@ -175,12 +182,13 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 			JOIN ingestion_processing_runs r
 				ON r.id = activity_jobs.processing_run_id AND r.tenant_id = :tenant_id
 			WHERE activity_jobs.tenant_id = :tenant_id
+			  AND activity_jobs.procedure_phase = 'diagnostic'
 			  AND ` + predictionExecutionEventSQL + ` >= :from` + scope
 		args["from"] = *data.From
 	}
-	latestFilters := ""
+	latestFilters := hiddenModelsFilter("j", args)
 	if data.ModelName != "" {
-		latestFilters = ` AND j.model_name = :model_name`
+		latestFilters += ` AND j.model_name = :model_name`
 	}
 
 	pageFilters := status
@@ -206,6 +214,10 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 		args["search_pattern"] = "%" + escapeLikePattern(search) + "%"
 	}
 
+	if data.LeaveOutProvisional {
+		pageFilters += ` AND ` + hasMoreThanProvisionalSQL("exams.study_instance_uid", latestFilters)
+	}
+
 	query := `
 		WITH exam_keys AS (` + examKeys + `
 		),
@@ -224,8 +236,9 @@ func buildListPredictionExamsQuery(data types.ListPredictionExams) (string, map[
 				ON r.tenant_id = :tenant_id AND r.study_instance_uid = exam_keys.study_instance_uid
 			JOIN ingestion_processing_jobs j
 				ON j.processing_run_id = r.id AND j.tenant_id = :tenant_id
+				AND j.procedure_phase = 'diagnostic'
 			WHERE TRUE` + latestFilters + `
-			ORDER BY r.study_instance_uid, j.model_name, r.run_number DESC, j.created_at DESC, j.id DESC
+			ORDER BY r.study_instance_uid, j.model_name, ` + shownExecutionOrderSQL("r", "j") + `
 		),
 		exams AS (
 			SELECT latest.study_instance_uid,
@@ -287,12 +300,13 @@ const predictionExecutionColumns = `
 	r.created_at AS run_created_at, r.cancelled_at,
 	j.id AS execution_id, j.model_name, j.model_version, j.modality, j.status,
 	j.study_service_job_id, j.error_message, j.skip_reason_code, j.skip_reason_message,
-	j.started_at, j.completed_at, j.created_at, j.updated_at,
+	j.started_at, j.completed_at, j.created_at, j.updated_at, j.exam_coverage,
 	c.status AS candidate_status`
 
 const predictionExecutionJoins = `
 	FROM ingestion_processing_runs r
 	JOIN ingestion_processing_jobs j ON j.processing_run_id = r.id AND j.tenant_id = :tenant_id
+		AND j.procedure_phase = 'diagnostic'
 	LEFT JOIN ingestion_candidates c ON c.id = j.candidate_id AND c.tenant_id = :tenant_id`
 
 // ListPredictionExecutions returns the executions of a bounded set of exams:
@@ -321,6 +335,7 @@ func (repository *InferencePredictionsRepository) ListPredictionExecutions(_ con
 		"model_name":           data.ModelName,
 		"requested_by_user_id": data.RequestedByUserID,
 	}
+	filters += hiddenModelsFilter("j", args)
 	if data.RunsCreatedBefore != nil {
 		filters += ` AND r.created_at <= :runs_created_before`
 		args["runs_created_before"] = *data.RunsCreatedBefore
@@ -328,17 +343,22 @@ func (repository *InferencePredictionsRepository) ListPredictionExecutions(_ con
 	where := `
 	WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = ANY(:study_instance_uids)` + filters
 
+	// Each execution says what it was sent of its exam, and the newest
+	// execution of a model is never one on a part of the exam when one
+	// that is not exists (shownExecutionOrderSQL), whatever the switch
+	// says now.
+	columns := predictionExecutionColumns
 	var query string
 	if data.LatestOnly {
 		query = `SELECT * FROM (
-			SELECT DISTINCT ON (r.study_instance_uid, j.model_name)` + predictionExecutionColumns + `,
+			SELECT DISTINCT ON (r.study_instance_uid, j.model_name)` + columns + `,
 				(COUNT(*) OVER (PARTITION BY r.study_instance_uid, j.model_name) - 1) AS earlier_runs` +
 			predictionExecutionJoins + where + `
-			ORDER BY r.study_instance_uid, j.model_name, r.run_number DESC, j.created_at DESC, j.id DESC
+			ORDER BY r.study_instance_uid, j.model_name, ` + shownExecutionOrderSQL("r", "j") + `
 		) latest
 		ORDER BY latest.study_instance_uid, latest.model_name`
 	} else {
-		query = `SELECT` + predictionExecutionColumns + `, 0 AS earlier_runs` + predictionExecutionJoins + where + `
+		query = `SELECT` + columns + `, 0 AS earlier_runs` + predictionExecutionJoins + where + `
 		ORDER BY r.study_instance_uid, r.run_number DESC, j.created_at ASC, j.id ASC`
 	}
 	if err := repository.PostgresSQLDBHandlerInterface.Query(query, args, &rows); err != nil {
@@ -355,13 +375,16 @@ func (repository *InferencePredictionsRepository) ListPredictionModelHistory(_ c
 		return nil, errors.New(apiError.InvalidPayload)
 	}
 	rows := make([]types.PredictionExecutionRow, 0)
-	err := repository.PostgresSQLDBHandlerInterface.Query(`SELECT`+predictionExecutionColumns+`, 0 AS earlier_runs`+predictionExecutionJoins+`
-		WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = :study_instance_uid AND j.model_name = :model_name
-		ORDER BY r.run_number DESC, j.created_at DESC, j.id DESC
-		LIMIT :limit OFFSET :offset`, map[string]interface{}{
+	columns := predictionExecutionColumns
+	args := map[string]interface{}{
 		"tenant_id": data.TenantID, "study_instance_uid": data.StudyInstanceUID,
 		"model_name": data.ModelName, "limit": data.Limit + 1, "offset": data.Offset,
-	}, &rows)
+	}
+	err := repository.PostgresSQLDBHandlerInterface.Query(`SELECT`+columns+`, 0 AS earlier_runs`+predictionExecutionJoins+`
+		WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = :study_instance_uid AND j.model_name = :model_name`+
+		hiddenModelsFilter("j", args)+`
+		ORDER BY r.run_number DESC, j.created_at DESC, j.id DESC
+		LIMIT :limit OFFSET :offset`, args, &rows)
 	if err != nil {
 		return nil, processingRunError(err)
 	}
@@ -377,15 +400,19 @@ func (repository *InferencePredictionsRepository) ListPredictionLaunchers(_ cont
 	if strings.TrimSpace(tenantID) == "" {
 		return nil, errors.New(apiError.InvalidPayload)
 	}
+	args := map[string]interface{}{"tenant_id": tenantID, "study_instance_uids": pq.Array(studyInstanceUIDs)}
 	err := repository.PostgresSQLDBHandlerInterface.Query(`
 		SELECT r.study_instance_uid, r.run_trigger, r.requested_by_user_id,
 			COUNT(*) AS runs, MIN(r.created_at) AS first_at
 		FROM ingestion_processing_runs r
 		WHERE r.tenant_id = :tenant_id AND r.study_instance_uid = ANY(:study_instance_uids)
+			AND NOT EXISTS (
+				SELECT 1 FROM ingestion_processing_jobs phase_jobs
+				WHERE phase_jobs.processing_run_id = r.id
+					AND phase_jobs.tenant_id = :tenant_id
+					AND phase_jobs.procedure_phase <> 'diagnostic')`+hiddenRunsFilter("r", args)+`
 		GROUP BY r.study_instance_uid, r.run_trigger, r.requested_by_user_id
-		ORDER BY r.study_instance_uid, first_at ASC`, map[string]interface{}{
-		"tenant_id": tenantID, "study_instance_uids": pq.Array(studyInstanceUIDs),
-	}, &rows)
+		ORDER BY r.study_instance_uid, first_at ASC`, args, &rows)
 	if err != nil {
 		return nil, processingRunError(err)
 	}
@@ -396,6 +423,7 @@ func (repository *InferencePredictionsRepository) ListPredictionLaunchers(_ cont
 // arguments. The time expression is exactly the one of the
 // idx_ingestion_processing_jobs_tenant_activity index (migration 000013) so
 // the range is served by (tenant_id, COALESCE(completed_at, started_at)).
+// A provisional result is not counted: the one of the whole exam is.
 func buildCountReturnedReportsQuery(data types.CountReturnedReports) (string, map[string]interface{}) {
 	query := `
 		SELECT j.model_name,
@@ -405,6 +433,9 @@ func buildCountReturnedReportsQuery(data types.CountReturnedReports) (string, ma
 		FROM ingestion_processing_jobs j
 		WHERE j.tenant_id = :tenant_id
 		  AND CAST(j.status AS text) = 'completed'
+		  AND j.procedure_phase = 'diagnostic'
+		  AND (j.exam_coverage IS NULL OR j.exam_coverage->>'kind' = 'whole')
+		  AND COALESCE(j.processing_run_id, '') NOT LIKE 'partial-exam-%'
 		  AND COALESCE(j.completed_at, j.started_at) >= :from
 		  AND COALESCE(j.completed_at, j.started_at) < :to
 		GROUP BY 1, 2, 3

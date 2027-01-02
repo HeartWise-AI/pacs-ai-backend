@@ -69,6 +69,26 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) CreateProcessi
 	})
 }
 
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ClaimExecutionForDispatch(ctx context.Context, data types.ClaimExecutionForDispatch) error {
+	_, err := withProcessingRunCircuit("claim_execution_for_dispatch", func() (struct{}, error) {
+		return struct{}{}, repository.InferenceProcessingRunRepositoryInterface.ClaimExecutionForDispatch(ctx, data)
+	})
+	return err
+}
+
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) FinishExecutionDispatch(ctx context.Context, data types.ClaimExecutionForDispatch, sent bool) error {
+	_, err := withProcessingRunCircuit("finish_execution_dispatch", func() (struct{}, error) {
+		return struct{}{}, repository.InferenceProcessingRunRepositoryInterface.FinishExecutionDispatch(ctx, data, sent)
+	})
+	return err
+}
+
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) ViewerRunActiveForModel(ctx context.Context, tenantID, studyInstanceUID, modelName string) (bool, error) {
+	return withProcessingRunCircuit("viewer_run_active_for_model", func() (bool, error) {
+		return repository.InferenceProcessingRunRepositoryInterface.ViewerRunActiveForModel(ctx, tenantID, studyInstanceUID, modelName)
+	})
+}
+
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) OpenSkipRetryRun(ctx context.Context, data types.OpenSkipRetryRun) (types.OpenSkipRetryRunResult, error) {
 	return withProcessingRunCircuit("open_skip_retry_run", func() (types.OpenSkipRetryRunResult, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.OpenSkipRetryRun(ctx, data)
@@ -199,6 +219,24 @@ func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectReportSt
 	return withProcessingRunCircuit("select_report_study", func() (string, error) {
 		return repository.InferenceProcessingRunRepositoryInterface.SelectReportStudy(ctx, tenantID, processingRunID, executionID, studyServiceJobID)
 	})
+}
+
+// SelectExecutionProcedurePhase passes through when the repository has it.
+func (repository *InferenceProcessingRunRepositoryCircuitBreaker) SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, string, error) {
+	reader, ok := repository.InferenceProcessingRunRepositoryInterface.(interface {
+		SelectExecutionProcedurePhase(ctx context.Context, tenantID, executionID string) (string, string, error)
+	})
+	if !ok {
+		return "", "", nil
+	}
+	// Both values come back through the circuit: after a timeout the query
+	// may still be running, and must not write what the caller reads.
+	type phaseAndJob struct{ phase, job string }
+	row, err := withProcessingRunCircuit("select_execution_procedure_phase", func() (phaseAndJob, error) {
+		phase, job, err := reader.SelectExecutionProcedurePhase(ctx, tenantID, executionID)
+		return phaseAndJob{phase, job}, err
+	})
+	return row.phase, row.job, err
 }
 
 func (repository *InferenceProcessingRunRepositoryCircuitBreaker) UpdateProcessingRunAggregate(ctx context.Context, data types.UpdateInferenceIngestionProcessingRunAggregate) (entity.InferenceIngestionProcessingRun, error) {
