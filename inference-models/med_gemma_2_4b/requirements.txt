@@ -5,7 +5,7 @@
 torch==2.11.0+cu128
 torchvision==0.26.0+cu128
 # Gemma 4 needs transformers >= 5.10.1; 5.16.1 is the version that wrote the checkpoint config.json.
-transformers==5.16.1
+transformers==5.25.0
 tokenizers==0.23.3
 huggingface_hub==1.33.0
 safetensors==0.8.0
