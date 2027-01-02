@@ -180,7 +180,7 @@
 "DeepCORO-SYNTAX, none_all_quiet":[
 {"id":"deepcoro-syntax.band","concept":"syntax_band","state":"assessed","sentence":{"fr":"Score SYNTAX inférieur à 23. Score estimé (gauche + droite) : 0,0. Cette somme n'a pas été évaluée par rapport au score de référence.","en":"SYNTAX score under 23. Estimated score (left + right): 0.0. This sum has not been evaluated against the reference score."},"value":0,"source":{"modelName":"DeepCORO-SYNTAX","modelVersion":"6.0.7","jobId":"job-DeepCORO-SYNTAX"}}],
 "DeepCORO-MACE, none_all_quiet":[
-{"id":"deepcoro-mace.risk-group","state":"assessed","sentence":{"fr":"Risque élevé (score combiné 0,71) : revascularisation urgente, infarctus ou occlusion coronaire complète à 1 an.","en":"High risk (combined score 0.71): urgent revascularization, infarction or complete coronary occlusion within 1 year."},"value":"high","source":{"modelName":"DeepCORO-MACE","modelVersion":"1.1.0","jobId":"job-DeepCORO-MACE"}}],
+{"id":"deepcoro-mace.risk-group","state":"assessed","sentence":{"fr":"Risque élevé (score combiné 0,71) : revascularisation urgente, infarctus ou occlusion coronaire complète à 1 an.","en":"High risk (combined score 0.71): urgent revascularization, infarction or complete coronary occlusion within 1 year."},"value":"high","details":{"score":0.71},"source":{"modelName":"DeepCORO-MACE","modelVersion":"1.1.0","jobId":"job-DeepCORO-MACE"}}],
 "DeepCORO-SCAD, none_scad":[
 {"id":"deepcoro-scad.suspected","state":"assessed","sentence":{"fr":"Dissection coronarienne spontanée : signalement de l'IA.","en":"Spontaneous coronary artery dissection: flagged by AI."},"value":true,"source":{"modelName":"DeepCORO-SCAD","modelVersion":"1.1.0","jobId":"job-DeepCORO-SCAD"}}],
 "DeepRV-CLIP, severe_all":[

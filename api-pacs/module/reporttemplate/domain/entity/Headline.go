@@ -1107,21 +1107,39 @@ func readRightVentricle(facts headlineFacts) ([]HeadlineLine, *statement) {
 
 func readMACE(facts headlineFacts) ([]HeadlineLine, *statement) { return readRiskGroup(facts), nil }
 
-// readRiskGroup shortens "Risque élevé (score combiné 0,71) : revascularisation urgente, ..."
-// to the group and its score. It is a research score of what may happen within a year: whatever
-// the group, it is not a finding of the exam.
+// readRiskGroup gives the group and its score: "Risque élevé (score combiné 0,71)". Both are
+// written from the score that study-service computes from the three probabilities of the result:
+// a group or a sentence that disagrees with it is not shown. It is a research score of what may
+// happen within a year: whatever the group, it is not a finding of the exam.
 func readRiskGroup(facts headlineFacts) []HeadlineLine {
 	fact := facts[maceRiskElement]
 	if !fact.assessed() || fact.Source == nil {
 		return nil
 	}
-	sentence := fact.Sentence.Filled()
-	groupFR, _, okFR := strings.Cut(sentence.FR, " : ")
-	groupEN, _, okEN := strings.Cut(sentence.EN, ": ")
-	if !okFR || !okEN { // the words of another registry
+	var details struct {
+		Score *float64 `json:"score"`
+	}
+	if json.Unmarshal(fact.Details, &details) != nil || details.Score == nil || *details.Score < 0 || *details.Score > 1 {
 		return nil
 	}
-	return []HeadlineLine{{Topic: maceTopic, Text: Text{FR: groupFR, EN: groupEN}, Level: LevelNone}}
+	score := *details.Score
+	group, shown := riskGroup(score), strconv.FormatFloat(score, 'f', 2, 64)
+	if rounded, _ := strconv.ParseFloat(shown, 64); riskGroup(rounded) != group {
+		shown = strconv.FormatFloat(score, 'f', 3, 64) // 0.519 is never 0.52, which is of the next group
+	}
+	return []HeadlineLine{{Topic: maceTopic, Level: LevelNone, Text: Text{
+		FR: group.FR + " (score combiné " + strings.Replace(shown, ".", ",", 1) + ")",
+		EN: group.EN + " (combined score " + shown + ")"}}}
+}
+
+func riskGroup(score float64) Text {
+	switch {
+	case score < 0.22:
+		return Text{FR: "Risque faible", EN: "Low risk"}
+	case score < 0.52:
+		return Text{FR: "Risque intermédiaire", EN: "Intermediate risk"}
+	}
+	return Text{FR: "Risque élevé", EN: "High risk"}
 }
 
 // Echocardiography.
