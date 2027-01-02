@@ -118,6 +118,7 @@ func twoModelExam(t *testing.T) (*gateFixture, entity.InferenceIngestionCandidat
 func TestTheOtherModelsOfAnExamGetTheirImagesWithoutTheRetiredOne(t *testing.T) {
 	t.Setenv(retiredModelsVariable, "EchoModel")
 	fixture, other := twoModelExam(t)
+	fixture.state.dispatchUpdates = make(chan string, 1)
 	fixture.service.retrieveQueuedCandidateOfRunningJob(context.Background(), fixture.candidate)
 	require.Zero(t, fixture.orthanc.retrieved())
 	require.Empty(t, fixture.orthanc.queries, "the PACS is not asked")
@@ -130,6 +131,13 @@ func TestTheOtherModelsOfAnExamGetTheirImagesWithoutTheRetiredOne(t *testing.T) 
 	fixture.service.retrieveQueuedCandidateOfRunningJob(context.Background(), other)
 	require.Equal(t, 1, fixture.orthanc.retrieved())
 	fixture.requireModelsStarted()
+	// The dispatch records its result after the model is started: read the
+	// executions only when that is done.
+	select {
+	case <-fixture.state.dispatchUpdates:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the dispatch was not recorded")
+	}
 	require.Len(t, fixture.state.executions, 1)
 	for _, execution := range fixture.state.executions {
 		require.Equal(t, "OtherModel", execution.ModelName)
