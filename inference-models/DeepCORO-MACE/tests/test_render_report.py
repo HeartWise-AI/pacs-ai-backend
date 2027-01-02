@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import render_cases as cases  # noqa: E402
 from logic import CustomPredictionService  # noqa: E402
-from report_input import NO_VIDEO_HTML, NO_VIDEO_RESULT, ResultError  # noqa: E402
+from report_input import NO_VIDEO_HTML, NO_VIDEO_HTML_FR, NO_VIDEO_RESULT, ResultError  # noqa: E402
 from utils.http_utils import JsonPredictionResponse  # noqa: E402
 
 SCRIPT = "<script>alert(1)</script>"
@@ -58,7 +58,7 @@ def _live_json(service, preds: dict) -> dict:
 def _live_html(service, preds: dict) -> str:
     """What HTML-mode predict renders for these raw outputs."""
     preds = copy.deepcopy(preds)
-    return service._render_html(preds, service._recommendations(preds))
+    return service._render_html(preds)
 
 
 def _predicting(monkeypatch, postprocessed: dict | None = None, outputs: dict | None = None):
@@ -125,6 +125,12 @@ def test_render_report_equals_html_mode_predict(client, monkeypatch):
             assert body["success"] is True and set(body["data"]) == {"htmlBase64", "modelVersion"}
             assert body["data"]["modelVersion"] == main.served_model_info["version"] == cases.VERSION
             assert body["data"]["htmlBase64"] == html_mode["data"]["htmlBase64"], preds
+            for language, expected in (("en", body["data"]["htmlBase64"]), ("de", body["data"]["htmlBase64"]),
+                                       ("fr-CA", None)):
+                asked = client.post(f"/inference/render-report?language={language}", json={"result": result})
+                html = _html(asked)
+                assert asked.status_code == 200 and '<html lang="' + ("en" if expected else "fr") + '">' in html
+                assert expected is None or asked.json()["data"]["htmlBase64"] == expected
             # the whole response envelope is accepted too
             again = client.post("/inference/render-report", json={"result": stored})
             assert again.json()["data"]["htmlBase64"] == html_mode["data"]["htmlBase64"]
@@ -184,6 +190,8 @@ def test_no_video_result_renders_the_no_video_page(client, monkeypatch):
     rendered = client.post("/inference/render-report", json={"result": stored})
     assert rendered.status_code == 200 and rendered.json()["data"]["htmlBase64"] == html_mode
     assert _html(rendered) == NO_VIDEO_HTML
+    french = client.post("/inference/render-report?language=fr", json={"result": stored})
+    assert _html(french) == NO_VIDEO_HTML_FR
 
 
 # -- unusable and hostile input ------------------------------------------------------------------------------------
@@ -192,6 +200,14 @@ MAIN_PATH = ".".join(cases.MAIN)
 
 
 @pytest.mark.parametrize("mutate, where", [
+    # the combined score is not read from the stored result
+    (lambda r: r["predictions"]["riskScore"].update(value=0.1), "predictions.riskScore.value"),
+    (lambda r: r["predictions"]["riskScore"].update(group="low"), "predictions.riskScore.group"),
+    (lambda r: r["predictions"]["riskScore"].update(extra=SCRIPT), "predictions.riskScore"),
+    (lambda r: r["predictions"]["riskScore"]["outcomes"].pop(), "predictions.riskScore.outcomes"),
+    (lambda r: r["predictions"].update(riskScore=None), "predictions.riskScore"),
+    # a 1.1.0 text without the 1.1.0 key is not a 1.0.x result
+    (lambda r: r["predictions"].pop("riskScore"), "diagnosis"),
     # stored HTML or text is never passed through
     (lambda r: r["modelRecommendations"].update(en=r["modelRecommendations"]["en"] + SCRIPT), "modelRecommendations.en"),
     (lambda r: r["modelRecommendations"].update(en="<img src=x onerror=alert(1)>"), "modelRecommendations.en"),
@@ -348,7 +364,8 @@ def test_model_info_advertises_render_report(client):
     assert manifest["version"] == cases.VERSION
     for name in ("Dockerfile", "Dockerfile.local"):
         if (ROOT / name).exists():
-            assert "COPY report_input.py ." in (ROOT / name).read_text(encoding="utf-8")
+            for module in ("report_input.py", "report_v1.py", "risk_score.py"):
+                assert f"COPY {module} ." in (ROOT / name).read_text(encoding="utf-8")
 
 
 def test_openapi_documents_render_report(service):

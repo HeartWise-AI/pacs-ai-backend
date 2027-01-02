@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 
 NO_VIDEO_HTML = "<h1>No video could be extracted from the current DICOM series</h1>"
+NO_VIDEO_HTML_FR = "<h1>Aucune vidéo n'a pu être extraite de la série DICOM actuelle</h1>"
 NO_VIDEO_RESULT = {
     "diagnosis": "No video could be extracted from the current DICOM series",
     "predictions": {},

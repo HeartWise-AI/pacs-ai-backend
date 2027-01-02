@@ -2,23 +2,43 @@
 
 Research-only PACS.AI inference service for the gated
 [`heartwise/deepcoro_clip_mace`](https://huggingface.co/heartwise/deepcoro_clip_mace)
-checkpoint. It processes up to three coronary angiography videos and returns nine one-year
-cardiovascular outcome scores.
+checkpoint. It processes up to three coronary angiography videos and returns a one-year risk group
+(low, intermediate, high) and nine one-year outcome scores.
 
-> **Not for clinical use.** The outputs are model sigmoid scores, not calibrated absolute risks
-> or diagnoses. The 0.5 flags are uncalibrated research thresholds. No regulatory clearance.
+> **Not for clinical use.** The scores are not calibrated absolute risks or diagnoses. The cut-offs of
+> the groups were chosen and measured on the same validation exams. No regulatory clearance.
 
 ## Outputs
 
-The report emphasizes the composite MACE, urgent revascularization, non-fatal myocardial
-infarction, and complete coronary occlusion heads. Five low-event component heads are labelled
-exploratory: cardiovascular death, non-fatal stroke, heart-failure hospitalization,
-life-threatening arrhythmia, and cardiogenic shock. Cardiovascular death had only four events in
-the held-out cohort and must not be interpreted as a reliable standalone estimate.
+`predictions.riskScore` is the combined score, computed in `risk_score.py` from three probabilities as
+the JSON stores them (3 decimals):
 
-The API supports `HTML` and `JSON`. The HTML report presents endpoint labels, recommendations, and
-research/calibration warnings in English and French. JSON keeps the primary and exploratory
-outputs separate and includes the threshold and `aboveResearchThreshold` flag for every endpoint.
+`value = round(1 - (1 - urgentRevascularization) * (1 - nonFatalMyocardialInfarction) * (1 - completeCoronaryOcclusion), 3)`
+
+| Group | Combined score | Validation exams with an event | Shown |
+|---|---|---|---|
+| Low risk | below 0.22 | 16 of 152 (11%, 95% CI 7-16%) | NPV 89% |
+| Intermediate risk | 0.22 to below 0.52 | 29 of 62 (47%, 95% CI 35-59%) | 47% |
+| High risk | 0.52 or more | 30 of 48 (62%, 95% CI 48-75%) | PPV 62% |
+
+Event: urgent revascularization, non-fatal myocardial infarction or complete coronary occlusion within one
+year, 75 of the 262 validation exams (29%). AUROC 0.80 (95% CI 0.75-0.85). At 0.22: sensitivity 79%,
+specificity 73%, PPV 54%, NPV 89%. At 0.52: sensitivity 40%, specificity 90%, PPV 62%, NPV 79%.
+
+Limits: the cut-offs were chosen on the same 262 exams (0.22 best balance, 0.52 90% specificity), with no
+independent test. Patients without a readmission date were left out of the cohort, so event rates are
+probably higher than in everyday patients.
+
+The report shows the group first, then four experimental subscores with their validation AUROC and exams with
+the event: urgent revascularization 0.77 (61), non-fatal myocardial infarction 0.78 (21), complete coronary
+occlusion 0.85 (20), composite MACE 0.69 (105). The five others are in the JSON only: cardiovascular death
+0.40 (2), non-fatal stroke 0.33 (4), heart-failure hospitalization 0.51 (32), life-threatening arrhythmia
+0.52 (5), cardiogenic shock 0.57 (12).
+
+The API supports `HTML` and `JSON`. The report is in English, or in French with `?language=fr` on
+`/inference/render-report`. JSON keeps the nine scores under `primary` and `exploratory`, each with its
+threshold and `aboveResearchThreshold` flag. A result stored by 1.0.x has no `riskScore`: compute it with the
+rule above. The model starts on the whole exam.
 
 ## Pinned artifact and architecture
 
@@ -76,12 +96,22 @@ It runs on the CPU, does not load the model, and does not count as model activit
 Nothing stored is copied into the page. The stored numbers are checked (type, finite, range, decimals),
 then `CustomPredictionService.report_html` looks for a raw model output whose JSON output, regenerated
 by the predict code, is the stored result, and renders the report from it. A result whose values or
-text are not what this model version writes for those numbers (an edited recommendation, a result of
-another model version with other thresholds) is refused with 422 (`INVALID_RESULT`); a body over
-64 KB is refused with 413.
+text are not what this model writes for those numbers (an edited recommendation, another risk group) is
+refused with 422 (`INVALID_RESULT`); a body over 64 KB is refused with 413. `?language=fr` gives the report
+in French; `en`, another value or none gives it in English.
+
+A result without `riskScore` was stored by 1.0.x. It is checked the same way, against the sentences those
+versions wrote (`report_v1.py`), and gets the 1.1.0 report. The reverse does not hold: a 1.0.x container
+refuses a result stored by 1.1.0 with 422, because of the added key and the new sentences.
 
 ## Changelog
 
+- 1.1.0: combined risk score with three groups at the top of the report, with what happened to the validation
+  exams of the same group; experimental subscores without the yes/no at 0.5; five scores leave the report. New
+  key `predictions.riskScore`, new sentences in `diagnosis` and `modelRecommendations`; every other key and value
+  is unchanged. `?language=en|fr` on `/inference/render-report`; without it the report is now in English only
+  (it was in English and French). Results stored by 1.0.x get the new report. Same weights, preprocessing and
+  nine scores.
 - 1.0.6: security patch: a request is refused (HTTP 500, `PROCESSING_ERROR`) before any pixel decode when an
   instance declares more than 4096 rows or columns, more than 2048 frames or more than 256 MiB of decoded pixel
   data, or when its Deflated datasets inflate past 272 MiB. pydicom allocated the declared frame first, so a

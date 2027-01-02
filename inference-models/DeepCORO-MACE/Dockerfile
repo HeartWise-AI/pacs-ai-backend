@@ -37,6 +37,8 @@ RUN --mount=type=secret,id=hf_token \
 COPY main.py .
 COPY logic.py .
 COPY report_input.py .
+COPY report_v1.py .
+COPY risk_score.py .
 COPY config.json .
 COPY data/ ./data/
 COPY docs/ ./docs/

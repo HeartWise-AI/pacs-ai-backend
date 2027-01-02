@@ -17,8 +17,10 @@ from pydicom.pixels import as_pixel_options, pixel_array
 from pydicom.uid import DeflatedExplicitVRLittleEndian
 from models.multi_instance_linear_probing import MultiInstanceLinearProbing
 from models.video_encoder import VideoEncoder
+import report_v1
 from report_input import (
     NO_VIDEO_HTML,
+    NO_VIDEO_HTML_FR,
     NO_VIDEO_RESULT,
     boolean,
     difference,
@@ -27,6 +29,23 @@ from report_input import (
     nudged,
     number,
     unwrap,
+)
+from risk_score import (
+    CAUTION,
+    GROUP_NAMES,
+    SUBSCORES,
+    VALIDATION_EVENTS,
+    VALIDATION_N,
+    VALIDATION_RATE,
+    counts,
+    decimals,
+    evidence,
+    line,
+    percent,
+    rate,
+    risk_score,
+    shown,
+    shown_subscore,
 )
 from torchvision.transforms import v2
 from utils.genericLogic import BasePredictionService
@@ -49,6 +68,28 @@ MAX_PIXEL_BYTES = 256 * 1024 * 1024
 MAX_INFLATED_BYTES = MAX_PIXEL_BYTES + 16 * 1024 * 1024
 # Pillow sizes JPEG frames from the codestream rather than from the dataset.
 Image.MAX_IMAGE_PIXELS = MAX_FRAME_ROWS * MAX_FRAME_COLUMNS
+
+
+BADGE_COLOURS = {"low": ("#1e7b34", "#e8f5ec"), "intermediate": ("#8a5300", "#fff1d6"), "high": ("#b42318", "#fdecea")}
+REPORT_TEXT = {
+    "en": {
+        "subtitle": "One-year risk from the coronary angiogram",
+        "outcome": "Outcome", "result": "Result", "validation": "In validation, exams with this result",
+        "overall": "Overall rate", "any": "At least one of these three events", "combined": "Combined risk score",
+        "range": {"low": "low: below 0.22", "intermediate": "intermediate: 0.22 to below 0.52", "high": "high: 0.52 or more"},
+        "subscores": "Experimental subscores", "score": "Score", "auroc": "Validation AUROC",
+        "events": "Validation exams with the event",
+    },
+    "fr": {
+        "subtitle": "Risque à 1 an d'après la coronarographie",
+        "outcome": "Événement", "result": "Résultat", "validation": "En validation, examens avec ce résultat",
+        "overall": "Taux global", "any": "Au moins un de ces trois événements", "combined": "Score de risque combiné",
+        "range": {"low": "faible\u00a0: moins de 0,22", "intermediate": "intermédiaire\u00a0: de 0,22 à moins de 0,52",
+                  "high": "élevé\u00a0: 0,52 ou plus"},
+        "subscores": "Sous-scores expérimentaux", "score": "Score", "auroc": "AUROC en validation",
+        "events": "Examens de validation avec l'événement",
+    },
+}
 
 
 class DicomTooLargeError(ValueError):
@@ -261,110 +302,79 @@ class CustomPredictionService(BasePredictionService):
                 "The 0.5 cutoffs are uncalibrated research thresholds. Probabilities and "
                 "threshold flags are not validated clinical risk estimates or diagnoses."
             ),
+            # From the stored (rounded) probabilities, so that a reader of the JSON computes the same value.
+            "riskScore": risk_score(grouped["primary"]),
         }
+
+    def _risk_score(self, preds: dict[str, float]) -> dict[str, object]:
+        return self._format_predictions(preds)["riskScore"]
 
     def _diagnosis_text(self, preds: dict[str, float]) -> str:
-        composite = preds["mace_binary"]
-        return (
-            "DeepCORO-MACE: one-year composite MACE research score = "
-            f"{composite:.3f} | not a clinical diagnosis"
-        )
+        return line(self._risk_score(preds)["group"], "en")
 
     def _recommendations(self, preds: dict[str, float]) -> dict[str, object]:
-        composite = preds["mace_binary"]
-        return {
-            "en": (
-                f"<strong>Composite one-year MACE research score: {composite:.3f}.</strong> "
-                "Use for research demonstration only. This sigmoid output is not a calibrated "
-                "clinical probability. It is derived from coronary angiography alone and must "
-                "not change monitoring, treatment, or discharge decisions. Assess the patient "
-                "with validated clinical tools and clinician review."
-            ),
-            "fr": (
-                f"<strong>Score de recherche du MACE composite à un an : {composite:.3f}.</strong> "
-                "Utiliser uniquement à des fins de démonstration en recherche. Cette sortie "
-                "sigmoïde n'est pas une probabilité clinique étalonnée. Elle est dérivée de la "
-                "coronarographie seule et ne doit pas modifier la surveillance, le traitement "
-                "ou le congé. Évaluer le patient avec des outils cliniques validés et une "
-                "révision médicale."
-            ),
-            "presentable": True,
-        }
+        group = self._risk_score(preds)["group"]
+        texts = {lang: f"<strong>{line(group, lang)}.</strong> {evidence(group, lang)}. {CAUTION[lang]}"
+                 for lang in ("en", "fr")}
+        return {**texts, "presentable": True}
 
     # -- HTML report -----------------------------------------------------
 
-    def _render_html(self, preds: dict[str, float], recs: dict[str, object]) -> str:
-        primary_rows: list[str] = []
-        exploratory_rows: list[str] = []
-        for head, spec in CustomPredictionService._class_mapping.items():
-            probability = preds[head]
-            flag = probability >= float(spec["threshold"])
-            row = (
-                f"<tr><td><span lang=\"en\">{spec['name']}</span>"
-                f"<span class=\"translation\" lang=\"fr\">{spec['nameFr']}</span></td>"
-                f"<td>{probability:.3f}</td>"
-                f"<td><span lang=\"en\">{'Yes' if flag else 'No'}</span> / "
-                f"<span lang=\"fr\">{'Oui' if flag else 'Non'}</span></td></tr>"
-            )
-            if spec["category"] == "primary":
-                primary_rows.append(row)
-            else:
-                exploratory_rows.append(row)
-
-        composite = preds["mace_binary"]
-        en = recs.get("en", "")
-        fr = recs.get("fr", "")
-        return f"""<!DOCTYPE html>
-<html><head><meta charset=\"utf-8\"><title>DeepCORO-MACE Report</title>
-<style>
- body{{font-family:Segoe UI,Arial,sans-serif;background:#f8f9fa;color:#23303f;padding:24px;}}
- .card{{max-width:900px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;box-shadow:0 4px 12px rgba(0,0,0,.09);}}
- h1{{margin:0 0 6px;font-size:24px}} h2{{font-size:17px;margin:24px 0 8px}}
- .subtitle{{color:#687482;margin-bottom:18px}} .score{{background:#eef5ff;border-radius:8px;padding:18px;margin-bottom:16px}}
- .score strong{{font-size:40px;display:block}} table{{width:100%;border-collapse:collapse}}
- th,td{{padding:9px;border-bottom:1px solid #e3e7eb;text-align:left}} th{{background:#f4f6f8}}
- .rec{{background:#eaf4ff;border-left:4px solid #3498db;padding:14px 18px;border-radius:6px;margin-top:20px}}
- .rec p{{margin:8px 0}} .translation{{display:block;color:#526171;font-size:.94em;margin-top:2px}}
- .warn{{background:#fff4e5;border-left:4px solid #e67e22;padding:14px 18px;border-radius:6px;margin-top:16px}}
- .warn p{{margin:8px 0}}
-</style></head><body><div class=\"card\">
- <h1>DeepCORO-MACE</h1>
- <div class=\"subtitle\"><span lang=\"en\">One-year cardiovascular outcome research scores from coronary angiography</span>
- <span class=\"translation\" lang=\"fr\">Scores de recherche sur les événements cardiovasculaires à un an dérivés de la coronarographie</span></div>
- <div class=\"score\"><strong>{composite:.3f}</strong><span lang=\"en\">Composite MACE research score</span>
- <span class=\"translation\" lang=\"fr\">Score de recherche du MACE composite</span></div>
- <h2><span lang=\"en\">Primary outputs</span> / <span lang=\"fr\">Sorties principales</span></h2>
- <table><tr><th>Endpoint / Critère d'évaluation</th><th>Probability / Probabilité</th><th>Above 0.5 / Au-dessus de 0,5</th></tr>{''.join(primary_rows)}</table>
- <h2><span lang=\"en\">Exploratory low-event outputs</span> / <span lang=\"fr\">Sorties exploratoires à faible nombre d'événements</span></h2>
- <table><tr><th>Endpoint / Critère d'évaluation</th><th>Probability / Probabilité</th><th>Above 0.5 / Au-dessus de 0,5</th></tr>{''.join(exploratory_rows)}</table>
- <div class=\"rec\"><h2>Research recommendation / Recommandation de recherche</h2>
- <p lang=\"en\">{en}</p><p lang=\"fr\">{fr}</p></div>
- <div class=\"warn\"><p lang=\"en\"><strong>Research use only — not for clinical decision-making.</strong>
- Values are model sigmoid outputs, not calibrated clinical risks. The 0.5 flags are uncalibrated
- research thresholds. Cardiovascular death had only four events in the held-out cohort, and the
- other low-event component outputs are exploratory. No regulatory clearance.</p>
- <p lang=\"fr\"><strong>Usage en recherche seulement — non destiné à la prise de décision clinique.</strong>
- Les valeurs sont des sorties sigmoïdes du modèle et non des risques cliniques étalonnés. Les
- indicateurs au seuil de 0,5 utilisent des seuils de recherche non étalonnés. Le décès
- cardiovasculaire ne comptait que quatre événements dans la cohorte de test et les autres
- composantes à faible nombre d'événements sont exploratoires. Aucune autorisation réglementaire.</p></div>
+    def _render_html(self, preds: dict[str, float], lang: str | None = None) -> str:
+        """The report in English, or in French for `lang` "fr". Drawn from the JSON numbers only."""
+        lang = "fr" if lang == "fr" else "en"
+        t = REPORT_TEXT[lang]
+        predictions = self._format_predictions(preds)
+        score = predictions["riskScore"]
+        group = score["group"]
+        colour, background = BADGE_COLOURS[group]
+        subscores = "".join(
+            f"<tr><td>{en if lang == 'en' else fr}</td>"
+            f"<td class='num'>{shown_subscore(predictions['primary'][key]['probability'], lang)}</td>"
+            f"<td class='num'>{decimals(auroc, 2, lang)}</td>"
+            f"<td class='num'>{events} / {VALIDATION_N}</td></tr>"
+            for key, (en, fr, auroc, events) in SUBSCORES.items())
+        return f"""<!DOCTYPE html><html lang="{lang}"><head><meta charset="utf-8"><title>DeepCORO-MACE</title><style>
+body{{font-family:Arial,Helvetica,sans-serif;background:#f6f7f9;color:#1f2933;margin:0;padding:24px}}
+.card{{background:#fff;border-radius:10px;max-width:940px;margin:auto;padding:24px 28px;box-shadow:0 1px 3px rgba(0,0,0,.08)}}
+h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:16px;margin:22px 0 8px}}
+.sub{{color:#52606d;font-size:14px}}
+table{{width:100%;border-collapse:collapse;font-size:14px}} th,td{{text-align:left;padding:8px;border-bottom:1px solid #e4e7eb;vertical-align:top}}
+th{{background:#f5f7fa}} .num{{font-variant-numeric:tabular-nums;white-space:nowrap}}
+.small{{color:#52606d;font-size:12px;margin-top:2px}}
+.badge{{display:inline-block;white-space:nowrap;border-radius:999px;padding:3px 10px;font-weight:700;font-size:13px}}
+.box{{border-left:4px solid #e08a00;background:#fff6e8;padding:12px 16px;margin-top:18px;font-size:13px}}
+</style></head><body><div class="card">
+<h1>DeepCORO-MACE</h1><div class="sub">{t["subtitle"]}</div>
+<h2>{line(group, lang)}</h2>
+<table><tr><th>{t["outcome"]}</th><th>{t["result"]}</th><th>{t["validation"]}</th><th>{t["overall"]}</th></tr>
+<tr><td>{t["any"]}<div class="small">{t["combined"]} {shown(score["value"], lang)} ({t["range"][group]})</div></td>
+<td><span class="badge" style="color:{colour};background:{background}">{GROUP_NAMES[group][lang]}</span></td>
+<td><b>{rate(group, lang)}</b><div class="small">{counts(group, lang)}</div></td>
+<td class="num">{percent(VALIDATION_RATE, lang)}<div class="small">{VALIDATION_EVENTS} / {VALIDATION_N}</div></td></tr></table>
+<h2>{t["subscores"]}</h2>
+<table><tr><th>{t["outcome"]}</th><th>{t["score"]}</th><th>{t["auroc"]}</th><th>{t["events"]}</th></tr>{subscores}</table>
+<div class="box">{CAUTION[lang]}</div>
 </div></body></html>"""
 
     # -- report of a stored result ---------------------------------------
 
     @classmethod
-    def report_html(cls, result) -> str:
+    def report_html(cls, result, lang: str | None = None) -> str:
         """The HTML report of a stored JSON-mode result (`data` of a JSON-mode predict response), identical to
-        what HTML-mode predict returns for the same prediction. No model, no weights, no GPU.
+        what HTML-mode predict returns for the same prediction. No model, no weights, no GPU. `lang` "fr" gives the
+        same page in French.
 
         Nothing stored is copied into the page. The stored numbers are checked, then a raw model output is found
         whose JSON output, regenerated by the code that serves predict, is the stored result; the report is
-        rendered from that output. A result this model would not have written raises ResultError."""
+        rendered from that output. A result this model would not have written raises ResultError. A result without
+        `riskScore` was stored by 1.0.x: it is checked against what those versions wrote (report_v1) and drawn as
+        this version's report."""
         result = unwrap(result)
         if not result["predictions"]:
             if difference(NO_VIDEO_RESULT, result) is not None:
                 fail("predictions", "is empty but the result is not the no-video answer")
-            return NO_VIDEO_HTML
+            return NO_VIDEO_HTML_FR if lang == "fr" else NO_VIDEO_HTML
         if not hasattr(CustomPredictionService, "_class_mapping"):
             # The same file load_model reads; needed for thresholds and names.
             with open(os.path.join(MODEL_DIRECTORY, "class_mapping.json")) as fp:
@@ -373,14 +383,18 @@ class CustomPredictionService(BasePredictionService):
         service = cls()
         first, beyond_predictions = None, None
         for preds in service._stored_candidates(result["predictions"]):
+            predictions = service._format_predictions(preds)
+            if "riskScore" in result["predictions"]:
+                diagnosis, recommendations = service._diagnosis_text(preds), service._recommendations(preds)
+            else:
+                del predictions["riskScore"]
+                diagnosis, recommendations = report_v1.diagnosis_text(preds), report_v1.recommendations(preds)
             regenerated = JsonPredictionResponse(
-                diagnosis=service._diagnosis_text(preds),
-                predictions=service._format_predictions(preds),
-                modelRecommendations=service._recommendations(preds),
+                diagnosis=diagnosis, predictions=predictions, modelRecommendations=recommendations,
             ).model_dump()
             where = difference(regenerated, result)
             if where is None:
-                return service._render_html(preds, service._recommendations(preds))
+                return service._render_html(preds, lang)
             first = first or where
             if not where.startswith("predictions"):
                 beyond_predictions = beyond_predictions or where
@@ -416,8 +430,7 @@ class CustomPredictionService(BasePredictionService):
             }
 
         preds = self._postprocess(outputs)
-        recs = self._recommendations(preds)
-        html = self._render_html(preds, recs)
+        html = self._render_html(preds)
         return {"htmlBase64": base64.b64encode(html.encode("utf-8")).decode("utf-8")}
 
     async def _handle_json_output(self, request: PredictRequest):

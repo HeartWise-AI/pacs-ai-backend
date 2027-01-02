@@ -3,7 +3,7 @@
     "head_dim": 1,
     "task": "binary_classification",
     "name": "Complete coronary occlusion",
-    "nameFr": "Occlusion coronarienne complète",
+    "nameFr": "Occlusion coronaire complète",
     "threshold": 0.5,
     "category": "primary"
   },

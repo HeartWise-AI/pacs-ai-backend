@@ -21,9 +21,9 @@ def float32(value: float) -> float:
     return float(torch.tensor(value, dtype=torch.float32))
 
 
-VERSION = "1.0.6"
-MAIN = ("predictions", "primary", "compositeMace", "probability")  # the stored number the hostile-input tests alter
-MAIN_BAD = {"too_low": -0.001, "too_high": 1.5, "too_many_decimals": 0.85812, "other": 0.777}
+VERSION = "1.1.0"
+MAIN = ("predictions", "primary", "urgentRevascularization", "probability")  # the stored number the hostile-input tests alter
+MAIN_BAD = {"too_low": -0.001, "too_high": 1.5, "too_many_decimals": 0.85812, "other": 0.433}
 HEADS = list(CLASS_MAPPING)
 EXAMPLE = {head: round(0.06 + 0.09 * index, 4) for index, head in enumerate(HEADS)}  # none on the 0.5 threshold
 EDGE_PROBABILITIES = [0.0, 0.0004, 0.0005, 0.1344, 0.1345, 0.135, 0.4994, 0.4995, 0.4996, 0.49999, 0.5, 0.5004,

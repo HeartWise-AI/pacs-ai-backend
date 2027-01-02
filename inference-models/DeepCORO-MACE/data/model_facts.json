@@ -2,52 +2,104 @@
   "en": {
     "Summary": {
       "Name": "DeepCORO-MACE",
-      "Description": "DeepCORO-CLIP based research model that produces nine one-year cardiovascular outcome scores from up to three coronary angiography videos.",
+      "Description": "DeepCORO-CLIP based research model that gives a one-year risk group (low, intermediate, high) and nine one-year outcome scores from up to three coronary angiography videos.",
       "Developed_by": "HeartWise.AI / Montreal Heart Institute",
-      "Version": "1.0.6"
+      "Version": "1.1.0"
     },
     "Mechanism": {
-      "Outcome": "One-year composite MACE and component outcome scores",
-      "Output": "Sigmoid scores for composite MACE, urgent revascularization, non-fatal myocardial infarction, complete coronary occlusion, cardiovascular death, non-fatal stroke, heart-failure hospitalization, life-threatening arrhythmia, and cardiogenic shock",
+      "Outcome": "Urgent revascularization, non-fatal myocardial infarction or complete coronary occlusion within one year (combined score); nine single outcome scores",
+      "Output": "Combined risk score with its risk group, computed from three of the nine scores. The nine sigmoid scores: composite MACE, urgent revascularization, non-fatal myocardial infarction, complete coronary occlusion, cardiovascular death, non-fatal stroke, heart-failure hospitalization, life-threatening arrhythmia, and cardiogenic shock",
       "Target_population": "Adults undergoing coronary angiography represented by the model development cohort",
       "Input_data_source": "Coronary angiography study, up to three videos ordered by DICOM SeriesTime",
       "Input_data_type": "dicom",
       "Model_type": "Deep Learning (MViT video encoder plus multiple-instance linear probing)",
       "Supported_DICOM_modalities": "XA"
     },
+    "Risk_groups": {
+      "Combined_score": "1 - (1 - urgent revascularization) x (1 - non-fatal myocardial infarction) x (1 - complete coronary occlusion), from the scores stored with 3 decimals, rounded to 3 decimals",
+      "Low": "Below 0.22",
+      "Intermediate": "0.22 to below 0.52",
+      "High": "0.52 or more",
+      "Choice_of_cutoffs": "0.22: best balance of sensitivity and specificity. 0.52: specificity of 90%."
+    },
+    "Validation": {
+      "Exams": "262 validation exams; 75 (29%) had at least one of the three events within one year",
+      "Combined_score": "AUROC 0.80 (95% CI 0.75-0.85)",
+      "Low_group": "16 of 152 exams had an event (11%, 95% CI 7-16%); NPV 89%",
+      "Intermediate_group": "29 of 62 exams had an event (47%, 95% CI 35-59%)",
+      "High_group": "30 of 48 exams had an event (62%, 95% CI 48-75%); PPV 62%",
+      "Cutoff_0.22": "Sensitivity 79%, specificity 73%, PPV 54%, NPV 89%",
+      "Cutoff_0.52": "Sensitivity 40%, specificity 90%, PPV 62%, NPV 79%",
+      "Subscores": "AUROC (exams with the event): urgent revascularization 0.77 (61), non-fatal myocardial infarction 0.78 (21), complete coronary occlusion 0.85 (20), composite MACE 0.69 (105)",
+      "Scores_not_in_the_report": "AUROC (exams with the event): cardiovascular death 0.40 (2), non-fatal stroke 0.33 (4), heart-failure hospitalization 0.51 (32), life-threatening arrhythmia 0.52 (5), cardiogenic shock 0.57 (12)"
+    },
     "Uses_and_directions": {
-      "General_use": "Research and demonstration of angiography-derived one-year outcome scores.",
-      "Directions": "Submit one complete diagnostic XA study. Interpret every value as a model score, not a calibrated clinical probability.",
+      "General_use": "Research and demonstration of an angiography-derived one-year risk group.",
+      "Directions": "Submit one complete diagnostic XA study. Read the risk group first, with the event rate measured in that group. The single scores are experimental and are not percentages of risk.",
       "Not_intended_use": "Diagnosis, autonomous risk stratification, or changing monitoring, treatment, revascularization, or discharge decisions."
     },
     "Warnings_and_limitations": {
       "License": "CC BY-NC 4.0 (SPDX: CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Non-commercial use with attribution; commercial use requires written permission from HeartWise-AI.",
-      "Research_only": "No regulatory clearance. The model and the 0.5 display thresholds are not validated for clinical decision-making.",
-      "Calibration": "Displayed sigmoid values are not established as calibrated absolute risks. A score above 0.5 is only an uncalibrated research flag.",
-      "Primary_outputs": "Composite MACE, urgent revascularization, non-fatal myocardial infarction, and complete coronary occlusion are emphasized in the report.",
-      "Low_event_outputs": "Cardiovascular death had only four events in the held-out cohort and is not reliable as a standalone estimate. Non-fatal stroke, heart-failure hospitalization, life-threatening arrhythmia, and cardiogenic shock are exploratory low-event outputs.",
+      "Research_only": "No regulatory clearance. The model and its cut-offs are not validated for clinical decision-making.",
+      "Calibration": "The combined score and the nine scores are not calibrated absolute risks. Read the event rate of the group, not the score, as the measured risk.",
+      "Primary_outputs": "The report shows the combined score, then four experimental subscores: urgent revascularization, non-fatal myocardial infarction, complete coronary occlusion and composite MACE.",
+      "Low_event_outputs": "Cardiovascular death, non-fatal stroke, heart-failure hospitalization, life-threatening arrhythmia and cardiogenic shock are not in the report: in validation they were no better than chance or had too few events. They stay in the JSON result, each with its flag at 0.5.",
       "Clinical_context": "Angiography alone does not capture all clinical determinants of cardiovascular outcomes. Use validated clinical assessment and clinician review.",
-      "Input_selection": "The service uses at most the first three processable videos after ordering by DICOM SeriesTime; additional videos are ignored and missing slots are masked."
+      "Input_selection": "The service uses at most the first three processable videos after ordering by DICOM SeriesTime; additional videos are ignored and missing slots are masked.",
+      "Cutoffs": "The cut-offs were chosen and measured on the same 262 validation exams. There is no independent test.",
+      "Cohort": "Patients without a readmission date were left out of the cohort: event rates are probably higher than in everyday patients."
     },
     "Artifact_provenance": {
       "Repository": "heartwise/deepcoro_clip_mace",
       "Pinned_revision": "7be030d1c7b62e41f45a4dd35adff9dae21d884f",
       "Checkpoint": "11zt0zl5_20250723-162407/models/best_model_epoch_18.pt",
       "Checkpoint_heads": "Nine binary heads under the linear_probing state-dict key"
+    },
+    "Changelogs": {
+      "1.1.0": "2027-01-02: combined risk score with three groups (low, intermediate, high) at the top of the report, with what happened to the validation exams of the same group. Single scores are shown as experimental subscores, without the yes/no at 0.5; five of them leave the report. New key predictions.riskScore; the other predictions are unchanged. Report in English or French. Results stored by 1.0.x get the new report. Same weights, preprocessing and nine scores.",
+      "1.0.6": "Security patch: limits on the declared size of DICOM images. Same scores.",
+      "1.0.5": "Release-only version. Same scores."
     }
   },
   "fr": {
     "Résumé": {
       "Nom": "DeepCORO-MACE",
-      "Description": "Modèle de recherche fondé sur DeepCORO-CLIP qui produit neuf scores d'événements cardiovasculaires à un an à partir d'au plus trois vidéos de coronarographie.",
-      "Version": "1.0.6"
+      "Description": "Modèle de recherche fondé sur DeepCORO-CLIP qui donne un groupe de risque à un an (faible, intermédiaire, élevé) et neuf scores d'événements à un an à partir d'au plus trois vidéos de coronarographie.",
+      "Version": "1.1.0"
+    },
+    "Groupes_de_risque": {
+      "Score_combiné": "1 - (1 - revascularisation urgente) x (1 - infarctus du myocarde non fatal) x (1 - occlusion coronaire complète), à partir des scores enregistrés avec 3 décimales, arrondi à 3 décimales",
+      "Faible": "Moins de 0,22",
+      "Intermédiaire": "De 0,22 à moins de 0,52",
+      "Élevé": "0,52 ou plus",
+      "Choix_des_seuils": "0,22 : meilleur équilibre entre sensibilité et spécificité. 0,52 : spécificité de 90 %."
+    },
+    "Validation": {
+      "Examens": "262 examens de validation; 75 (29 %) ont eu au moins un des trois événements à un an",
+      "Score_combiné": "AUROC 0,80 (IC à 95 % : 0,75-0,85)",
+      "Groupe_faible": "16 examens sur 152 ont eu un événement (11 %, IC à 95 % : 7-16 %); VPN 89 %",
+      "Groupe_intermédiaire": "29 examens sur 62 ont eu un événement (47 %, IC à 95 % : 35-59 %)",
+      "Groupe_élevé": "30 examens sur 48 ont eu un événement (62 %, IC à 95 % : 48-75 %); VPP 62 %",
+      "Seuil_0,22": "Sensibilité 79 %, spécificité 73 %, VPP 54 %, VPN 89 %",
+      "Seuil_0,52": "Sensibilité 40 %, spécificité 90 %, VPP 62 %, VPN 79 %",
+      "Sous-scores": "AUROC (examens avec l'événement) : revascularisation urgente 0,77 (61), infarctus du myocarde non fatal 0,78 (21), occlusion coronaire complète 0,85 (20), MACE composite 0,69 (105)",
+      "Scores_absents_du_rapport": "AUROC (examens avec l'événement) : décès cardiovasculaire 0,40 (2), AVC non fatal 0,33 (4), hospitalisation pour insuffisance cardiaque 0,51 (32), arythmie menaçant le pronostic vital 0,52 (5), choc cardiogénique 0,57 (12)"
     },
     "Avertissements": {
-      "Licence": "CC BY-NC 4.0 (SPDX : CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Utilisation non commerciale avec attribution; toute utilisation commerciale exige une autorisation écrite de HeartWise-AI.",
-      "Recherche_uniquement": "Aucune autorisation réglementaire. Le modèle et les seuils d'affichage de 0,5 ne sont pas validés pour la prise de décision clinique.",
-      "Interprétation": "Les valeurs sigmoid affichées ne sont pas des risques absolus étalonnés. Elles ne doivent pas modifier la surveillance, le traitement, la revascularisation ou le congé.",
-      "Sorties_exploratoires": "Le décès cardiovasculaire ne comptait que quatre événements dans la cohorte de test. Cette sortie et les autres composantes à faible nombre d'événements doivent être considérées comme exploratoires."
+      "Licence": "CC BY-NC 4.0 (SPDX : CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Utilisation non commerciale avec attribution; toute utilisation commerciale exige une autorisation écrite de HeartWise-AI.",
+      "Recherche_uniquement": "Aucune autorisation réglementaire. Le modèle et ses seuils ne sont pas validés pour la prise de décision clinique.",
+      "Interprétation": "Le score combiné et les neuf scores ne sont pas des risques absolus étalonnés. Le risque mesuré est le taux d'événements du groupe, pas le score. Ils ne doivent pas modifier la surveillance, le traitement, la revascularisation ou le congé.",
+      "Sorties_exploratoires": "Le décès cardiovasculaire, l'AVC non fatal, l'hospitalisation pour insuffisance cardiaque, l'arythmie menaçant le pronostic vital et le choc cardiogénique ne sont pas dans le rapport : en validation, ils ne faisaient pas mieux que le hasard ou comptaient trop peu d'événements. Ils restent dans le résultat JSON, chacun avec son indicateur au seuil de 0,5.",
+      "Seuils": "Les seuils ont été choisis et mesurés sur les mêmes 262 examens de validation. Il n'y a pas de test indépendant.",
+      "Cohorte": "Les patients sans date de réadmission ont été exclus de la cohorte : les taux d'événements sont probablement plus élevés qu'en pratique courante."
+    },
+    "Historique": {
+      "1.1.0": "2027-01-02 : score de risque combiné avec trois groupes (faible, intermédiaire, élevé) en tête du rapport, avec ce qui est arrivé aux examens de validation du même groupe. Les scores isolés deviennent des sous-scores expérimentaux, sans le oui/non à 0,5; cinq d'entre eux quittent le rapport. Nouvelle clé predictions.riskScore; les autres prédictions sont inchangées. Rapport en français ou en anglais. Les résultats enregistrés par 1.0.x ont le nouveau rapport. Mêmes poids, prétraitement et neuf scores.",
+      "1.0.6": "Correctif de sécurité : limites sur la taille déclarée des images DICOM. Mêmes scores.",
+      "1.0.5": "Version de publication seulement. Mêmes scores."
     }
   },
-  "automaticRunLabels": ["DIAGNOSTIC"]
+  "automaticRunLabels": [
+    "DIAGNOSTIC"
+  ]
 }
