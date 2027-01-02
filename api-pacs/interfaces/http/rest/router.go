@@ -388,6 +388,24 @@ func mountUserMemberRoutes(r chi.Router, guards userMemberGuards, handlers userM
 	})
 }
 
+type archiveStudyGuards struct {
+	linkedUser, policy, processing, allModels func(http.Handler) http.Handler
+}
+
+type archiveStudyHandlers struct {
+	list, run http.HandlerFunc
+}
+
+// mountArchiveStudyRoutes: listing asks for what the viewer's PACS search asks
+// for, a run for what the viewer's study reprocessing asks for.
+func mountArchiveStudyRoutes(r chi.Router, guards archiveStudyGuards, handlers archiveStudyHandlers) {
+	r.Group(func(r chi.Router) {
+		r.Use(guards.linkedUser, guards.policy)
+		r.Post("/archive/studies", handlers.list)
+		r.With(guards.processing, guards.allModels).Post("/archive/studies/run", handlers.run)
+	})
+}
+
 var (
 	m          *router
 	routerOnce sync.Once
@@ -402,6 +420,7 @@ func (router *router) InitRouter() *chi.Mux {
 	iamMiddleware := interfaces.ServiceContainer().RegisterIAMRESTMiddleware()
 	iamCommandController := interfaces.ServiceContainer().RegisterIAMRESTCommandController()
 	iamHandoffController := interfaces.ServiceContainer().RegisterIAMHandoffController()
+	archiveStudyController := interfaces.ServiceContainer().RegisterArchiveStudyController()
 	medLogIntakeHandler := interfaces.MedLogIntakeHandler()
 	inferenceCommandController := interfaces.ServiceContainer().RegisterInferenceRESTCommandController()
 	inferenceQueryController := interfaces.ServiceContainer().RegisterInferenceRESTQueryController()
@@ -680,6 +699,14 @@ func (router *router) InitRouter() *chi.Mux {
 				// Sign-in handoff minted by CardioAgent's backend (service token,
 				// internal network only).
 				r.Post("/auth/handoff", iamHandoffController.MintHandoff)
+				// PACS studies of a patient, for CardioAgent's chat (same token,
+				// as the PACS-AI user linked to the chat's user).
+				mountArchiveStudyRoutes(r, archiveStudyGuards{
+					linkedUser: iamHandoffController.LinkedUserGuard(iamMiddleware.WithUser),
+					policy:     iamMiddleware.PolicyAcceptanceGuard,
+					processing: iamMiddleware.RequirePermission(accessEntity.PermProcessingManage),
+					allModels:  iamMiddleware.RequireAllModels,
+				}, archiveStudyHandlers{list: archiveStudyController.ListStudies, run: archiveStudyController.RunStudy})
 				// AI usage events from cardio-agent and study-service (service
 				// tokens in MEDLOG_SERVICE_TOKENS; internal network only).
 				r.Method(http.MethodPost, "/medlog/events", medLogIntakeHandler)

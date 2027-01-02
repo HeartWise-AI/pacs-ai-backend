@@ -322,3 +322,30 @@ func TestExchangeIssuesTheSessionUnderTheEpochReadBeforeTheProfile(t *testing.T)
 	require.ErrorIs(t, err, ErrHandoffUnavailable)
 	require.Len(t, f.sessions.created, 1)
 }
+
+func TestResolveLinkedUserAppliesTheSignInRules(t *testing.T) {
+	f := newHandoffFixture()
+	resolve := func(tenantID, externalUID string) (string, error) {
+		user, err := f.service.ResolveLinkedUser(context.Background(), tenantID, externalUID)
+		return user.ID, err
+	}
+	_, err := resolve("t1", "fb-1")
+	require.ErrorIs(t, err, ErrHandoffNotLinked)
+
+	f.links.links = []iamRepository.AccountLink{{Provider: HandoffProviderCardioAgent, TenantID: "t1", ExternalUID: "fb-1", PacsUserID: "u1"}}
+	id, err := resolve(" t1 ", " fb-1 ")
+	require.NoError(t, err)
+	require.Equal(t, "u1", id)
+
+	_, err = resolve("t2", "fb-1")
+	require.ErrorIs(t, err, ErrHandoffNotLinked, "a link counts in its own tenant only")
+	_, err = resolve("t1", "")
+	require.ErrorIs(t, err, ErrHandoffInvalidRequest)
+
+	user := f.users["t1/u1"]
+	user.AccessState = "SUSPENDED"
+	f.users["t1/u1"] = user
+	id, err = resolve("t1", "fb-1")
+	require.ErrorIs(t, err, ErrHandoffNotAllowed)
+	require.Empty(t, id)
+}

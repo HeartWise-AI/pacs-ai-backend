@@ -14,6 +14,7 @@ import (
 	iamTypes "api-pacs/interfaces/http/rest/middlewares/iam/types"
 	"api-pacs/interfaces/http/rest/viewmodels"
 	iamService "api-pacs/module/iam/infrastructure/service"
+	userServiceTypes "api-pacs/module/user/infrastructure/service/types"
 )
 
 // HandoffServiceInterface is what the handoff routes need (CA-268).
@@ -23,9 +24,16 @@ type HandoffServiceInterface interface {
 	CompleteHandoffLink(ctx context.Context, code, tenantID, userID string) (string, error)
 }
 
+// LinkedUserResolver finds the PACS-AI user linked to a user of the other app.
+type LinkedUserResolver interface {
+	ResolveLinkedUser(ctx context.Context, tenantID, externalUID string) (userServiceTypes.GetTenantUser, error)
+}
+
 // HandoffController serves the sign-in handoff from another app.
 type HandoffController struct {
 	Service HandoffServiceInterface
+	// LinkedUsers serves LinkedUserGuard.
+	LinkedUsers LinkedUserResolver
 	// ServiceToken authenticates the other app's backend on the internal mint
 	// route (PACS_AI_HANDOFF_TOKEN). Empty disables minting.
 	ServiceToken      string
@@ -121,22 +129,70 @@ func inNetworks(ip net.IP, networks []*net.IPNet) bool {
 	return false
 }
 
-// MintHandoff is POST /v1/internal/auth/handoff, called by the other app's backend.
-func (controller *HandoffController) MintHandoff(w http.ResponseWriter, r *http.Request) {
+// serviceCaller is true for the other app's backend: the service token, from
+// the internal network or an allowed remote host. Otherwise it has answered.
+func (controller *HandoffController) serviceCaller(w http.ResponseWriter, r *http.Request) bool {
 	expected := strings.TrimSpace(controller.ServiceToken)
-	if expected == "" || controller.Service == nil {
+	if expected == "" {
 		writeHandoffError(w, iamService.ErrHandoffUnavailable)
-		return
+		return false
 	}
 	if proxied(r) && !controller.allowedRemote(r) {
 		writeHandoff(w, http.StatusNotFound, "Not found.", nil)
-		return
+		return false
 	}
 	authorization := strings.TrimSpace(r.Header.Get("Authorization"))
 	token := strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer"))
 	if !strings.HasPrefix(authorization, "Bearer ") ||
 		subtle.ConstantTimeCompare([]byte(token), []byte(expected)) != 1 {
 		writeHandoff(w, http.StatusUnauthorized, "Authentication is required.", map[string]string{"error": "unauthorized"})
+		return false
+	}
+	return true
+}
+
+// Headers in which the other app's backend names its verified user.
+const (
+	linkedUserTenantHeader   = "X-Tenant-ID"
+	linkedUserExternalHeader = "X-External-User-ID"
+)
+
+// LinkedUserGuard lets the other app's backend act for one of its users: the
+// request runs as the PACS-AI user linked to that account, with that user's own
+// tenant and access. withUser puts the identity in the context, as the session
+// guards do; mount the policy and permission guards after this one.
+func (controller *HandoffController) LinkedUserGuard(withUser func(ctx context.Context, tenantID, userID, role string) context.Context) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !controller.serviceCaller(w, r) {
+				return
+			}
+			if controller.LinkedUsers == nil {
+				writeHandoffError(w, iamService.ErrHandoffUnavailable)
+				return
+			}
+			tenantID := strings.TrimSpace(r.Header.Get(linkedUserTenantHeader))
+			user, err := controller.LinkedUsers.ResolveLinkedUser(r.Context(), tenantID, r.Header.Get(linkedUserExternalHeader))
+			if errors.Is(err, iamService.ErrHandoffNotLinked) {
+				writeHandoff(w, http.StatusForbidden, "The user has not linked a PACS-AI account yet.", map[string]string{"error": "link_required"})
+				return
+			}
+			if err != nil {
+				writeHandoffError(w, err)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(withUser(r.Context(), tenantID, user.ID, user.Role)))
+		})
+	}
+}
+
+// MintHandoff is POST /v1/internal/auth/handoff, called by the other app's backend.
+func (controller *HandoffController) MintHandoff(w http.ResponseWriter, r *http.Request) {
+	if controller.Service == nil {
+		writeHandoffError(w, iamService.ErrHandoffUnavailable)
+		return
+	}
+	if !controller.serviceCaller(w, r) {
 		return
 	}
 	var body mintHandoffBody

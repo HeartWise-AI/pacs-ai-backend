@@ -711,6 +711,42 @@ func TestProcessingRunRepositoryMapsDatabaseFailure(t *testing.T) {
 	require.EqualError(t, err, apiError.DatabaseError)
 }
 
+func TestCreateProcessingRunPlanFirstRunOnlyRefusesAStudyThatHadARun(t *testing.T) {
+	for _, hadRun := range []bool{true, false} {
+		database, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		mock.ExpectBegin()
+		mock.ExpectExec("pg_advisory_xact_lock").WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery("SELECT \\* FROM ingestion_processing_runs").WillReturnRows(emptyProcessingRunRows())
+		mock.ExpectQuery("SELECT EXISTS(.|\\n)*CAST\\(run_trigger AS text\\) <> 'VIEWER_REQUEST'").WithArgs("tenant-a", "1.2.3").
+			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(hadRun))
+		if hadRun {
+			mock.ExpectRollback()
+		} else {
+			mock.ExpectQuery("SELECT COALESCE").WillReturnRows(sqlmock.NewRows([]string{"run_number"}).AddRow(1))
+			mock.ExpectQuery("INSERT INTO ingestion_processing_runs").WillReturnRows(processingRunRows(time.Now()))
+			mock.ExpectCommit()
+		}
+
+		repository := InferenceProcessingRunRepository{PostgresSQLDBHandlerInterface: &processingRunTestHandler{db: sqlx.NewDb(database, "sqlmock")}}
+		_, err = repository.CreateProcessingRunPlan(context.Background(), types.CreateInferenceIngestionProcessingRunPlan{
+			Run: types.CreateInferenceIngestionProcessingRun{
+				ID: "run-2", TenantID: "tenant-a", StudyInstanceUID: "1.2.3",
+				RunTrigger: entity.InferenceIngestionProcessingRunTriggerManualReprocess,
+				Phase:      entity.InferenceIngestionProcessingRunPhaseQueued,
+			},
+			FirstRunOnly: true,
+		})
+		if hadRun {
+			require.EqualError(t, err, apiError.DuplicateRecord)
+		} else {
+			require.NoError(t, err)
+		}
+		require.NoError(t, mock.ExpectationsWereMet())
+		database.Close()
+	}
+}
+
 // An execution of a study-wide run is claimed under the study's lock before
 // it is sent: refused while a viewer run of its model is active, so one model
 // is never sent twice at once.

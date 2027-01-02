@@ -121,7 +121,7 @@ field is rejected.
 |---|---|---|---|
 | Automatic screening | trigger on ingestion_processing_jobs | api-pacs job id | auto-screening |
 | Viewer run (click, upload auto-run, wake) | same; the origin is in ingestion_processing_run_origins | job id | viewer-request, upload-autorun, wake-run |
-| Reprocess (one study, batch) | same | job id | reprocess, reprocess-batch |
+| Reprocess (one study, batch) | same | job id | reprocess, reprocess-batch, chat-archive |
 | Legacy import | same | job id | legacy-import |
 | Direct /predict | medlog.Recorder | predict-<uuid> | direct-predict |
 | Model vote set, changed, withdrawn | Recorder.RecordFeedback after the Firestore write (dedupe key) | the rated job id | (user-feedback) |
