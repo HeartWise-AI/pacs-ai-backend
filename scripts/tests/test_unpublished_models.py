@@ -56,6 +56,28 @@ class UnpublishedModelsTests(unittest.TestCase):
         self.assertIn("Docker Hub repository", found[0].blocked)
         self.assertIn("provenance", found[1].blocked)
 
+    def test_model_without_a_repository_entry_is_listed_as_blocked(self):
+        self.model("A")
+        self.model("Local", releaseChannel="local")
+        self.model("New")
+        del self.mapping["inference-models/New"], self.mapping["inference-models/Local"]
+        (self.root / ".github" / "model-image-repositories.json").write_text(
+            json.dumps({"schemaVersion": 1, "repositories": self.mapping}))
+        found = self.missing("heartwisehub/a", "heartwisehub/a/tags/1.1.0")
+        self.assertEqual(["inference-models/New"], [item.directory for item in found])
+        self.assertIn("model-image-repositories.json", found[0].blocked)
+
+    def test_hub_404_is_missing(self):
+        error = urllib.error.HTTPError("url", 404, "Not found", {}, None)
+        with mock.patch.object(check.urllib.request, "urlopen", side_effect=error):
+            self.assertFalse(check.hub_has("heartwisehub/a"))
+
+    def test_changed_since_limits_the_check(self):
+        with mock.patch.object(check, "changed_directories", return_value={"inference-models/A"}), \
+                mock.patch.object(check, "missing_models", return_value=[]) as missing:
+            check.main(["--changed-since", "abc"])
+        self.assertEqual({"inference-models/A"}, missing.call_args.kwargs["only"])
+
     def test_only_limits_the_models(self):
         self.model("A")
         self.model("B")
@@ -67,7 +89,7 @@ class UnpublishedModelsTests(unittest.TestCase):
             check.hub_has("heartwisehub/a")
 
     def test_main_reports_a_failed_check_apart_from_a_missing_image(self):
-        for outcome, code in ((OSError("offline"), 2), ([check.Missing("d", "r", "1", "")], 1), ([], 0)):
+        for outcome, code in ((OSError("offline"), 2), ([check.Missing("d", "r", "1", "")], 3), ([], 0)):
             with self.subTest(code=code), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 effect = {"side_effect": outcome} if isinstance(outcome, Exception) else {"return_value": outcome}
                 with mock.patch.object(check, "missing_models", **effect):

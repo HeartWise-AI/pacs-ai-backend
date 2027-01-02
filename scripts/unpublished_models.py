@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """List the models whose version in the repository is not on Docker Hub.
 
-Every current model in ``.github/model-image-repositories.json`` must have the version of its ``data/model_info.json``
-published. Deprecated models are left out. The command prints one line per missing image and exits 1 when there is one,
-2 when the check itself could not be done.
+Every current model under ``inference-models/`` must have the version of its ``data/model_info.json`` published.
+Deprecated and local-only models are left out. The command prints one line per missing image and exits 3 when there is
+one, 2 when the check itself could not be done. 1 is never used: it is what Python returns for a crash.
 
     python3 scripts/unpublished_models.py                       # every current model
     python3 scripts/unpublished_models.py --changed-since <sha> # only models whose manifest changed since that commit
@@ -28,7 +28,7 @@ from model_deprecation import DeprecationError, deprecation_entry, load_manifest
 from model_image_repository import ModelImageRepositoryError, load_repository_mapping  # noqa: E402
 
 HUB = "https://hub.docker.com/v2/repositories"
-EXIT_MISSING = 1
+EXIT_MISSING = 3
 EXIT_UNCHECKED = 2
 
 
@@ -53,15 +53,20 @@ def hub_has(path: str) -> bool:
 def missing_models(root: Path, exists: Callable[[str], bool] = hub_has, only: set[str] | None = None) -> list[Missing]:
     found = []
     mapping = load_repository_mapping(root / ".github" / "model-image-repositories.json")
-    for directory, repository in sorted(mapping.items()):
+    listed = {path.parents[1].relative_to(root).as_posix() for path in root.glob("inference-models/**/data/model_info.json")}
+    for directory in sorted(listed | set(mapping)):
         if only is not None and directory not in only:
             continue
         manifest = load_manifest(root / directory)
-        if deprecation_entry(manifest) is not None:
+        if deprecation_entry(manifest) is not None or manifest.get("releaseChannel") == "local":
             continue
         version = manifest.get("version")
         if not isinstance(version, str) or not version:
             raise DeprecationError(f"{directory}: no version in data/model_info.json")
+        repository = mapping.get(directory)
+        if repository is None:
+            found.append(Missing(directory, "Docker Hub", version, "no entry in .github/model-image-repositories.json"))
+            continue
         if exists(f"{repository}/tags/{version}"):
             continue
         blocked = ""
