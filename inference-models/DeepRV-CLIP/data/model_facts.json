@@ -28,6 +28,7 @@
       "Before_using_this_model": "Validated on MHI data only (AUC 0.820). Not validated for clinical use outside MHI."
     },
     "Warnings_and_limitations": {
+      "License": "CC BY-NC 4.0 (SPDX: CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Non-commercial use with attribution; commercial use requires written permission from HeartWise-AI.",
       "Image_Quality": "Requires diagnostic-quality coronary angiograms.",
       "Number_of_videos": "Uses up to 6 videos per study (3 Left + 3 Right typical); extra videos are ignored.",
       "Class_Imbalance": "Training set was ~8% abnormal. Calibration may differ in other populations.",

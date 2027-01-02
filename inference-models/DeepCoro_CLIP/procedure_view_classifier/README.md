@@ -90,3 +90,12 @@ docker build -f Dockerfile.local --build-context weights=<directory holding best
 
 A consumer that pins the classifier (cardio-agent `JEPA_DIAGNOSTIC_SELECTION_SETTINGS`) must update the version,
 image, source commit, weights hash and class-mapping hash together.
+
+## License
+
+Copyright (c) 2024-2026 HeartWise-AI. The code of this folder and the model weights are licensed under
+[CC BY-NC 4.0](../../../LICENSES/CC-BY-NC-4.0.txt): non-commercial use with attribution. Commercial use requires written
+permission from HeartWise-AI. How to attribute, earlier versions and third-party parts: [NOTICE.md](../../../NOTICE.md).
+
+`models/echojepa_vit.py` is EchoJEPA code (Meta Platforms, Inc.) and stays under the MIT License in
+[models/ECHOJEPA_LICENSE](models/ECHOJEPA_LICENSE).

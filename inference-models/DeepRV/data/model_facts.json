@@ -28,6 +28,7 @@
       "Before_using_this_model": "Before using this model, please ensure that the input data is in the correct format and that the model is trained on the appropriate data."
     },
     "Warnings_and_limitations": {
+      "License": "CC BY-NC 4.0 (SPDX: CC-BY-NC-4.0), Copyright (c) 2024-2026 HeartWise-AI. Non-commercial use with attribution; commercial use requires written permission from HeartWise-AI. This covers the code of the container; the weights stay under the Apache License 2.0 stated on Hugging Face (heartwise/DeepRV_x3d).",
       "Image_Quality": "The model requires high-quality angiograms with clear visualization of the right ventricle.",
       "Multiple_Devices": "The model is designed to classify a single right ventricle in the video.",
       "Confidence_Scores": "Current threshold applied on probability output for classification is 0.1"
