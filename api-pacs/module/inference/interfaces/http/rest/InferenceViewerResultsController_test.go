@@ -303,3 +303,27 @@ func TestLatestResultsKeepMeasurementResultsForRestrictedRoles(t *testing.T) {
 	}
 	require.Equal(t, []string{"echo-sr-measurements", "DeepCORO-JEPA"}, names)
 }
+
+func TestLatestResultsSayNothingOfAForbiddenModelNotShown(t *testing.T) {
+	allowed, forbidden := "deepcoro-syntax", "deepcoro-cto"
+	service := &viewerResultsQueryService{latest: serviceTypes.StudyLatestModelResults{StudyInstanceUID: "1.2.826.0.1.3680043.8.498.1", Results: []serviceTypes.StudyLatestModelResult{},
+		NotShown: []serviceTypes.StudyNotShownModel{
+			{StudyServiceNotShown: serviceTypes.StudyServiceNotShown{ModelName: "DeepCORO-SYNTAX", Modality: "angiogram", RunPhase: "diagnostic", JobID: "job-s", Kind: "skipped",
+				ReasonCode: "REQUIRED_SERIES_MISSING", Reason: serviceTypes.NotShownReason{FR: "raison A.", EN: "reason A."}}, ArtifactModelID: &allowed},
+			{StudyServiceNotShown: serviceTypes.StudyServiceNotShown{ModelName: "DeepCORO-CTO"}, ArtifactModelID: &forbidden},
+		}}}
+	controller := InferenceQueryController{InferenceQueryServiceInterface: service}
+	answer := func(models ...string) string {
+		request := viewerRequest(http.MethodGet, "/latest-results", "", map[string]string{"studyInstanceUID": "1.2.826.0.1.3680043.8.498.1"})
+		request = request.WithContext(accessctx.WithAccess(request.Context(), restrictedAccess(models...)))
+		recorder := httptest.NewRecorder()
+		controller.GetStudyLatestModelResults(recorder, request)
+		require.Equal(t, http.StatusOK, recorder.Code)
+		return string(decodeViewerData(t, recorder))
+	}
+
+	require.JSONEq(t, `{"studyInstanceUID":"1.2.826.0.1.3680043.8.498.1","results":[],"notShown":[
+		{"modelName":"DeepCORO-SYNTAX","modality":"angiogram","runPhase":"diagnostic","jobId":"job-s","kind":"skipped","reasonCode":"REQUIRED_SERIES_MISSING",
+		 "reason":{"fr":"raison A.","en":"reason A."},"createdAt":null,"modelId":null,"artifactModelId":"deepcoro-syntax","containerId":null}]}`, answer("deepcoro-syntax"))
+	require.JSONEq(t, `{"studyInstanceUID":"1.2.826.0.1.3680043.8.498.1","results":[]}`, answer("PanEcho"))
+}

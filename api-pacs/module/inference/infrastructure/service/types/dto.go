@@ -377,6 +377,33 @@ func (result StudyServiceLatestResult) SaidExamCoverage() *entity.ExamCoverageWi
 type StudyServiceLatestResults struct {
 	StudyInstanceUID string                     `json:"studyInstanceUID"`
 	Results          []StudyServiceLatestResult `json:"results"`
+	// NotShown lists the models without an entry in Results for their phase,
+	// and why; absent from a study-service that predates it.
+	NotShown []StudyServiceNotShown `json:"notShown,omitempty"`
+}
+
+// WithheldResult is the Kind of a completed run whose result is not shown.
+const WithheldResult = "withheld"
+
+// StudyServiceNotShown is a model that gave no result to show for the exam: its
+// result is withheld, or its last run was skipped (Kind). At most one per
+// model, modality and phase.
+type StudyServiceNotShown struct {
+	ModelName  string `json:"modelName"`
+	Modality   string `json:"modality"`
+	RunPhase   string `json:"runPhase"`
+	JobID      string `json:"jobId"`
+	Kind       string `json:"kind"`
+	ReasonCode string `json:"reasonCode"`
+	// Reason is study-service's sentence, passed on as written.
+	Reason    NotShownReason `json:"reason"`
+	CreatedAt *string        `json:"createdAt"`
+}
+
+// NotShownReason is one sentence in each language of the viewer.
+type NotShownReason struct {
+	FR string `json:"fr"`
+	EN string `json:"en"`
 }
 
 type StudyServiceJobsResponse struct {

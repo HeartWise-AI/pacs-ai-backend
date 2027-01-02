@@ -177,3 +177,27 @@ func TestFilterRunExecutionsHidesResearchModelsFromUsers(t *testing.T) {
 	require.Len(t, filterRunExecutions(accessEntity.ForRole(iamEntity.AdminRole, nil), executions), 3)
 	require.Len(t, filterRunExecutions(restrictedAccess("EchoAlign", "PanEcho"), executions), 3)
 }
+
+func TestFilterLatestResultsAlsoFiltersTheModelsNotShown(t *testing.T) {
+	t.Setenv("PACS_RESEARCH_MODEL_IDS", "EchoAlign")
+	panEcho, rv := "PanEcho", "DeepRV_CLIP"
+	entry := func(name string, artifactID *string) types.StudyNotShownModel {
+		return types.StudyNotShownModel{StudyServiceNotShown: types.StudyServiceNotShown{ModelName: name}, ArtifactModelID: artifactID}
+	}
+	// EchoAlign without a known registration: recognized by its name.
+	results := types.StudyLatestModelResults{NotShown: []types.StudyNotShownModel{
+		entry("PanEcho", &panEcho), entry("DeepRV-CLIP", &rv), entry("legacy", nil), entry("EchoAlign", nil),
+	}}
+	names := func(access accessEntity.Access) []string {
+		kept := []string{}
+		for _, model := range filterLatestResults(access, results).NotShown {
+			kept = append(kept, model.ModelName)
+		}
+		return kept
+	}
+
+	require.Equal(t, []string{"PanEcho"}, names(restrictedAccess("PanEcho")))
+	require.Equal(t, []string{"PanEcho", "DeepRV-CLIP", "legacy"}, names(accessEntity.ForRole(iamEntity.UserRole, nil)))
+	require.Len(t, names(accessEntity.ForRole(iamEntity.AdminRole, nil)), 4)
+	require.Len(t, results.NotShown, 4, "the caller's list is not modified")
+}

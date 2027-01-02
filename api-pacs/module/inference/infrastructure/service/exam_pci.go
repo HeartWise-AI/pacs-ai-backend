@@ -21,6 +21,12 @@ func resultsSayPCI(latest types.StudyServiceLatestResults, studyInstanceUID stri
 			}
 		}
 	}
+	for _, entry := range latest.NotShown {
+		// A withheld result is of a completed run; a skipped run read nothing.
+		if entry.Kind == types.WithheldResult && strings.TrimSpace(entry.RunPhase) == types.PostPCIRunPhase {
+			return true
+		}
+	}
 	return false
 }
 

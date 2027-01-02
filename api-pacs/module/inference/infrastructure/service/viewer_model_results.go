@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -323,7 +324,17 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 		log.Printf("[Viewer results] study-service latest-results failed tenant_id=%s err=%v", tenantID, err)
 		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
-	if !found || len(latest.Results) == 0 {
+	notShown := latest.NotShown
+	if label != "" {
+		// The answer is then about the labelled runs, not about the exam.
+		notShown = nil
+	}
+	if !found || len(latest.Results) == 0 && len(notShown) == 0 {
+		return response, nil
+	}
+	directory := loadDirectory(tenantID)
+	response.NotShown = notShownModels(notShown, directory, allPhases)
+	if len(latest.Results) == 0 {
 		return response, nil
 	}
 
@@ -334,7 +345,6 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 		return types.StudyLatestModelResults{}, errors.New(apiError.InferenceResultServiceUnavailable)
 	}
 
-	directory := loadDirectory(tenantID)
 	runs := map[string]*entity.InferenceIngestionProcessingRun{}
 	runExecutions := map[string][]entity.InferenceIngestionProcessingJob{}
 
@@ -524,8 +534,38 @@ func (service *InferenceQueryService) studyLatestModelResults(ctx context.Contex
 			item.Runs = append(item.Runs, run)
 		}
 		response.Results = append(response.Results, item)
+		// The phase api-pacs stored may not be the one study-service says: a
+		// model never has a result and a reason for the same phase.
+		response.NotShown = slices.DeleteFunc(response.NotShown, func(other types.StudyNotShownModel) bool {
+			return other.RunPhase == phase && strings.EqualFold(other.Modality, item.Modality) && sameModelName(other.ModelName, item.ModelName)
+		})
 	}
 	return response, nil
+}
+
+// notShownModels joins the models without a result to show with their
+// registration. Hidden models and, without allPhases, the other phases are
+// left out, as their results are.
+func notShownModels(said []types.StudyServiceNotShown, directory viewerModelDirectory, allPhases bool) []types.StudyNotShownModel {
+	var models []types.StudyNotShownModel
+	for _, entry := range said {
+		entry.ModelName = strings.TrimSpace(entry.ModelName)
+		entry.RunPhase = strings.TrimSpace(entry.RunPhase)
+		if entry.RunPhase == "" {
+			entry.RunPhase = types.DefaultRunPhase
+		}
+		if entry.ModelName == "" || entity.ModelIsHidden(entry.ModelName) || (!allPhases && entry.RunPhase != types.DefaultRunPhase) {
+			continue
+		}
+		model := types.StudyNotShownModel{StudyServiceNotShown: entry}
+		if registered := directory.match(entry.ModelName, ""); registered != nil {
+			model.ModelID = nonEmptyStringPointer(registered.model.ID)
+			model.ContainerID = nonEmptyStringPointer(registered.model.ContainerID)
+			model.ArtifactModelID = nonEmptyStringPointer(registered.artifactModelID())
+		}
+		models = append(models, model)
+	}
+	return models
 }
 
 // boundedListedRuns keeps the listed runs that have a job ID, in order, cut to
