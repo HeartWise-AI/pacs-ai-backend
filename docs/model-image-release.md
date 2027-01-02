@@ -112,6 +112,10 @@ preflight -> build -> inspect -> runtime and report check -> push version -> res
 
 The versioned image and immutable digest are authoritative. `latest`, when explicitly requested, is only a convenience alias and is never recorded as deployment identity. After publication, the workflow sends the verified release evidence to the catalog API. This creates an immutable, idempotent Firestore catalog entry; it does not deploy the image.
 
+### Every listed version is published
+
+A version bump merged to `master` starts this workflow for that model (`publish-listed-models.yml`); the `model-release` approval stays. `python3 scripts/unpublished_models.py` lists the current models whose version is not on Docker Hub, and a weekly run fails while there is one. Deprecated models are left out. A model without provenance or without a Docker Hub repository is listed but not started: complete the manifest, or have a person create the repository and choose who can see it.
+
 ## Candidate publication contract
 
 The release engine also supports protected pre-merge candidate builds. The source manifest keeps the intended stable version, while candidate mode derives an immutable prerelease version from the pull request and the first 12 characters of the source revision. For example, manifest version `6.0.1`, pull request `366`, and source revision `df1984511ec9...` produce `6.0.1-rc.366.df1984511ec9`. The full revision remains in provenance. The derived version is stamped into the Docker tag, OCI labels, container environment, runtime model-info response, and release evidence without modifying the source manifest.

@@ -45,6 +45,9 @@ read it directly). It documents the full model→PACS-AI mapping. The essentials
    `Publish inference model image` workflow. It requires a clean commit reachable from `master`, builds only
    the semantic-version tag by default, verifies labels and live model-info, and records the registry digest.
    `Dockerfile.local` and local tags are development-only. See `docs/model-image-release.md`.
+10. **Every listed version is published:** the version of each current model on `master` must be on Docker Hub. Merging a
+   version bump asks for the publication (`publish-listed-models.yml`); a `model-release` reviewer approves it. A release
+   is not finished until `python3 scripts/unpublished_models.py` no longer lists the model.
 
 ## Verify a prediction locally
 Reproduce a deployed number with the recipe in the skill: `snapshot_download` the gated checkpoint, rebuild
